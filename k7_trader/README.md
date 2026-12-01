@@ -297,7 +297,7 @@ LOG_DATA takes 32-bit reads only.
     sh sim/run_regbus.sh                                           # PASS (register bus, in Docker)
     sh sim/run_rx.sh                                               # PASS (tr_rx alone, in Docker)
     sh sim/run_rxdif.sh                                            # PASS (tr_rx differential: cut frames vs idle)
-    ./timed_build.sh k7_trader 2024.2 1 upgrade_ip build           # from the HW root: build/top.bit, top.bin
+    ./timed_build.sh k7_trader 2024.2 1 upgrade_ip build           # from the repo root: build/top.bit, top.bin
     TRADER_PORT=B ./timed_build.sh k7_trader 2024.2 1 build        # the trader on SFP B (zlab ens6d1)
     numactl --cpunodebind=1 --membind=1 sh sim/run_rxwd.sh         # PASS (GT RX lock recovery, see Design)
 

@@ -25,7 +25,7 @@ and a PR that changes one copy must change all three.
 - IPv4 addresses in log records and registers are the numeric value stored little-endian
   (10.30.0.1 = `0x0A1E0001`).
 
-## Network map (lab, see HW/ku5p_10g/README.md)
+## Network map (lab, see ku5p_10g/README.md in dzheresc/HW)
 
 | link | exchange side | peer | carries |
 |---|---|---|---|

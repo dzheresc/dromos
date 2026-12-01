@@ -26,12 +26,12 @@ New here? Start with **[docs/exchange-guide.md](docs/exchange-guide.md)**. It co
 | `docs/` | Newcomer guide; lab wiring map `10g-lab-map.html` (open it in a browser). |
 | `archive/` | The earlier Dromos prototype: C++ reference engine, `book_core` RTL in Verilator, design plan. Kept for reference; to be archived. |
 
-Each project folder is self-contained, and its README gives the build steps and the last result. `include/trading_proto.h` is the protocol header. Its copies in `ku5p_exchange`, `k7_trader` and `order_client` must stay identical.
+Each project folder is self-contained, and its README gives the build steps and the last result. FPGA builds run through `./timed_build.sh <folder> 2024.2 <numa node> <steps>` from the repo root. The protocol header is `<folder>/include/trading_proto.h`. Its copies in `ku5p_exchange`, `k7_trader` and `order_client` must stay identical.
 
 ## Toolchain
 
 - Vivado / Vitis HLS 2024.2 for the FPGA designs. The KU5P part needs the UltraScale+ devices installed.
-- C++17 for the host tools in the project folders (fpgaflash builds as C++20), linked static so they run on the lab boxes.
+- C++17 for the host tools in the project folders linked static so they run on the lab boxes.
 
 ## Boards
 

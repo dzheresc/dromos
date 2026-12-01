@@ -274,7 +274,7 @@ checked in the decoded bitstream), and REBOOT (fpga_reboot from ku5p_10g v3, WBS
 image is in the flash at 0. MultiBoot is shelved (ku5p_10g README); the size check below only reports the
 image size against the v2 update slot in case it comes back.
 
-**Build**: `./timed_build.sh ku5p_exchange 2024.2 0 gen_ip build` from the HW root, after packaging the
+**Build**: `./timed_build.sh ku5p_exchange 2024.2 0 gen_ip build` from the repo root, after packaging the
 HLS core (`cd hls/match_engine && NODE=0 ./run.sh csynth && NODE=0 ./run.sh package`). build.tcl reads the
 packaged IP (ip_repo_paths, `match_engine_0`) and reports build/top.bin's size against the MultiBoot
 update slot (v2 layout, golden = ku5p_pcie: 0x500000-0xFFFFFF, 11534336 bytes): `SIZE WARNING` if it is

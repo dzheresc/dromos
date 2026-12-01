@@ -1,12 +1,12 @@
 # fpgaflash
 
-Writes, reads and verifies the SPI configuration flash of both lab cards over PCIe, and reloads the FPGA from flash (`reboot`). It works with any design that keeps the common BAR0 SPI master and REBOOT register, which both `ku5p_exchange` and `k7_trader` do.
+Reads, writes, verifies and erases the SPI configuration flash of both lab cards over PCIe (also `status`, `bootsts`, `--dry-run`), and reloads the FPGA from flash (`reboot`). It works with any design that keeps the common BAR0 SPI master and REBOOT register, which both `ku5p_exchange` and `k7_trader` do.
 
 Copied from `ku5p_pcie/host/fpgaflash.cpp` in dzheresc/HW (5a8311d). The design it was written for, and its history, stay in HW.
 
-Build it with any C++20 compiler, static so the binary runs on the lab box:
+Build it with any C++17 compiler, static so the binary runs on the lab box:
 
-    g++ -O2 -Wall -std=c++20 -static -o fpgaflash fpgaflash.cpp
+    g++ -O2 -Wall -std=c++17 -static -o fpgaflash fpgaflash.cpp
 
 Usage (needs root; the source header lists every option):
 
