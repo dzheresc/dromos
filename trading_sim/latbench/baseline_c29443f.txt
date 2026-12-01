@@ -1,0 +1,24 @@
+path                                   n  wire /S/->/S/ ns: min p50 p99 max  cycles (t2t | aux): min p50 p99 max
+tr_md1_q0                             40    221.3   233.3   246.5   246.5     25    27    29    29
+tr_md4_q0                             40    295.9   309.7   326.3   326.3     37    39    41    41
+tr_md4_q1                             40    377.7   393.5   409.2   409.2     50    52    54    54
+tr_md4_q2                             40    461.4   477.1   492.3   492.3     63    65    67    67
+tr_md4_q3                             40    550.8   568.0   580.6   580.6     77    79    81    81
+ex_rest:A@2                           60    704.0   704.0   704.0   704.0      -     -     -     -
+ex_rest:MD(AQ)@1                      60    850.0   850.0   850.0   850.0      -     -     -     -
+ex_rest:MD(AQ)@2                      60    972.8   972.8   972.8   972.8      -     -     -     -
+ex_cross:A@1                          30    672.0   672.0   672.0   672.0      -     -     -     -
+ex_cross:E_R@1                        30    985.6   985.6   985.6   985.6      -     -     -     -
+ex_cross:E_A@2                        30    890.8   890.8   890.8   890.8      -     -     -     -
+ex_cross:MD(EQ)@1                     30    819.2   819.2   819.2   819.2      -     -     -     -
+ex_cross:MD(EQ)@2                     30   1134.0  1134.0  1134.0  1134.0      -     -     -     -
+ex_cancel:C@2                         30    697.6   697.6   697.6   697.6      -     -     -     -
+ex_cancel:MD(XQ)@1                    30    843.6   843.6   843.6   843.6      -     -     -     -
+ex_cancel:MD(XQ)@2                    30    966.4   966.4   966.4   966.4      -     -     -     -
+ex_aux:ack_A->client                  60        -       -       -       -     78    78    78    78
+ex_aux:ack_A->bot_IOC                 30        -       -       -       -     73    73    73    73
+ex_aux:fill_E_R->bot                  30        -       -       -       -    122   122   122   122
+ex_aux:fill_E_A->client               30        -       -       -       -    107   107   107   107
+ex_aux:cancel_C->client               30        -       -       -       -     77    77    77    77
+LATCFG trader core=hls nrep=40 orders=200 peer_ppm=-156
+LATCFG exchange nrep=30 lane_ppm=+31..+125 core=156.25MHz
