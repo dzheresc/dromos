@@ -1,0 +1,9 @@
+# rate_limit: the limiter is the bottleneck: most evaluations are rate limited, and the "trader rate" invariant
+# Throughput metrics carry a ±50% band around the observed median (a miss in either direction fails), exact
+# metrics (limits, counts of operator actions, zeros) stay exact.
+# (orders per 1 ms window <= rate) holds over thousands of orders.
+check  "trader rate"         0
+metric trader.orders          3475..10425      # ±50% around 6950
+metric trader.eval.rate       14781..44343      # ±50% around 29562
+# timeouts caused by a host stall (every log silent > 10 ms, a VM / container freeze) don't count
+metric trader.timeouts_real  0

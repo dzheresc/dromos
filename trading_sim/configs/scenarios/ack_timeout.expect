@@ -1,0 +1,10 @@
+# ack_timeout: every order's responses arrive 3 ms late (> ack_timeout 1 ms): timeouts and late responses, the
+# Throughput metrics carry a ±50% band around the observed median (a miss in either direction fails), exact
+# metrics (limits, counts of operator actions, zeros) stay exact.
+# position still follows the exchange's fills exactly (late fills count), no fill lost or doubled.
+metric fault.oe_delay         7..21      # ±50% around 14
+metric trader.timeouts        7..21      # ±50% around 14
+metric trader.late            14..42      # ±50% around 28
+metric trader.fills           7..21      # ±50% around 14
+check  "position = exchange fills"       0
+check  "trader fills = exchange fills"   0

@@ -1,0 +1,7 @@
+# max_pos_edge: q cut to the room left: positions end exactly at max_pos 3 and 1; max_pos 0 never trades.
+# Throughput metrics carry a ±50% band around the observed median (a miss in either direction fails), exact
+# metrics (limits, counts of operator actions, zeros) stay exact.
+metric trader.maxabs.0       3
+metric trader.maxabs.1       1
+metric trader.maxabs.2       0
+metric trader.eval.poslim     10918..32754      # ±50% around 21836

@@ -1,13 +1,98 @@
-build*/
-*.fst
-*.vcd
+# Host tool binaries: <project>/host/ holds only sources, so ignore extensionless files there
+# (k7echo, k7link, qsfp10g, ...). This block must stay FIRST: gitignore is last-match-wins, so
+# the generic rules below (*.o, *.exe, *.log, *.out, *.bin, build/, vendor/, ...) still override
+# these negations. Any other extensionless file directly under host/ needs `git add -f`.
+/*/host/*
+!/*/host/*.*
+!/*/host/*/
+!/*/host/Makefile
+!/*/host/makefile
+!/*/host/Dockerfile
+!/*/host/README
+
+# --- Vivado / openXC7 build outputs (regenerate with build.tcl / make) ---
+build/
+chipdb/
 .Xil/
-*.jou
+.cache/
+*.runs/
+*.cache/
+*.hw/
+*.ip_user_files/
+*.sim/
+xsim.dir/
+*.dcp
+*.bit
+*.bin
+*.mcs
+*.prm
+*.ltx
+*.frames
+*.fasm
+*.rpt
+
+# Generated IP: keep only the .xci, Vivado regenerates the rest from it
+**/ip/*/*
+!**/ip/*/*.xci
+
+# Logs, journals, webtalk, tool scratch
 *.log
+*.jou
+*.out
+*.pb
+*.os
 *.str
-webtalk*
 usage_statistics_webtalk.*
-boards/*/build/
-boards/*/build_v*/
-boards/*/.cache/
-.import.tar
+webtalk*
+vivado*.backup.*
+
+# Host tool binaries
+*.exe
+*.o
+*.obj
+
+# Flash backups and dumps: never commit
+*flash_backup*
+*backup*.bin
+pattern*.bin
+gap*.bin
+
+# More local leftovers
+vendor/
+build_*/
+.tmpCRC/
+clockInfo.txt
+ila_*.csv
+
+# KU5P projects create all their IP with gen_ip.tcl: nothing under ip/ is source
+/ku5p_ddr/ip/
+/ku5p_pcie/ip/
+/ku5pf_ddr/ip/
+/ku5p_10g/ip/
+# Vivado congestion reports from place/route
+cong/
+# Project-mode folders made by create_project.tcl / proj_build.tcl
+*.xpr
+/arty_blink/vivado/
+/blink/led_blinker/
+/eth_recv/eth_recv/
+/udp/udp_sender/
+/udp_2/udp_sender/
+
+# k7_echo host tool (static binary, built in Docker)
+k7_echo/host/k7echo
+
+# HLS test projects: HLS output, host binaries
+**/hls/prj/
+**/hls/hls.out
+**/hls/logs/
+k7_hls/host/hlstest
+ku5p_hls/host/hlstest
+# Build timing and timing-report dumps
+build.time
+*setup_hold_pins.txt
+
+# xsim leftovers (*.log, *.jou, *.pb, *.out and xsim.dir/ are covered above)
+*.wdb
+*.wcfg.bak
+webtalk/

@@ -1,0 +1,7 @@
+vectors.txt
+xsim.dir/
+*.out
+*.log
+*.jou
+*.pb
+vectors_stress.txt

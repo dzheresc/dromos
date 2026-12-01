@@ -1,0 +1,8 @@
+# md_loss: every 20th MD datagram to the trader is lost: the trader sees and logs the gaps; oec md (another lane)
+# Throughput metrics carry a ±50% band around the observed median (a miss in either direction fails), exact
+# metrics (limits, counts of operator actions, zeros) stay exact.
+# sees none.
+metric fault.md_drop          400..1202      # ±50% around 801
+check  "MD gaps = 0" 88..264      # ±50% around 176
+metric trader.md_gaps         88..264      # ±50% around 176
+metric client.md_gaps        0

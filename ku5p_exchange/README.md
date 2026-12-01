@@ -1,0 +1,300 @@
+# ku5p_exchange
+
+Exchange on the KU5P card: order ingestion, order books, matching engine, market data publisher, event log over PCIe. Part of the trading sim; see `ku5p_exchange/doc/architecture.md` and `ku5p_exchange/doc/protocol.md`.
+
+Status: phase 4, the RTL shell. `model/` holds the C++ reference model and `exsim` (see `model/README.md`),
+`hls/match_engine` the HLS core. The FPGA design (`rtl/`, `build.tcl`) wraps the core; simulations pass
+(see "RTL shell" below). Accepted on hardware 2026-12-01 with k7_trader 8b68e01: 10-minute soak at 20k msg/s,
+simcheck 0 violations, 138 M log records from both cards with 0 lost. **In the KU5P flash since 2026-12-01** (8fe46a0, VERSION
+0x00100001, single image at 0; MultiBoot was shelved once the KU5P got a JTAG cable). The previous flash
+(ku5p_10g v3, 0x000A0003) is backed up on oldgamer in `~/flash_backups/`.
+
+`include/trading_proto.h` is the canonical protocol header (copies in `k7_trader/include` and `order_client/include`) (sha256 prefix `17bc4acf34d6d9b4`); change all three copies together.
+
+## Log event codes (authoritative)
+
+Every engine record has component 1, `port` = the input's lane, the call's `ts`, and the input
+message (OE message or CTRL container) in `msg`, except where noted. The 0x20 and 0x30 engine
+events are the HLS core's table (`hls/match_engine`), field for field.
+
+Message copies (0x01 OE in, 0x02 OE out, 0x03 MD out) have code 0, peer = the session's (IPv4, UDP
+port), and the message in `msg`. 0x05 headers: code 1 in, 2 out, with the header in `msg[0..15]`.
+On the FPGA the RTL logger makes the copies and the 0x10 decisions are not emitted. Set
+`log_opts = {false, false}` to get the same set from the C++ model (`model/`).
+
+| kind | code | name | peer_ip | peer_port | aux | msg |
+|---|---|---|---|---|---|---|
+| 0x20 | 1 | CLEAR done | 1 (next match id) | 0 | orders canceled | input |
+| 0x20 | 2 | band base set | base | symbol | 0 | input |
+| 0x20 | 3 | halt changed | 1 halted / 0 resumed | symbol | 0 | input |
+| 0x20 | 4 | book full (first `'F'` since a slot was last free) | 0 | symbol | capacity | input |
+| 0x30 | 1 | band change ignored (orders resting, symbol ≥ NSYM, or band past 2^32-1) | base | symbol | 0 | input |
+| 0x30 | 2 | unknown CTRL type, or halt for symbol ≥ NSYM | type | symbol | 0 | input |
+| 0x30 | 0x0110..0x0114 | transport: bad magic / version / length / count, unknown port | peer | peer port | the bad value | first 32 bytes of the datagram |
+| 0x30 | 0x0115 | session table full | peer | peer port | sessions | the 16-byte header (bytes 16..31 zero: on the FPGA the merge decides before the first message is read) |
+| 0x30 | 0x0116 | engine input FIFO full (RTL) | peer | peer port | - | - |
+| 0x30 | 0x0117 | socket error (exsim) | peer | peer port | errno | the header |
+| 0x10 | 1 | reject | 0 | 0 | reason char | input |
+| 0x10 | 2 | accept | order ref | 0 | slot | input |
+| 0x10 | 3 | match | aggressor ref | 0 | match id | the MD `'E'` |
+| 0x10 | 4 | rest | order ref | 0 | slot | the MD `'A'` |
+| 0x10 | 5 | IOC remainder canceled | order ref | 0 | canceled qty | input |
+| 0x10 | 6 | user cancel | order ref | 0 | canceled qty | input |
+| 0x40 | 1 | stats snapshot, every 100 ms | rx messages | sessions | drops | see below |
+
+Transport codes are 0x0110..0x0117: on the FPGA they come from the RTL front end, which owns codes
+0x0100 and up (protocol.md "Event code ranges"), so they can't collide with the engine's 0x30 codes.
+
+### Stats record (kind 0x40, code 1)
+
+| field | value |
+|---|---|
+| `peer_ip` | OE messages received |
+| `peer_port` | sessions in the table |
+| `aux` | datagrams dropped (all 0x30 transport drops) |
+| `msg` words 0..7 (u32) | orders accepted, fills, cancels (user + IOC + CLEAR), rejects, live orders, next MD seq, rx datagrams, tx datagrams |
+
+Counters are since reset/start and not cleared by `CLEAR`, except `live` and the MD seq. On the FPGA,
+rx/tx datagrams are summed over the lanes; per-lane counts are in the BAR0 counters.
+
+## BAR0 trading registers (0xE00–0xFFC)
+
+The pre-existing ku5p_pcie / ku5p_10g map below 0xE00 (VERSION, FEAT, SPI flash, REBOOT, per-port
+registers) is unchanged; ku5p_10g's latency generator (0xE00–0xE7C) is not part of this design.
+All registers are 32-bit. Writes to RW/WO registers in this range are logged as kind 0x20 code
+0x0100 (protocol.md); writes to RO or reserved registers are ignored and not logged.
+
+| offset | name | access | meaning |
+|---|---|---|---|
+| 0xE00 | `LOG_COUNT` | RO | protocol.md "Log registers" |
+| 0xE04 | `LOG_DATA` | RO | 32-bit reads only |
+| 0xE08 | `LOG_DROPS` | RO | |
+| 0xE0C | `LOG_CTRL` | RW | |
+| 0xE10 | `CLEAR` | WO | write 0x434C5221 ("CLR!") to run CLEAR; other values are ignored (and logged); reads 0; CLEAR is done when `EPOCH` has incremented |
+| 0xE14 | `SNAP_MS` | RW | MD snapshot period in ms, 1..1000 (larger values are clamped to 1000), reset 1; 0 = snapshots off (bring-up only; receivers then rely on sequenced `'Q'`s) |
+| 0xE28 | `MAGIC` | RO | 0x45584348 "EXCH" |
+| 0xE34 | `LOG_SEQ` | RO | last log sequence number assigned |
+| 0xE38 | `EPOCH` | RO | current epoch |
+| 0xE40 + 0x10·s | `BAND_BASE[s]` | RW | price band base of symbol s (0..3), reset 10000; applied only while the symbol's books are empty and `base + 4095 ≤ 2^32-1`; **reads return the applied value**, so a refused write is visible as no change |
+| 0xE44 + 0x10·s | `HALT[s]` | RW | write: any nonzero 32-bit value = halt, 0 = resume; reads 1 / 0 (the applied state) |
+| 0xE80 + 0x10·l | `MD_DST_IP[l]` | RW | MD destination for lane l (0..3), IPv4 numeric (see "quasi-static" below the table) |
+| 0xE84 + 0x10·l | `MD_DST_MAC_LO[l]` | RW | MAC[31:0], i.e. the last four bytes (02:4B:37:00:00:6E → 0x3700006E), same convention as ku5p_10g's port MAC registers |
+| 0xE88 + 0x10·l | `MD_DST_MAC_HI[l]` | RW | [15:0] MAC[47:32], the first two bytes (→ 0x024B); [31] enable |
+| 0xE8C + 0x10·l | `MD_DST_PORT[l]` | RW | UDP port, reset 9100 |
+| 0xE18–0xE24, 0xE2C–0xE30, 0xE3C, 0xEC0–0xEFC, 0xF28–0xF3C, 0xF80+36–0xFFC | reserved | RO 0 | writes ignored and not logged |
+| 0xF00 | `CNT_OE_IN` | RO | OE messages accepted into the engine |
+| 0xF04 | `CNT_ACCEPTED` | RO | `'A'` sent |
+| 0xF08 | `CNT_REJECTED` | RO | `'J'` sent |
+| 0xF0C | `CNT_FILLS` | RO | fills (match ids issued) |
+| 0xF10 | `CNT_CANCELED` | RO | `'C'` sent (all reasons) |
+| 0xF14 | `RESTING` | RO | orders resting now |
+| 0xF18 | `MD_SEQ` | RO | next MD sequence number |
+| 0xF1C | `CNT_MD_OUT` | RO | MD messages sent (sequenced, one copy counted) |
+| 0xF20 | `CNT_IN_DROPS` | RO | datagrams dropped: input FIFO full |
+| 0xF24 | `SESSIONS` | RO | session table entries in use |
+| 0xF40 + 0x10·l | `LANE_RX[l]` | RO | frames received on lane l |
+| 0xF44 + 0x10·l | `LANE_TX[l]` | RO | frames sent on lane l |
+| 0xF48 + 0x10·l | `LANE_DROP[l]` | RO | datagrams dropped by validation on lane l |
+| 0xF4C + 0x10·l | `LANE_FCS[l]` | RO | frames with a bad FCS on lane l |
+| 0xF80 + 4·i | `CNT_REJ[i]` | RO | `'J'` per reason, i = 0..8 for S, P, Q, D, F, R, W, H, T |
+
+**Quasi-static settings.** `MD_DST_*`, `SNAP_MS` and the per-lane IP / MAC registers (0xD20..0xD28 + 0x40 n,
+ku5p_10g map) cross into the core / lane clocks as plain multi-bit registers (2-flop, no handshake): a value
+rewritten while traffic flows can be seen half old, half new for a cycle, so one datagram may go to a mixed
+address. Change them only while that lane / destination is idle or disabled (MD: clear the enable bit
+first, write, then set it). `BAND_BASE` and `HALT` are safe at any time: they reach the engine as CTRL
+messages through a FIFO.
+
+All counters are 32-bit, wrap, reset at power-up / reset (not by `CLEAR`, except `RESTING`, `MD_SEQ` and `SESSIONS`, which follow the state).
+
+Reset MD destinations, port 9100: lane 1 → 10.20.0.1 / 02:4B:37:00:00:6E (K7 SFP A, k7_link), lane 2 →
+10.30.0.2 / 24:8A:07:6E:19:B0 (zlab ens6), both enabled; lanes 0 and 3 disabled. A destination with an
+all-zero MAC is never sent to, even if enabled. `exsim` accepts the same writes on stdin (`w <offset> <value>`) and logs them
+the same way.
+
+## RTL shell (`rtl/`, ku5p_exchange top)
+
+Built on ku5p_10g (`rtl/top.v`, `qsfp10g.v`, `link_port.v`): PCIe endpoint, flash SPI and REBOOT
+unchanged (pcie_cq_pio.v, spi_regs.v, fpga_reboot.v are byte-identical to ku5p_pcie's), the 4 QSFP lanes
+with their MAC + ARP/ping/UDP-7 responders, the BAR0 map below 0xE00. ku5p_10g's latency generator is
+removed; 0xE00..0xFFC is the trading map above. VERSION 0x00100001 (0x00100000 before the log DMA),
+MAGIC "EXCH".
+
+**Log DMA (v2 log transport, `rtl/ex_logdma.v`, BAR0 0x100..0x17F).** The register block, ring and host
+contract are in [doc/logdma.md](doc/logdma.md) (shared with k7_trader). ex_logdma runs on the PCIe user
+clock and takes whole records from ex_log's user-clock FIFO (the one the PIO reads drain) into an
+8-record buffer, then writes them to the host ring as RQ memory writes of up to min(MPS, 256 B) (4
+records at MPS 256, 2 at 128), never across an MPS-aligned boundary, followed by an 8-byte head
+writeback. With EN = 0 (reset) the card is v1 PIO; while EN or BUSY, `LOG_DATA` reads 0. STALLS counts
+episodes (the writer starting to wait for ring space). ABORT (CTRL[2]) and the keep-alive (KA_MS,
+default 200 ms, restarted by TAIL writes and by setting EN) finish a TLP already on the stream, discard
+the rest of the buffer into ABORT_RECS (0x144), send nothing more and lock EN off until RESET. The
+engine resets with the register block and on a PCIe link reset (`user_reset`). The RQ interface is otherwise unused; RC stays tied off.
+
+```
+lane RX (MAC, frame FIFO) -> lane->core FIFO -> ex_rx (lanes 1, 2) -> ex_merge (sessions, CTRL) -> ex_tap
+   -> match_engine (HLS) -> ex_tap -> ex_tx -> core->lane frame FIFO -> link_port aux TX -> lanes 0..3
+ex_tap / ex_rx / ex_merge / ex_tx / ex_regs records -> ex_log (URAM) -> BAR0 (ex_regs)
+```
+
+| file | |
+|---|---|
+| `rtl/ex_core.v` | the shell top: MMCM core clock, protocol clock, lane FIFOs, all blocks below |
+| `rtl/ex_rx.v` | per lane OE front end: parse, validate, realign, commit at the frame end, drop records |
+| `rtl/ex_merge.v` | session table, datagram-granularity merge of lanes 1/2 + CTRL, 512-entry engine input FIFO |
+| `rtl/ex_tap.v` | engine-boundary tap: ordered log copies, datagram ids and output boundaries, counter events |
+| `rtl/ex_tx.v` | OE and MD datagrams, MD replication, framing, epoch handling, output header records |
+| `rtl/ex_log.v`, `ex_lfifo.v` | the log: 6 sources, round robin, log seq, 4096 x 512 b URAM FIFO, PIO read side |
+| `rtl/ex_regs.v` | BAR0 0xE00..0xFFC, CTRL messages, SNAP_MS timer, stats record, counters |
+| `rtl/ex_defs.vh` | log record builder, event codes |
+| `rtl/verilog-ethernet/ptp_clock_cdc.v` | local replacement (core cycle counter Gray-crossed into the lane RX clock) |
+
+**GT RX lock recovery (`rtl/rx_lock_wd.v`).** Each lane's GT RX datapath reset (gtwiz_reset_rx_datapath_in,
+i.e. GTRXRESET: PMA, CDR, DFE, PCS) is pulsed by eth_phy_10g's own RX watchdog (`serdes_rx_reset_req`: no
+block lock or saturated bad blocks for 16 x 125 us, so a retry about every 2 ms), as in Corundum, and by a
+backstop in the free-running clock when no block-lock heartbeat (an rxclk toggle every 256 cycles while
+locked, so a stopped rxclk counts as no lock) has arrived for 100 ms; QCTRL[7:4] still
+resets a lane by hand. No PLL reset: QPLL0 is shared by all four lanes. The lane status register
+(0xC20 + 0x20 n) counts, saturating at 255: [15:8] lock-loss episodes (a watchdog reset after the lane had
+held a qualified lock, block lock with uninterrupted heartbeats for 10 ms; bring-up before the first lock
+counts 0, and one outage counts 1 however many retries and short lock blips it has: with a 256-cycle
+qualification one 2 s zlab ens6 bounce counted 27, as the CX3's laser came up). Episodes are distinct
+outages of a stable link: **a link that never holds lock for 10 ms counts 0 episodes** (a lane flapping
+every few ms, or one whose lock drops for more than ~3.4 us more often than every 10 ms, stays at its
+count, and so does a 9 ms working link between two losses); check [23:16] retries and LANE_FCS
+(0xF4C + 0x10 l) for those. [23:16] counts all watchdog resets (bring-up included: a ConnectX-3 partner that needs 0.5 s to
+restart its TX after a load saturates it, as R3 saw on lanes 2 and 3). Before this a lane that came out
+of its one reset unlocked stayed down until the next load (lane 2 after one JTAG load of b226b23: hiBER,
+RX clock +1870 ppm). `tb_rxwd` covers it (requests during PCS reset ignored, one 16-cycle pulse per
+request, backstop every 100 ms without lock, also with rxclk stopped while locked, manual bit,
+episodes once per outage after a qualified lock, not during bring-up nor for 2..100 us lock blips in
+an outage, a 600-rxclk drop without a reset request restarting the qualification and a 200-rxclk one
+not (the HB_GAP threshold), both counts saturating); mutants FAIL, HB_GAP 1000 and 100 included.
+
+**Clocks.** core_clk = 156.25 MHz from an MMCM on the QSFP 100 MHz oscillator (100 x 12.5 / 8), the same
+oscillator as the GTs, so no drift; not a lane's TXUSRCLK2, because the four TX user clocks come from
+separate TXOUTCLK dividers with no fixed phase and a lane reset would stop the core. The engine, the front
+and back ends, the logger and the protocol clock (cycles; ns = cycles * 32 / 5) run on it. Lane TX/RX
+clocks stay per lane; every crossing is an async FIFO or a Gray counter. `clock_groups.tcl` (sourced after
+synth_design) makes core_clk and each lane TX clock its own asynchronous group. PCIe user_clk: registers
+and the log read side.
+
+**Decisions (design note + review, 2026-11-29).**
+- One 16-entry session table keyed (lane, ip, port) -> 4-bit index (the engine carries it; the back end
+  and the tap read the address by index). It is emptied at the CLEAR's epoch beat, after ex_tx has sent the
+  CLEAR's 'C' 'K' responses (clr_done); OE datagrams that arrive while a CLEAR is outstanding wait in the
+  ex_rx buffers (an overflow there is an E_FIFO_FULL drop).
+- FCS hold = store and forward behind the MAC's RX frame FIFO (bad-FCS frames never come out). It costs
+  the frame length (12 cycles for a 1-message datagram); cut-through with commit at the FCS is a v2 item.
+- RX timestamp = the frame's first beat at the MAC RX (lane RX clock): the MAC's PTP tuser path, fed with
+  the core cycle counter through xpm_cdc_gray (32 bits), travels with the frame through the frame FIFO.
+- Engine input FIFO: 512 entries x 352 b in BRAM (engine word 288: msg + {first, dgram_id, lane, session,
+  src}; + the RX cycle 64). A datagram is admitted only whole and only with 8 entries left for CTRL; CTRL
+  messages ('K', 'B', 'H', 'S') are never dropped (the register side waits).
+- Snapshots enter the engine as CTRL 'S' only (SNAP_MS timer); ex_tx just packs what the engine emits.
+- Log order: every engine-boundary record goes through ex_tap's single ordered stream (outputs before a new
+  input in the same cycle), so log_seq is processing order and an OE-out copy never overtakes its OE-in.
+  Streams stall only for that one-record-per-cycle contention; a full log FIFO drops and counts.
+- Output datagrams: OE per session, closed at the engine's `last`, at 40 messages or at a session change;
+  no coalescing across inputs in v1. MD closed at `last` or 40, one copy per enabled destination.
+- BAR0 reads never depend on the core clock or the engine: registers and shadows (26 us) in the user
+  clock, LOG_COUNT/LOG_DATA from the logger's user-clock side, LOG_SEQ via a Gray crossing. If the core
+  clock stops (no shadow for ~0.8 ms), the shadowed reads return 0xDEADBEEF.
+- Log FIFO in URAM (8), engine 16: 24 URAM of 64.
+
+**Latency.** Measured in tb_ex (the output header record's `aux`: MAC RX first beat of the input ->
+first beat of the OE frame into the lane's TX FIFO, core cycles): a 1-message 'O' that rests 78 cycles
+(499 ns) for its 'A'; the crossing IOC's 'A' to the bot 73 cycles; the fills' 'E' 107 / 122 cycles. XGMII
+/S/ of the order in -> XGMII /S/ of the 'A' out, i.e. including both MACs but not the PCS/GT: 704 ns.
+That is above the design note's estimate (45-60 cycles, 290-380 ns): the store and forward in the MAC's
+RX frame FIFO, its internal clock crossing, the lane->core FIFO, the merge's 2 cycles per entry, the
+engine (cosim average 21) and the back end's datagram close + header add up; not yet optimised (v2:
+cut-through RX, a 1-cycle merge). Outputs caused by a CTRL input (CLEAR's 'C' 'K') have aux 0.
+
+**Simulation** (`sim/run_sim.sh [tb_name]`, one TB per call or all without an argument, Docker, see its
+header; needs the packaged HLS IP for tb_ex and tb_model):
+- `tb_txorder`: ex_tx alone with random OE / MD word streams under the tap's boundary rules (snapshot
+  flips included), random lane TX backpressure and two MD destinations; checks from the output header
+  records that every lane's MD datagrams go out in MD seq order (snapshots carrying the next number)
+  and every session's OE datagrams in session seq order. A directed phase first pins R3's pattern:
+  after a snapshot, a count-2 E + Q waits; one OE frame arrives in the cycle the snapshot buffer is
+  released and a count-1 X refills it 0..80 cycles later (the pre-fix ex_tx sends X first for some
+  delays: 8 errors, e.g. seq 45 count 1 before seq 43 count 2 on both lanes). PASS (5 seeds, ~1600 MD and ~10700 OE frames
+  each). The pre-fix ex_tx (o_old / m_old a cycle late) FAILs every seed with MD reorders like R3's
+  e8c3925 capture (seq 257 sent before 253 on both lanes).
+- `tb_logdma`: ex_log + ex_logdma against an RQ sink and a host model (3 scrambled 4 KB blocks, one
+  above 4 GB), MPS 256 and 128: every TLP's address, size, MPS boundary and no-overwrite against TAIL,
+  head writebacks (= data bytes sent before them), ring records byte-identical to what was pushed with
+  log_seq gaps = LOG_DROPS, many ring passes with random RQ backpressure, a stalled host (ring full,
+  STATUS[3], STALLS, FIFO drops), LOG_DATA 0 while EN and while BUSY after EN = 0, EN toggled every 80
+  cycles under traffic (no loss, no duplicate), EN = 0 drain / final head / HEAD register, PIO continuing
+  at the next log_seq, two back-to-back LOG_CLEARs in PIO and in DMA mode (the second marker is dropped,
+  never read or sent). Since the PR #68 review it also has the reviewer's cases R1-R10: every register's
+  read-back, clamps and read-only behaviour; a dead host (stop on a full ring, RESET refused while BUSY,
+  ABORT with EN = 0); a session with no TAIL write after RESET; bus master off, dropped and restored
+  mid-run; keep-alive off, restarted by EN, idle with EN = 0; head across 2^32 and the HEAD_LO / HI latch;
+  64 x 4 KB blocks; 64 x 1 GB (flow control on 1 GB); 8 link resets during a data TLP, each next session
+  byte-identical; LOG_CLEAR with a 400-record FIFO backlog; per TLP the STAT_THR bound and per session
+  RECORDS / TLPS against the sink. PASS. Mutants that each FAIL it (checked on this RTL, 2026-12-01): no
+  flow control, no MPS boundary, no block wrap, PIO not gated, PIO gated by EN only, stray marker not
+  dropped, DMA port open during a LOG_CLEAR drain (R10: the session never drains), RESET accepted while
+  BUSY, records taken / TLPs started with bus master off, no threshold writeback, HEAD_HI read live, wrong
+  RECORDS, no 1 GB flow-control clamp, keep-alive counting with EN = 0, BLKCFG not clamped, TIMEOUT 0
+  stored, STATUS[0] = EN and bus master, payload word index not cleared by a link reset (R9), TAIL kept
+  over RESET, STATUS[3] only while EN, STAT_LO bits [2:0] kept.
+  Abort cases: ABORT (with EN in the same write) while a data TLP is on the stream (that TLP completes,
+  nothing after it, HEAD = bytes sent, ABORT_RECS > 0, EN locked, the next PIO record's seq gap = the
+  discarded count), RESET then restart, keep-alive kept up by TAIL writes for 3 ms at KA_MS 1, then
+  expiring 1.0..1.1 ms after the last TAIL write (KA_EXPIRED), restart and full drain: seq gaps = the
+  discarded records, records + discarded + drops = pushed. Mutants (TLPs not stopped by an abort, no
+  keep-alive, EN not locked, buffer not discarded) each FAIL.
+- `tb_front`: ex_rx x2 + ex_merge with frames at the MAC tap: every drop code (0x0110..0x0116) and its
+  record, sessions (heartbeat creation, reuse, the 17th key), the whole-datagram FIFO-full drop, CTRL, the
+  CLEAR hold and the renumbering at the epoch beat, the RX timestamp. PASS.
+- `tb_pcie`, `tb_reboot`: gate 2 of architecture.md: ku5p_pcie's tb.v against this BAR0 decode (spi_regs
+  ORed with ex_regs and ex_logdma; all ku5p_pcie checks plus VERSION, FEAT, REBOOT signature, MAGIC, a
+  reserved offset, LDMA_ID, an LDMA register write / read back)
+  and ku5p_pcie's tb_reboot on this fpga_reboot.v. PASS.
+- `tb_ex`: ex_core with the HLS match_engine RTL, the MMCM, and a real link_port MAC per lane against a
+  verilog-ethernet peer MAC: an order and a crossing IOC (every OE response frame and both MD copies byte
+  for byte), counters, CLEAR, a bad-version drop, snapshots, the log over BAR0 (contiguous seq, order),
+  0xDEADBEEF with the core clock stopped. PASS (2.5 ms simulated).
+- `tb_model`: a random scenario (`sim/model_gen.cpp`, SEED/N, default 1/300: three sessions on lanes 1
+  and 2, orders, IOCs, cancels incl. other users' refs, rejects, band and halt writes) through the C++
+  golden model and through ex_core; every OE response per destination port and every sequenced MD
+  message compared (ts masked), datagram seqs contiguous. PASS: 292 OE inputs + 8 register writes,
+  604 OE responses and 415 MD messages equal to the model. It found an ex_tx bug (both MD buffers full:
+  the second destination's copy taken from the newer buffer, losing and duplicating datagrams), fixed.
+
+**Load** (volatile, JTAG, flash untouched; tell R3 / lab first): `./load_jtag.sh [build dir]` from the build
+VM (PCI remove on oldgamer, `program.tcl` through oldgamer's hw_server picking the KU5P cable by
+KU5P_JTAG_SERIAL = 13620207920da2 with an xcku5p check, rescan). The image is **standalone**: no
+MultiBoot settings (TIMER 0 = no configuration watchdog, no CONFIGFALLBACK / NEXT_CONFIG, WBSTAR 0;
+checked in the decoded bitstream), and REBOOT (fpga_reboot from ku5p_10g v3, WBSTAR 0) reloads whatever
+image is in the flash at 0. MultiBoot is shelved (ku5p_10g README); the size check below only reports the
+image size against the v2 update slot in case it comes back.
+
+**Build**: `./timed_build.sh ku5p_exchange 2024.2 0 gen_ip build` from the repo root, after packaging the
+HLS core (`cd hls/match_engine && NODE=0 ./run.sh csynth && NODE=0 ./run.sh package`). build.tcl reads the
+packaged IP (ip_repo_paths, `match_engine_0`) and reports build/top.bin's size against the MultiBoot
+update slot (v2 layout, golden = ku5p_pcie: 0x500000-0xFFFFFF, 11534336 bytes): `SIZE WARNING` if it is
+larger, but the build does not fail (a warning only since #59). The build does fail, with no bitstream (the previous
+build's top.bit/ltx/bin are deleted at its start), when bus skew or any timing constraint fails: setup, hold,
+recovery/removal or pulse width. `ALLOW_TIMING_FAIL=1` (exactly `1`, bring-up only) writes it anyway and says so
+on a WARNING line and on `BUILD DONE ... TIMING FAILED (overridden)`. The first full build
+(pre-fix, 2026-11-30) was 10094904 B: 66.2k LUT (30.5 %), 106k FF (24.5 %), 110 BRAM, 24 URAM, WNS +0.168 ns;
+it did not fit the v1 slot (9961472 B), which is why the golden moved to ku5p_pcie. Besides eth_cdc.tcl, build.tcl sources `rate_cdc.tcl` (byte-identical
+to ku5p_10g's): set_bus_skew (4 ns) on qsfp10g's 25 rate_meter Gray counters; dry run on the dbc0733
+routed checkpoint: 25 constraints, all MET (bus skew 67 MET in total).
+
+## Build results
+
+**b226b23** (2026-11-30, Vivado 2024.2 (v2024.2.2), `timed_build.sh`, 59 min):
+
+| Item | Result |
+| --- | --- |
+| Timing | WNS +0.220 ns, WHS +0.011 ns, all constraints met |
+| Bus skew | 42 constraints MET, 0 violated |
+| eth_cdc | 12 axis_async_fifo + 4 same-clock (16 by cell type), 16 bus-skew constraints |
+| top.bin | 10,679,504 B (fits the 11,534,336 B v2 update slot) |
+| top.bit sha256 | `b98665f55db5248a3d5f85ec7cd2771a5ff918eeee8248487da8a6f3b3174018` |
