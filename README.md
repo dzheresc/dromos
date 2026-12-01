@@ -31,7 +31,7 @@ Each project folder is self-contained, and its README gives the build steps and 
 ## Toolchain
 
 - Vivado / Vitis HLS 2024.2 for the FPGA designs. The KU5P part needs the UltraScale+ devices installed.
-- C++17 for the host tools in the project folders linked static so they run on the lab boxes.
+- C++17 for the host tools in the project folders, linked static so they run on the lab boxes.
 
 ## Boards
 
