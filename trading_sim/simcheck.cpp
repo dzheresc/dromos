@@ -294,7 +294,8 @@ int main(int argc, char** argv) {
            tr_timeouts = 0, tr_crossed = 0, tr_dec_records = 0, tr_rejects = 0;
   // K7 FCS speculation (k7_trader README "FCS speculation"): 0x30/0x0121 a speculative MD datagram rolled back,
   // 0x30/0x0122 an order that depended on one, dropped or killed on the wire (never seen by the exchange; the
-  // shell gives the core a synthetic 'C', reason 'V', logged as OE in under a header record of code 3). Counted,
+  // shell gives the core a synthetic 'C', reason 'V', logged as OE in under a header record of code 3; a killed
+// order's 0x02 copy stays: it counts as an order and for the rate check, not for tick-to-trade). Counted,
   // not violations: the failed datagram itself is (its 0x011B / 0x0112 / 0x011D record, "trader transport drop").
   uint64_t tr_spec_rb = 0, tr_spec_ab = 0;
   uint64_t tr_ack_ns = 1000000;
@@ -334,8 +335,10 @@ int main(int argc, char** argv) {
       return ~0u;
     };
     uint32_t last_param = ~0u;
+    std::set<uint32_t> killed;  // tokens of orders killed on the wire (0x30/0x0122 aux 2): no t2t sample
     for (size_t i = 0; i < f.recs.size(); i++) {
       const Rec& r = f.recs[i];
+      if (r.kind == tp::kLogError && r.code == 0x0122 && (r.aux & 0xFFFF) == 2) killed.insert(msg_of(r).enter.token);
       if (r.kind == tp::kLogHdr && r.code == 2) hdr_out_at[r.dgram_id].push_back(i);
       if (r.kind == tp::kLogState && r.code == 0x0100 && reg_key(r.peer_ip) != ~0u) reg_wr[reg_key(r.peer_ip)].push_back(r.ts);
       if ((r.kind == tp::kLogState && r.code == 1) || (r.kind == tp::kLogError && r.code == 2))
@@ -420,7 +423,7 @@ int main(int argc, char** argv) {
           if (trig >= lo && trig <= hi) lo = std::max(lo, trig - std::min(trig, kLatchSlack));  // whatever fired it
         }
         ords.push_back({lo, hi, rate, o.enter.token});
-        if (r.aux) t2t.add(double(r.aux) * t2t_scale);
+        if (r.aux && !killed.count(o.enter.token)) t2t.add(double(r.aux) * t2t_scale);
         tok_sent[o.enter.token] = send_ts(ri);
         continue;
       }

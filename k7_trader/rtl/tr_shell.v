@@ -236,7 +236,7 @@ module tr_shell #(
     tr_tx #(.LOCAL_MAC(LOCAL_MAC), .LOCAL_IP(LOCAL_IP)) u_tx (
         .clk(clk), .rst(rst), .now_cyc(now_cyc), .now_ns(now_ns), .ex_mac(p_exmac), .ex_ip(p_exip),
         .o_valid(o_valid & ~p_kill), .o_ready(t_ready), .o_msg(o_msg), .o_aux(o_aux), .o_auxv(o_auxv), .o_dep(o_dep),
-        .q_dep(q_dep), .q_go(q_go), .q_bad(q_bad), .q_good(q_good),
+        .q_dep(q_dep), .q_go(q_go), .q_bad(q_bad), .q_good(q_good), .kill(p_kill),
         .m_valid(ot_valid), .m_data(ot_data), .m_keep(ot_keep), .m_last(ot_last), .m_user(ot_user), .m_ready(ot_ready),
         .id_req(tx_id_req), .id_in(tx_id),
         .lg_push(tx_lg_push), .lg_rec(tx_lg_rec), .lg_room(lp_room[3]),

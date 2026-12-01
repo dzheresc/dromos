@@ -13,9 +13,12 @@
 // its datagram is not good by then, the frame is killed on the wire (m_user on the last beat: the MAC
 // ends it with an error, the exchange drops it). A dropped or killed order (pend timeout included)
 // logs 0x30 code 0x0122 (aux [15:0] = 1 dropped: datagram failed, 2 killed on the wire, 3 dropped: no
-// verdict after TMO cycles; aux [31:24] = the dependency's sq; msg = the order) and asks the shell for
+// verdict after TMO cycles, 4 dropped: KILL engaged while it was pending; aux [31:24] = the dependency's
+// sq; msg = the order) and asks the shell for
 // a synthetic 'C' (reason 'V') to the core, so the core's outstanding order ends as the exchange never
 // saw it. A killed frame takes no OE seq and no ip_id (the exchange sees the next one in sequence).
+// Tick-to-trade (t2t_v) is reported on the frame's last beat, only for frames that were not killed; the
+// order copy (0x02, aux = t2t) is still logged at the first beat, the 0x0122 record marks it killed.
 `default_nettype none
 module tr_tx #(
     parameter [47:0] LOCAL_MAC = 48'h02_4B_37_00_00_6E,
@@ -37,6 +40,7 @@ module tr_tx #(
     // tr_spec query for the order at hand
     output wire [8:0]   q_dep,
     input  wire         q_go, q_bad, q_good,
+    input  wire         kill,            // KILL engaged: a pending order is dropped (aux 4)
     // to the MAC (via the TX mux)
     output wire         m_valid,
     output wire [63:0]  m_data,
@@ -100,7 +104,9 @@ module tr_tx #(
     wire   go      = busy & m_ready;
     assign id_req  = go & (w == 4'd0);
     wire   take    = o_valid & o_ready;
-    wire   drop    = pend & (q_bad | (pcnt == TMO));    // datagram failed, or no verdict in time
+    wire   drop    = pend & (q_bad | (pcnt == TMO) | kill);   // datagram failed, no verdict in time, KILL
+    reg         t2t_p = 1'b0;           // t2t of the frame on the wire, reported at its last beat if not killed
+    reg  [31:0] t2t_q = 32'd0;
     // IPv4 header checksum, registered, for the ip_id the next frame will carry: ip_id steps on a
     // frame's last beat and the next order can be taken the very next cycle, so the checksum is
     // computed from the stepped value in that cycle already (a back-to-back frame got the previous
@@ -140,7 +146,7 @@ module tr_tx #(
             pcnt <= pcnt + 1'b1;
             if (drop) begin
                 pend <= 1'b0;
-                ab_pend <= 1'b1;  ab_why <= q_bad ? 16'd1 : 16'd3;  ab_dep <= dep_q;  ab_id <= 16'd0;
+                ab_pend <= 1'b1;  ab_why <= q_bad ? 16'd1 : kill ? 16'd4 : 16'd3;  ab_dep <= dep_q;  ab_id <= 16'd0;
                 sc_v <= 1'b1;  sc_msg <= synth_c(msg_q, now_ns);  ev_abort <= 1'b1;
             end else if (q_go) begin
                 pend <= 1'b0;  busy <= 1'b1;
@@ -156,10 +162,11 @@ module tr_tx #(
                 id_q <= id_in;  hdr_pend <= 1'b1;  ev_tx <= 1'b1;
                 lg_push <= 1'b1;
                 lg_rec  <= lrec(now_ns, K_OE_OUT, 16'd0, id_in, ex_ip, DST_PORT, auxv ? lat : 32'd0, msg_q);
-                t2t_v <= auxv;  t2t <= lat;
+                t2t_p <= auxv;  t2t_q <= lat;
             end
             if (w == 4'd11) begin
                 busy <= 1'b0;
+                t2t_v <= t2t_p & ~kill_q;  t2t <= t2t_q;
                 if (kill_q) begin
                     // killed on the wire: no seq / ip_id used up; the core gets its 'C'
                     ab_pend <= 1'b1;  ab_why <= 16'd2;  ab_dep <= dep_q;  ab_id <= id_q;

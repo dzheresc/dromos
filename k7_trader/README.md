@@ -175,18 +175,20 @@ held until the FCS (they carry fills; nothing to gain for t2t).
   the order's 12th beat; otherwise it waits. An order whose datagram failed is dropped; one started early whose
   datagram is not good on its last beat is **killed on the wire**: tuser on the last beat, the MAC ends the frame
   with an error character and the exchange drops it (no OE seq or ip_id used). An order with no verdict after
-  4096 cycles is dropped.
+  4096 cycles is dropped, and so is an order still pending when KILL engages.
 - **Rollback.** A speculative datagram that fails (bad FCS, cut short, buffer overflow) keeps its usual drop record
   (0x011B / 0x0112 / 0x011D) plus 0x30 code 0x0121 (aux = reason << 16 | messages released), and a **rollback
   marker** follows its released messages: a synthetic 1-message MD datagram (flags gap + bit 6 synthetic, an
   all-zero message), so the core marks every top unknown before anything later; no order fires until a fresh 'Q'.
   MD seq state is not advanced, so the next datagram shows a gap exactly as for a lost one.
 - **Aborted orders.** Each dropped or killed order logs 0x30 code 0x0122 (aux [15:0] 1 dropped, 2 killed on the
-  wire, 3 no verdict; [31:24] sq; msg = the order) and the shell gives the core a synthetic `'C'` (reason `'V'`,
+  wire, 3 no verdict, 4 KILL while pending; [31:24] sq; msg = the order) and the shell gives the core a synthetic `'C'` (reason `'V'`,
   the order's symbol / token, a header record of kind 0x05 code 3), so the outstanding order ends cleanly: no
   timeout, position untouched (the exchange never saw it). The order's own 0x02 copy stays in the log (it was
-  decided and counted against the rate limit). Counters: 0xFD4 SPEC_ROLLBACKS, 0xFD8 SPEC_ABORTS. simcheck counts
-  both (trader.spec_rollbacks / spec_aborts) and takes the 'V' cancel out of the RTT.
+  decided and counted against the rate limit; the core's rate window keeps it). A killed frame is not in the
+  T2T stats or histogram (t2t is reported on the frame's last beat), but ORDERS counts it (frames started).
+  Counters: 0xFD4 SPEC_ROLLBACKS, 0xFD8 SPEC_ABORTS. simcheck counts both (trader.spec_rollbacks / spec_aborts),
+  keeps killed orders out of tick-to-trade and takes the 'V' cancel out of the RTT.
 - **Portability.** tr_spec is the whole bookkeeping (verdict per sq, early gate) behind a small port list;
   a KU5P trader needs the same three hooks: the RX release with sq, the dep field through the core, the TX gate.
 
@@ -275,7 +277,7 @@ header record (0x05 code 2).
 | 0x30 | 0x0120 | shell | register write lost (write queue full) | `peer_ip` / `aux` = offset / value of a recent lost write (several losses in quick succession give one record), `msg` word 0 = a recent WR_LOST total (the register is exact) |
 | 0x30 | 0x011E | shell | order dropped by the kill gate | `aux` = `aux` of the order, `msg` = the order |
 | 0x30 | 0x0121 | shell | speculative MD datagram failed after release (FCS speculation), rollback marker follows | `peer_ip` / `peer_port` = source, `aux` = reason code << 16 \| messages released, `msg[0..15]` = header |
-| 0x30 | 0x0122 | shell | order aborted: its speculative datagram failed | `aux` [15:0] 1 dropped, 2 killed on the wire, 3 no verdict in time; [31:24] sq; `dgram_id` = its TX id if killed; `msg` = the order |
+| 0x30 | 0x0122 | shell | order aborted: its speculative datagram failed (or KILL while it waited) | `aux` [15:0] 1 dropped, 2 killed on the wire, 3 no verdict in time, 4 KILL; [31:24] sq; `dgram_id` = its TX id if killed; `msg` = the order |
 | 0x40 | 1 | shell | stats every 100 ms (layout as trsim) | `peer_ip` = OE datagrams in, `peer_port` = RX drops, `aux` = order datagrams out; `msg` u32 0..7 = orders, fills, filled qty, rejects, MD gaps, epoch changes, timeouts (from the core), MD datagrams |
 | 0x40 | 2 | shell | right after code 1 | `peer_ip` = late responses, `aux` = unmatched (both from the core); `msg` u32 0..7 = evaluations per decision code 1..8 (all of them, logged or not) |
 
@@ -372,7 +374,11 @@ frame addressed to us.
 with the firing 'Q' first and second (dropped / killed on the wire), a cut after every beat 1..23 with a good and
 a bad FCS, back-to-back failed / good frames, a late verdict (killed although the frame then ends good), a stalled
 frame (dropped after 4096 cycles), a parameter write after a rollback (must not fire on the dead top); after each
-a fresh 'Q' fires (the core's order ended), no MD gap, no timeout; record and counter totals. 14 mutants of the
+a fresh 'Q' fires (the core's order ended), no MD gap, no timeout; record and counter totals. Also (verif's B1-B9)
+a sweep over message count 1, 2, 3, 4, 8, 16, 40 x the firing 'Q' first / second / middle / last with a bad and a
+good FCS (a bad one never lets an intact order out, a good one is never killed), two symbols firing from one
+datagram, every frame's OE seq / ip_id contiguous (a killed frame uses neither), an OE fill with a bad FCS (held:
+nothing moves), KILL engaged while an order is pending, T2T_COUNT without killed frames. 14 mutants of the
 speculation logic (no kill, no bad verdict, gate open, EARLY 12, no synthetic 'C', marker without gap, no dep in
 stub / core, pending = good, every close good, no marker, seq advanced on failure, no pend timeout) all fail it or
 run_t2t.sh (which fails on any killed good order).

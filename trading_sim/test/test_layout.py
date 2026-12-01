@@ -241,7 +241,7 @@ with tempfile.TemporaryDirectory() as d:
                        capture_output=True, text=True)
     j = open(f'{d}/sp.json').read()
     sok = ('1 datagrams rolled back, 1 orders aborted' in r.stdout and 'trader.spec_aborts' in j
-           and 'order -> first response (ns): n 0' in r.stdout)
+           and 'order -> first response (ns): n 0' in r.stdout and 'tick-to-trade (ns): n 0' in r.stdout)
     print('PASS spec: rollback / abort counted, the synthetic C adds no RTT' if sok else 'FAIL spec:\n' + r.stdout + j)
     ok = ok and sok
 sys.exit(0 if ok and rok and wok and eok else 1)

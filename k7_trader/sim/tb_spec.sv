@@ -13,6 +13,10 @@
 //   - after each failure: the MD seq state was not advanced (the same seq again is no gap); the core's
 //     outstanding order was ended (a fresh 'Q' on the same symbol fires again), no timeout (0x30/3) ever,
 //     and every good datagram's order goes out intact;
+//   - (verif B1/B2) a sweep over message count 1..40 x trigger position, bad and good FCS, and two firing
+//     symbols in one datagram; (B4) every frame's OE seq and ip_id contiguous, a killed frame uses neither;
+//     (B6) an OE fill with a bad FCS moves nothing; (B9) KILL engaged while an order is pending: dropped;
+//     T2T_COUNT counts only frames not killed;
 //   - the rollback marker: a parameter write after a failed datagram does not fire on its 'Q';
 //   - the counters: SPEC_ROLLBACKS, SPEC_ABORTS, ORDERS (frames started, killed ones included).
 `timescale 1ns/1ps
@@ -139,6 +143,16 @@ module tb_spec #(parameter integer HLS = 0);
     typedef struct { bq_t b; bit killed; } fr_t;
     fr_t txq[$];
     bq_t cur;
+    function automatic int unsigned be16(input bq_t f, input int i); return (int'(f[i]) << 8) | f[i + 1]; endfunction
+    // every frame carries the next OE seq and ip_id; a killed one uses neither up (the next frame repeats them)
+    int unsigned w_seq = 1, w_ipid = 0;
+    always @(posedge clk) if (ot_valid & ot_last) begin
+        automatic bq_t f = cur;
+        for (int i = 0; i < 8; i++) if (ot_keep[i]) f.push_back(ot_data[8*i +: 8]);
+        if (le32(f, 46) != w_seq || be16(f, 18) != w_ipid[15:0])
+            fail($sformatf("order frame OE seq %0d ip_id %0d, want %0d / %0d", le32(f, 46), be16(f, 18), w_seq, w_ipid[15:0]));
+        if (!ot_user) begin w_seq++;  w_ipid++; end
+    end
     always @(posedge clk) if (ot_valid) begin
         for (int i = 0; i < 8; i++) if (ot_keep[i]) cur.push_back(ot_data[8*i +: 8]);
         if (ot_user & ~ot_last) fail("ot_user before the last beat");
@@ -178,9 +192,10 @@ module tb_spec #(parameter integer HLS = 0);
     endtask
 
     // a failed datagram on symbol s: no intact order; any fired order aborted (dropped or killed)
-    int n_aborts_exp = 0, n_rb_exp = 0;
+    int n_aborts_exp = 0, n_rb_exp = 0, n_kill_ab = 0;
     task automatic bad_dgram(input bq_t f, input int beats, input bit bad, input int s, input bit may_fire,
-                             input string what, input int exp_rb, input int stall_at = -1, input int stall = 0);
+                             input string what, input int exp_rb, input int stall_at = -1, input int stall = 0,
+                             input int nfire = 1);
         int g, k, a0, r0;  bit [31:0] v;
         a0 = shell.n_abort;  r0 = shell.n_rollback;
         send(f, beats, bad, 8, stall_at, stall);
@@ -188,7 +203,7 @@ module tb_spec #(parameter integer HLS = 0);
         if (shell.n_rollback - r0 != exp_rb) fail($sformatf("%s: %0d rollbacks, want %0d", what, shell.n_rollback - r0, exp_rb));
         n_rb_exp += exp_rb;
         if (g != 0) fail($sformatf("%s: %0d intact orders from a failed datagram", what, g));
-        if (shell.n_abort - a0 > 1) fail($sformatf("%s: %0d aborts for one datagram", what, shell.n_abort - a0));
+        if (shell.n_abort - a0 > nfire) fail($sformatf("%s: %0d aborts for one datagram", what, shell.n_abort - a0));
         if (!may_fire && shell.n_abort != a0) fail($sformatf("%s: an abort, but the firing message never arrived", what));
         tok += shell.n_abort - a0;
         n_aborts_exp += shell.n_abort - a0;
@@ -292,6 +307,81 @@ module tb_spec #(parameter integer HLS = 0);
             good_fire(3, "after the stalled frame");
         end
 
+        // ---- B1 / B2: sweep over (message count, trigger position), bad and good FCS: a bad datagram never
+        //      lets an intact order out; a good one sends exactly one (none killed). Plus two firing symbols
+        //      in one datagram (both aborted / both sent). ----
+        begin
+            int cnts[7] = '{1, 2, 3, 4, 8, 16, 40};
+            int k0 = n_killed;
+            foreach (cnts[ci]) begin
+                automatic int n;
+                automatic int poss[$];
+                n = cnts[ci];
+                poss = '{0};  if (n > 1) poss.push_back(1);  if (n > 3) poss.push_back(n / 2);  if (n > 2) poss.push_back(n - 1);
+                foreach (poss[pi]) for (int bad = 1; bad >= 0; bad--) begin
+                    automatic bq_t m[$];
+                    for (int i = 0; i < n; i++) begin
+                        if (i == poss[pi]) m.push_back(fire(0));
+                        else m.push_back(quiet(1 + i % 3));
+                    end
+                    if (bad) bad_dgram(md_f(m, md_seq), 0, 1, 0, 1, $sformatf("sweep %0d msg, Q at %0d, bad FCS", n, poss[pi]), 1);
+                    else begin
+                        md(m);
+                        collect(g, k, 0);
+                        tok++;
+                        if (g != 1 || k != 0) fail($sformatf("sweep %0d msg, Q at %0d, good: %0d intact / %0d killed", n, poss[pi], g, k));
+                        ack(tok, 0);  #2000;
+                    end
+                end
+            end
+            $display("sweep: %0d orders killed on the wire", n_killed - k0);
+            // two symbols fire in one datagram (Q sym 0 at 0, Q sym 1 at 2 of 4): bad, then good
+            begin
+                automatic bq_t m[$];
+                m.push_back(fire(0)); m.push_back(quiet(2)); m.push_back(fire(1)); m.push_back(quiet(3));
+                bad_dgram(md_f(m, md_seq), 0, 1, 0, 1, "two symbols, bad FCS", 1, -1, 0, 2);
+                md(m);
+                collect(g, k);
+                if (g != 2 || k != 0) fail($sformatf("two symbols, good: %0d intact / %0d killed", g, k));
+                tok += 2;  ack(tok - 1, 0);  ack(tok, 1);  #2000;
+            end
+        end
+
+        // ---- B6: an OE fill with a bad FCS changes nothing (OE responses are held until the FCS) ----
+        begin
+            automatic bq_t pl = hdr(16'h454F, 1, oe_seq, 1);
+            automatic bq_t e;
+            automatic bit [127:0] p0 = shell.c_pos;  automatic int f0 = shell.n_fills;
+            e.push_back("E"); e.push_back("B"); e.push_back("R"); e.push_back(0); putle(e, 0, 2); putle(e, 100, 2);
+            putle(e, 9999, 4); putle(e, 10094, 4); putle(e, 7, 4); putle(e, 5, 4); putle(e, 9, 4); putle(e, 0, 4);
+            foreach (e[i]) pl.push_back(e[i]);
+            send(udp_frame(16'd9000, 16'd9200, pl), 0, 1);           // bad FCS; oe_seq not advanced
+            #3000;
+            if (shell.c_pos !== p0 || shell.n_fills != f0) fail("an OE fill with a bad FCS moved the position");
+        end
+
+        // ---- B9: KILL engaged while a speculative order is pending: dropped (aux 4), the core gets its 'C';
+        //      the frame then ends good ----
+        begin
+            automatic bq_t m[$];  int a0 = shell.n_abort;
+            m.push_back(fire(3));
+            for (int i = 0; i < 15; i++) m.push_back(quiet(i % 3));
+            fork
+                begin send(md_f(m, md_seq), 0, 0, 8, 30, 1500);  md_seq += 16; end
+                begin repeat (200) @(posedge clk);  wr(12'hE10, 1); end
+            join
+            collect(g, k);
+            if (g + k != 0) fail("KILL while pending: the order went out");
+            if (shell.n_abort - a0 != 1) fail("KILL while pending: not one abort");
+            tok += 1;  n_aborts_exp += 1;  n_kill_ab++;
+            begin automatic bq_t q[$]; for (int s = 0; s < 4; s++) q.push_back(quiet(s)); md(q); end   // nothing to fire
+            #4000;                                  // the core has applied the quiet tops (HLS: ~13 cycles a 'Q')
+            wr(12'hE10, 0);
+            collect(g, k);
+            if (g + k != 0) fail("KILL release fired");
+            good_fire(3, "after KILL while pending");
+        end
+
         // ---- late verdict: the order started early (its datagram <= 6 beats from the end), then the frame
         //      stalls; on its last beat the verdict is still pending, so it is killed although the datagram
         //      then ends good (no rollback); the core gets its 'C' ----
@@ -325,10 +415,10 @@ module tb_spec #(parameter integer HLS = 0);
         #100000;                              // > 50 us ack timeout
         drain_log();
         begin
-            int n_ab[4] = '{0, 0, 0, 0}, n_rb = 0, n_h3 = 0, n_vc = 0, n_tmo = 0, n_gap = 0;
+            int n_ab[5] = '{0, 0, 0, 0, 0}, n_rb = 0, n_h3 = 0, n_vc = 0, n_tmo = 0, n_gap = 0;
             foreach (logq[i]) begin
                 rec_t x = logq[i];
-                if (x[79:72] == 8'h30 && x[111:96] == 16'h0122) n_ab[x[225:224]]++;
+                if (x[79:72] == 8'h30 && x[111:96] == 16'h0122) n_ab[x[226:224]]++;
                 if (x[79:72] == 8'h30 && x[111:96] == 16'h0121) n_rb++;
                 if (x[79:72] == 8'h30 && x[111:96] == 16'h0003) n_tmo++;
                 if (x[79:72] == 8'h30 && x[111:96] == 16'h0118) n_gap++;
@@ -339,7 +429,8 @@ module tb_spec #(parameter integer HLS = 0);
                      logq.size(), n_rb, n_ab[1], n_ab[2], n_ab[3], n_h3, n_vc);
             $display("orders: %0d intact, %0d killed on the wire; aborts %0d", n_good, n_killed, n_aborts_exp);
             if (n_rb != n_rb_exp) fail($sformatf("%0d rollback records, want %0d", n_rb, n_rb_exp));
-            if (n_ab[1] + n_ab[2] + n_ab[3] != n_aborts_exp) fail($sformatf("%0d abort records, want %0d", n_ab[1] + n_ab[2] + n_ab[3], n_aborts_exp));
+            if (n_ab[4] != n_kill_ab) fail($sformatf("%0d KILL drops, want %0d", n_ab[4], n_kill_ab));
+            if (n_ab[1] + n_ab[2] + n_ab[3] + n_ab[4] != n_aborts_exp) fail($sformatf("%0d abort records, want %0d", n_ab[1] + n_ab[2] + n_ab[3] + n_ab[4], n_aborts_exp));
             if (n_ab[2] != n_killed) fail($sformatf("%0d killed records, %0d killed frames", n_ab[2], n_killed));
             if (n_ab[3] != 1) fail($sformatf("%0d timeout drops, want 1", n_ab[3]));
             if (n_h3 != n_rb_exp + n_aborts_exp) fail($sformatf("%0d synthetic header records, want %0d markers + %0d cancels", n_h3, n_rb_exp, n_aborts_exp));
@@ -352,6 +443,7 @@ module tb_spec #(parameter integer HLS = 0);
         rd(12'hFD4, v);  if (v != n_rb_exp) fail($sformatf("SPEC_ROLLBACKS %0d, want %0d", v, n_rb_exp));
         rd(12'hFD8, v);  if (v != n_aborts_exp) fail($sformatf("SPEC_ABORTS %0d, want %0d", v, n_aborts_exp));
         rd(12'hED0, v);  if (v != n_good + n_killed) fail($sformatf("ORDERS %0d, want %0d frames", v, n_good + n_killed));
+        rd(12'hEF8, v);  if (v != n_good) fail($sformatf("T2T_COUNT %0d, want %0d (killed frames excluded)", v, n_good));
 
         if (errors == 0) $display("TEST PASSED");
         else $display("TEST FAILED (%0d errors)", errors);
