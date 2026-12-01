@@ -1,0 +1,391 @@
+# k7_trader
+
+Fair-value arbitrage market taker on the K7 card, event log over PCIe. Part of the trading sim; see `ku5p_exchange/doc/architecture.md` and `ku5p_exchange/doc/protocol.md`.
+
+Status: phase 4, the RTL shell with the HLS `strategy` core (`rtl/tr_strat_hls.v`, `HLS_CORE=1`, the
+default); `rtl/tr_strat_stub.v` stays as the `HLS_CORE=0` alternative. Simulation PASS in both modes
+(`sim/run_sim.sh`). Accepted on hardware 2026-12-01 with ku5p_exchange 8fe46a0 (TRADER_PORT=A, the K7 on
+KU5P lane 1): tick-to-trade 230 / 243 / 346 / 352 ns min / p50 / p99 / max in the 10-minute 20k msg/s soak. **In
+the K7 flash since 2026-12-01** (8b68e01, VERSION 0x00110001), so `fpgaflash -b k7 reboot` brings back a freshly
+reset trader. The previous flash (k7_link heartbeat, 0x00050001) is backed up on oldgamer in `~/flash_backups/`.
+The build notes below are history from the bring-up.
+
+Build 2026-11-30 of main 99323a3 + this branch, core 241e503 (Vivado 2024.2, agentic VM, node 0, 36 min):
+WNS +0.063 ns, WHS +0.013 ns, 0 critical warnings, all bus-skew constraints met (worst 3.2 ns slack);
+39.4k LUTs (19 %), 46.1k FFs (11 %), 89 BRAM tiles (20 %), 4 DSPs. Worst setup paths: the register read mux on
+the PCIe user clock (+0.063 ns) and, inside the core, its log register slice's ack into the packed realised-edge
+registers (+0.076 ns, 1 logic level, fanout). The core's combinational in_r_empty_n -> in_r_read loop through
+the shell has +0.697 ns. top.bit sha256 d79fdac8a37da22d9f2b52a7cefdc2d1f225e5b21f82c2939a6f40ef94237cea,
+top.bin 1fcda042213ca3ff5b1e5f2cc5ffe4c60b25597d2639e75ce99c8af79b60f4f0. Tick-to-trade in simulation (MD
+first beat after the CDC to the order's first beat to the MAC): 29 / 41 / 31.5 cycles min / max / mean, the
+stub 21 / 33 / 23.0. (Stub-only build 2026-11-29 of 5bc13b1: WNS +0.129 ns, 20.9k LUTs, 88 BRAM tiles.)
+
+`model/` holds the C++ reference model of the strategy (tr::Strategy, unit tests, randomized
+checker) and `trsim`, the trader as a UDP process; see `model/README.md`. `hls/strategy/` is the
+HLS strategy core (bit-exact against the model); see its README.
+
+`include/trading_proto.h` is a byte-identical copy of the canonical `ku5p_exchange/include/trading_proto.h` (sha256 prefix `17bc4acf34d6d9b4`); change all three copies together.
+
+## Design
+
+Built on `k7_link`, VERSION 0x00110001 (ID "K7PC"; 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
+programmer and REBOOT, JTAG-to-AXI, both 10GBASE-R cages, and the k7_link BAR0 map, all
+unchanged. Port B is the k7_link responder (10.10.0.1). Port A (10.20.0.1, KU5P lane 1) carries the trader
+and keeps k7_link's SFP A MAC, 02:4B:37:00:00:6E: the exchange's reset MD destination for
+lane 1 depends on it.
+
+The top parameter `TRADER_PORT` ("A", the default above, or "B") picks the cage that carries the trader. "B"
+swaps the cages: the trader on SFP B (10.10.0.1, MAC 02:4B:37:00:01:01, heartbeat ARP and EX_IP reset value
+10.10.0.2, e.g. zlab ens6d1 for exsim + oec), the k7_link responder on SFP A. Each cage keeps its own MAC,
+IP and k7_link status registers; the BAR0 map is the same. `TRADER_PORT=B ./timed_build.sh ...` builds it.
+
+```
+SFP A RX -> MAC (no frame FIFO) -> async FIFO (rx -> tx clock) -+-> tr_rx -> buffer -> core boundary -> strategy core
+                                                                +-> frame FIFO -> k7_link responder + ARP heartbeat --+
+SFP A TX <- MAC <- TX mux (orders first, whole frames) <- tr_tx <- kill gate <- orders <-----------------------------+
+```
+
+| file | |
+|---|---|
+| `rtl/trader_port.v` | SFP A: MAC, RX clock crossing, responder path, ARP heartbeat, TX mux, k7_link port counters |
+| `rtl/tr_shell.v` | everything around the core: boundary, kill gate, parameters, counters, BAR0 0xE00..0xFFC |
+| `rtl/tr_rx.v` | MD / OE-response front end: parse, validate, realign, split into messages, seq / epoch tracking |
+| `rtl/tr_tx.v` | OE back end: one `'O'` per datagram, Ethernet / IPv4 / UDP / header built at once |
+| `rtl/tr_log.v` | log: per-source FIFOs, arbiter, log seq, 4096-record async FIFO, PIO read side |
+| `rtl/tr_regbus.v` | the register bus: PCIe target + JTAG-AXI bridge (PCIe first), registered once before it fans out; every access one cycle longer than k7_link's |
+| `rtl/tr_logdma.v`, `rtl/afifo.v` | log DMA (v2 transport, BAR0 0x100..0x17F): record serializer, k7_cap's ring writer; afifo from k7_cap |
+| `rtl/tr_t2t.v` | tick-to-trade min / max / count / sum and 32-bin histogram |
+| `rtl/tr_strat_stub.v` | strategy core stub |
+| `rtl/tr_lfifo.v`, `rtl/tr_defs.vh` | small FIFO; log record builder and event codes |
+
+**Clock.** Everything protocol-side runs on the TX PCS clock: a BUFGCE-gated 161.13 MHz
+(32 of 33 edges, 156.25 M edges per second). Timing closes at 6.206 ns, so the HLS core targets
+6.2 ns. The protocol clock counts gated edges: `ns = cycles * 32 / 5`, truncated.
+
+**GT RX lock recovery (`rtl/rx_lock_wd.v`, one per cage in `rtl/eth10g.v`).**
+- **What the wizard already does.** The GT wizard's RX startup FSM gets block lock as `data_valid`. When
+  `data_valid` stays low for 100 us, the FSM restarts that cage's RX on its own: GTRXRESET (PMA, CDR, DFE,
+  PCS), RX MMCM reset and RXUSERRDY. It never resets the QPLL, which both cages and their TX share.
+- **What it misses.**
+  - A block lock that toggles faster than 100 us: each high clears the FSM's timer.
+  - Lock held with saturated bad blocks.
+  - An RX PCS clock that stopped with block lock frozen at 1: once done, the FSM watches only `data_valid`.
+- **Background.** On the KU5P exchange a lane stayed wedged after a load, because nothing retried its RX
+  (fixed in PR #65). eth_phy_10g's `serdes_rx_reset_req` was left unconnected there and here.
+- **What `rx_lock_wd` adds.** It forces `data_valid` low for 150 us, so the wizard does its full RX restart
+  of that cage only. Two triggers:
+  - eth_phy_10g's RX reset request: no block lock or control header, or saturated bad blocks, in each of
+    16 x 125 us, so a retry about every 2 ms, as in Corundum.
+  - A backstop in the 100 MHz clock: no block-lock heartbeat for 100 ms. The heartbeat is a toggle every
+    256 RX PCS clocks while locked, so a stopped clock counts as no lock.
+- **Why this reset path.** `gtN_gtrxreset_in` is ignored by the wizard wrapper (EXAMPLE_USE_CHIPSCOPE = 0),
+  and `soft_reset_rx_in` restarts both cages.
+- **Escalation (`rx_wd_esc`, one for both cages).**
+  - The wizard holds the DFE AGC and LF adaptation (RXDFEAGCHOLD, RXDFELFHOLD) 3.6 ms after each lock. It
+    releases them only on `soft_reset_rx_in`, not on per-cage restarts, so a far end that changes can
+    leave a cage with a frozen AGC.
+  - After 0.75 s without a qualified lock (block lock with heartbeats for 10 ms), the cage asks for an
+    escalation, however many watchdog firings came in between.
+  - The first version counted 8 firings instead. On the card that escalated on a 0.2 s bounce of zlab
+    ens6d1: an admin-down CX3 still gives block lock but sends no control blocks, so eth_phy_10g asks
+    for a reset every ~2.1 ms, and 8 firings took 16 ms.
+  - It asks only while its hold may be set. That means `data_valid` was high 3 ms or more after its last
+    RX restart or soft reset; the wizard sets the hold at 3.6 ms, and the margin covers its earlier timer
+    start. A cage that has not locked since its last escalation (empty, or the far end down) does not
+    escalate again. Neither does one whose restarts come less than 3 ms apart (the 2.1 ms PHY
+    requests), so it is once per outage.
+  - The 0.75 s are counted only while the hold is armed. Before PR #77's review fix, the time saturated
+    during a long outage (or before a late first lock), and the hold arming 3 ms into the relock
+    escalated before the 10 ms qualified lock cleared it.
+  - `rx_wd_esc` pulses `soft_reset_rx_in` for 1 us. Both RX FSMs restart from INIT and clear their holds.
+    TX and the QPLL stay on POR / VIO only (`soft_reset_tx_in`).
+  - The other cage's RX drops for about 40 us (simulated) and comes back on its own.
+  - At most one escalation per 10 s; a request waits for the holdoff.
+- **Counts.** Each count saturates at 255.
+  - BAR0 0x044 ETH_RXWD:
+    - [7:0] A and [15:8] B: watchdog firings.
+    - [23:16] A and [31:24] B: every full RX restart by the wizard, including bring-up, escalations and the
+      wizard's own 100 us retries (these run continuously while there is no signal).
+  - BAR0 0x048 ETH_RXESC: [7:0] A and [15:8] B, escalations requested by that cage (one requested by both
+    counts in both).
+- **Simulation.** `sim/run_rxwd.sh` runs `tb_rxwd` (the modules alone) and `tb_rxwd_fsm`.
+  - `tb_rxwd_fsm` runs the generated wizard RX FSM and eth_phy_10g's RX watchdog on a channel model, next
+    to an FSM without the watchdog.
+  - That plain FSM never recovers from a wedged RX (lock toggling every 20 us with bad blocks) or from a
+    frozen PCS clock. With the watchdog, each recovers with exactly one restart and no escalation.
+  - Signal loss recovers in both. No RX FSM ever asserts a PLL reset.
+  - A second watched cage (B) shares the escalation, with the time constants scaled down: 1 ms backstop,
+    escalation after 40 ms instead of 750, and a 20 ms holdoff. These stay real time: the PHY watchdog's
+    2 ms, the 10 ms qualified lock (it must stay above the 2.1 ms PHY cadence) and the 3 ms / 3.6 ms hold
+    timings.
+  - B's far end appears only at 45 ms, past the escalation time (a late first lock): no escalation.
+  - A's far end then behaves like the CX3 above: block lock, but no control blocks.
+    - 25 ms of it (about 11 PHY-request firings; the 0.2 s bounce, scaled) do not escalate, and A's AGC
+      hold stays set.
+    - 100 ms of it (a long outage, running on well past the escalation time) escalate exactly once,
+      40-45 ms after it started. That clears the hold, which stays clear (the restarts come every
+      2.1 ms).
+    - There are no further escalations, also not when A relocks.
+    - B gets one RX restart, is down for at most 40 us, and its watchdog does not fire.
+  - `tb_rxwd` covers the holdoff and the hold gate in detail, with the real 10 ms qualified lock (above
+    the 3 ms gate). That includes a late first lock and a relock after an outage longer than the
+    escalation time past an escalation.
+- **Not covered.** A moderate error rate with lock held (fewer than 1023 bad blocks per 125 us) triggers
+  nothing, as on the KU5P.
+
+**RX.** Accepted: UDP/IPv4 to our MAC and 10.20.0.1, IHL 5, IP total length = 20 + UDP length, not fragmented, to port 9100 with
+magic MD or to port 9200 with magic OE, version 2, count <= 40, UDP length field = 8 + 16 + 32 × count,
+the frame at least that long (Ethernet padding ignored), good FCS. Anything else to 9100/9200
+is dropped with one kind 0x30 record and counted; other frames only go to the responder. A
+datagram's messages are released to the core only after its FCS is checked. MD `seq`/`epoch`:
+an epoch change (or the first datagram) expects seq 1 and is logged as kind 0x20 code 0x0101. A
+`seq` other than the expected one is a gap (kind 0x30 code 0x0118). `SNAPSHOT` datagrams don't
+advance seq. The datagram's first message carries the gap / epoch flags; the core then treats
+all tops as unknown. OE responses: the header seq is the session's message count of its first
+message, and an epoch change (or the first response) expects 1. A datagram 1..1024 behind the
+expected seq is a duplicate or replay: dropped before the core sees it (0x30 code 0x0119), so a
+fill is never counted twice. Seq 1 while behind is a duplicate if its header ts48 equals that of
+the session's last seq-1 datagram. Otherwise it, or a datagram more than 1024 behind, means the exchange restarted on the same epoch value:
+logged (0x011F), the expected seq resyncs to it, and it is delivered. Ahead is a gap (0x011A),
+delivered.
+
+**TX.** Each order is one datagram: 10.20.0.1:9200 to the exchange MAC / IP (registers,
+default 02:4B:55:00:02:01 / 10.20.0.2) port 9000. IPv4 DF, TTL 64, header checksum set, UDP
+checksum 0. Header: magic OE, count 1, version 2, seq = datagram counter from 1, epoch 0,
+ts48 = ns when built. Frames are 90 bytes; an order waits at most for one responder frame in
+progress.
+
+**Tick-to-trade** is counted in cycles. It runs from the cycle the MD frame's first beat leaves
+the RX clock crossing to the cycle the order frame's first beat is handed to the TX MAC. MAC and
+PCS are not included (k7_echo measured those). In simulation, with the stub: 21 cycles (134 ns)
+for a 1-message `'Q'` datagram, 33 for a 4-message snapshot. Most of it is the hold until the FCS.
+
+## Strategy core interface
+
+All signals are on the core clock (TX PCS, gated 161.13 MHz), with valid/ready handshakes. An
+HLS core with `ap_ctrl_none` and `hls::stream`s fits this directly.
+
+| stream | width | content |
+|---|---|---|
+| in | 256 + 128 + 16 | `msg` (byte i = bits 8i+7..8i); `tag = {rx_ts_cycles[63:0], peer_ip[31:0], peer_port[15:0], dgram_id[15:0]}`; `flags`: [0] MD (else OE response), [1] first message of its datagram, [2] last, [3] seq gap before this datagram, [4] epoch change, [5] snapshot, [15:8] epoch. [3]/[4] are only set on the first message. |
+| orders out | 256 + 32 + 1 | `'O'` message (the core sets side, tif, symbol, user, token, price, qty); `aux` = `rx_ts_cycles[31:0]` of the `'Q'` that caused it; `auxv` = aux is meaningful (0 for an order fired by a parameter write) |
+| log out | 512 | log record without ts, component and log seq (the shell fills those in when it queues the record) |
+| eval | 1 + 4 | `ev_v` pulse per evaluation with `ev_code` = its decision code; the shell counts them for the stats record |
+| param writes in | 8 + 8 + 32 | `{id, sym, value}`, valid/ready, one per register write, from a FIFO 8 deep: id 1 fv, 2 edge, 3 clip, 4 max_pos, 5 enable (sym 0..3), 16 kill, 17 user, 18 rate, 19 ack_timeout_us (sym 0). The core keeps its own copy, starting from the reset values in the map below. |
+| params | levels | the shell's register copies of the same values (the stub reads these; the HLS core need not) |
+| time | 64 + 64 | `now_ns` = cycles × 32 / 5 and `now_ms` = floor(now_ns / 10^6) (an exact counter), levels; the core latches them per input |
+| status out | levels | `n_timeouts`, `n_late`, `n_unmatched` (u32 counters for the stats records); `pos_o[32s +: 32]` (s32) and `eb_o` / `es_o[64s +: 64]` (s64): position and realised edge per symbol, Σ (fv − px) × qty of buy fills / Σ (px − fv) × qty of sell fills. Read at 0xF80.. |
+
+The shell's kill switch is a hard gate after the core: with `KILL` = 1, orders are dropped,
+counted and logged (kind 0x30 code 0x011E). The core also sees `kill`, so it can log "suppressed:
+kill switch" itself.
+
+The stub implements the rule in `architecture.md` with `clip` and `max_pos`, keeps the position
+and realised edge from `'E'` responses, and treats tops as unknown after a gap or epoch change. It does not
+implement the rate limit, the one-outstanding-order limit or the ack timeout; the HLS core does,
+and follows the model there (e.g. a rate-limit decision carries the side, like fired and
+position limit). The stub
+handles one message at a time, with at least 5 cycles per message (3 of them pipeline for timing).
+
+## Logging
+
+Transport: v1 PIO (LOG_COUNT / LOG_DATA, about 35k records/s at most), or the v2 log DMA into a ring of
+host hugepages, BAR0 0x100..0x17F, the contract in `ku5p_exchange/doc/logdma.md` (same on the KU5P).
+`rtl/tr_logdma.v` takes whole records from tr_log's FIFO while LDMA_CTRL.EN is set; the writer is
+k7_cap's cap_dma writer (posted MWr through a TX arbiter that gives MMIO completions priority).
+While the DMA is on or still busy, LOG_DATA reads return 0 and pop nothing. Reset: DMA off, PIO.
+ABORT (LDMA_CTRL[2]) and the keep-alive (LDMA_KA_MS, default 200 ms) stop the engine without a live
+ring host (logdma.md "Abort and keep-alive").
+
+Records follow `protocol.md` "Logging", with component 2 and port 0. tr_rx's seq / epoch event records (0x30/0x0118, 0x0119, 0x011A, 0x011F; 0x20/0x0101) are stamped 2 cycles after their datagram's commit, still ahead of the datagram's own records (port 0, commit + 4 at the earliest). Input message copies
+(0x04 MD in, 0x01 OE in) are taken when the core accepts the message. A datagram's header
+record (0x05 code 1) immediately precedes the record of its first message. Records of a kind
+disabled in LOG_CTRL are not generated and take no log seq (register writes always are). A shell
+record that finds its source queue full is counted in LOG_DROPS but takes no log seq, so it
+leaves no gap (the exception to "drops leave a gap"); a nonzero LOG_DROPS marks the drain as
+inexact. Order copies
+(0x02, `aux` = tick-to-trade cycles) are taken at the first TX beat, followed by the output
+header record (0x05 code 2).
+
+| kind | code | from | event | words |
+|---|---|---|---|---|
+| 0x10 | 1 fired, 2 edge not met, 3 position limit, 4 rate limit, 5 order outstanding, 6 kill switch, 7 disabled, 8 top unknown | core | evaluation of one symbol (every `'Q'`, every parameter write); logged only when it fires or the reason differs from the last one logged for that symbol | as architecture.md and the model: `peer_ip` = fv, `peer_port` = side << 8 \| symbol (fired, position limit, rate limit) or symbol, `aux` = qty, `msg` = the order (fired), 0 (top unknown) or the top used |
+| 0x20 | 1 | core | parameter applied | `peer_ip` = parameter id (1-5 per symbol, 16-19 global), `peer_port` = symbol (per-symbol) or 0, `aux` = applied value |
+| 0x20 | 2 | core | tops unknown (MD gap or epoch change; no order fires until a fresh `'Q'`) | `aux` bit 0 = seq gap, bit 1 = epoch change |
+| 0x20 | 0x0100 | shell | register write to 0xE00..0xFFC (always logged, whatever LOG_CTRL says; logged after it takes effect) | `peer_ip` = BAR0 offset, `aux` = value |
+| 0x20 | 0x0101 | shell | MD epoch change | `peer_ip` = old epoch, `aux` = new, `msg[0..15]` = header |
+| 0x20 | 3 | core | position change (OE `'E'`) | `peer_ip` = new position (s32), `peer_port` = symbol, `aux` = fill qty, `msg` = the `'E'` |
+| 0x20 | 4 | core | order done (final response: fill with no leaves, `'C'` or `'J'`) | `peer_ip` = token, `peer_port` = symbol, `aux` = qty filled in total, `msg` = the final response |
+| 0x30 | 1 | core | OE response matching no order (unknown token or symbol, or not a response type) | `peer_ip` = token, `peer_port` = symbol, `msg` = the response |
+| 0x30 | 2 | core | bad parameter write (unknown id, or symbol >= 4), ignored | `peer_ip` = parameter id, `peer_port` = symbol, `aux` = value |
+| 0x30 | 3 | core | order timed out (no final response within `ack_timeout_us`); its symbol is disabled | `peer_ip` = token, `peer_port` = symbol, `aux` = qty filled so far |
+| 0x30 | 4 | core | late response to a timed-out order (a fill still moves the position) | `peer_ip` = token, `peer_port` = symbol, `aux` = fill qty (`'E'`) or 0, `msg` = the response |
+| 0x30 | 5 | core | fill for no known order (the position still moves) | `peer_ip` = token, `peer_port` = symbol, `aux` = fill qty, `msg` = the `'E'` |
+| 0x30 | 0x0110 bad magic, 0x0111 bad version, 0x0112 bad length, 0x0113 count > 40 (as the exchange); 0x011B bad FCS, 0x011C IP fragment, 0x011D buffer full | shell | datagram to 9100 / 9200 dropped | `peer_ip` / `peer_port` = source, `aux` = UDP length field, `msg[0..15]` = header (as far as received) |
+| 0x30 | 0x0118 | shell | MD seq gap | `peer_ip` = seq received, `peer_port` = expected (low 16), `aux` = messages lost |
+| 0x30 | 0x0119 | shell | OE response duplicate / replay (seq behind), dropped | `peer_ip` = seq received, `peer_port` = expected (low 16), `aux` = expected |
+| 0x30 | 0x011A | shell | OE response seq gap (ahead), delivered | `peer_ip` = seq received, `peer_port` = expected (low 16), `aux` = messages missing |
+| 0x30 | 0x011F | shell | OE response seq restart (more than 1024 behind), resynced and delivered | `peer_ip` = seq received, `peer_port` = expected (low 16), `aux` = expected |
+| 0x30 | 0x0120 | shell | register write lost (write queue full) | `peer_ip` / `aux` = offset / value of a recent lost write (several losses in quick succession give one record), `msg` word 0 = a recent WR_LOST total (the register is exact) |
+| 0x30 | 0x011E | shell | order dropped by the kill gate | `aux` = `aux` of the order, `msg` = the order |
+| 0x40 | 1 | shell | stats every 100 ms (layout as trsim) | `peer_ip` = OE datagrams in, `peer_port` = RX drops, `aux` = order datagrams out; `msg` u32 0..7 = orders, fills, filled qty, rejects, MD gaps, epoch changes, timeouts (from the core), MD datagrams |
+| 0x40 | 2 | shell | right after code 1 | `peer_ip` = late responses, `aux` = unmatched (both from the core); `msg` u32 0..7 = evaluations per decision code 1..8 (all of them, logged or not) |
+
+## BAR0 registers (authoritative map, 0xE00..0xFFC)
+
+The rest of BAR0 is k7_link's map (0x000..0x0FC spi_regs, 0x400/0x800 buffers, port A 0x200,
+port B 0x240). Reads are answered by the shell's own registers, so a hung core never stalls a
+PIO read. Counters are snapshots taken every 26 µs; LOG_COUNT, LOG_DATA, LOG_SEQ and
+LOG_DROPS are live. RW registers read back the value the protocol side has **applied**, at most
+about 0.2 µs after it was applied, so a lost write never reads back as written. Values read back
+raw: the core clamps clip to 2^20 − 1 and max_pos to 2^31 − 1 in its own copy. Until a posted
+write has crossed the write queue and been applied, a read returns the previous value (about
+0.2 µs, more with a backlog): to verify a write, poll until it matches, or check WR_LOST.
+KILL engages at once and is never lost: KILL = 1 takes effect from the register's level within
+2 cycles, ahead of queued writes and even when the write queue is full. A release (KILL = 0)
+takes effect in order, only after every write queued before it has been applied, and its param
+beat reaches the core after theirs. If a KILL = 0 write is lost, the kill stays engaged. Every write in this range is logged as
+kind 0x20 code 0x0100, but only for RW / W registers: writes to RO or reserved offsets are
+ignored and not logged, nor are writes to the k7_link registers below 0xE00 (flash, REBOOT).
+LOG_DATA takes 32-bit reads only.
+
+| offset | name | access | |
+|---|---|---|---|
+| 0xE00 | LOG_COUNT | R | records queued (0..4096); reading it restarts a partial record at word 0 |
+| 0xE04 | LOG_DATA | R | next word of the head record; the record is popped when its 16th word is read; 0 if empty |
+| 0xE08 | LOG_DROPS | R | records dropped, cumulative since reset or LOG_CLEAR, live: FIFO full (their log seq is skipped), or a shell record that found its source queue full (no seq used) |
+| 0xE0C | LOG_CTRL | RW | [8:0] kind enables, reset 0x1FF: bit 0 = 0x01, 1 = 0x02, 2 = 0x03, 3 = 0x04, 4 = 0x05, 5 = 0x10, 6 = 0x20, 7 = 0x30, 8 = 0x40. Writing [31] = 1 (LOG_CLEAR, self-clearing) empties the FIFO and zeroes LOG_DROPS; log seq is not reset, and the LOG_CLEAR write record is the first record after the gap. |
+| 0xE10 | KILL | RW | [0] kill switch (reset 0) |
+| 0xE14 | USER | RW | [15:0] user id in orders (reset 100) |
+| 0xE18 | RATE | RW | max orders per fixed 1 ms window, for the core (reset 1; 0 blocks all) |
+| 0xE1C / 0xE20 | EX_MAC_LO / HI | RW | exchange MAC, low 32 bits / high 16 bits (reset 02:4B:55:00:02:01) |
+| 0xE24 | T2T_CTRL | W | [0] = 1 clears the tick-to-trade stats and histogram |
+| 0xE28 | MAGIC | R | 0x54524452 "TRDR" |
+| 0xE2C | STATUS | R | [0] SFP A link; [1] sticky: a register write was lost (see WR_LOST) |
+| 0xE30 | T2T_SUM_HI | R | high word of the 64-bit sum |
+| 0xE34 | LOG_SEQ | R | last log seq assigned (live, not a snapshot) |
+| 0xE38 | EX_IP | RW | exchange IPv4 (reset 0x0A140002) |
+| 0xE3C | ACK_TIMEOUT | RW | `ack_timeout_us` for the core (reset 1000): an outstanding order without a final response is cleared, logged 0x30 and its symbol disabled |
+| 0xE40 + 0x20 s | FV | RW | symbol s = 0..3: fair value (ticks) |
+| +0x04 | EDGE | RW | ticks |
+| +0x08 | CLIP | RW | max qty per order; 0 = symbol disabled |
+| +0x0C | MAX_POS | RW | position limit |
+| +0x10 | ENABLE | RW | [0] (reset 0) |
+| 0xEC0 | MD_DGRAMS | R | MD datagrams accepted |
+| 0xEC4 | MD_MSGS | R | |
+| 0xEC8 | OE_DGRAMS | R | OE response datagrams accepted |
+| 0xECC | OE_MSGS | R | |
+| 0xED0 | ORDERS | R | order datagrams sent |
+| 0xED4 | KILL_DROPS | R | orders dropped by the kill gate |
+| 0xED8 | RX_DROPS | R | datagrams to 9100/9200 dropped |
+| 0xEDC | SEQ_GAPS | R | |
+| 0xEE0 | EPOCH_CHANGES | R | |
+| 0xEE4 | FILLS | R | OE `'E'` received |
+| 0xEE8 | REJECTS | R | OE `'J'` received |
+| 0xEEC | FILLED_QTY | R | |
+| 0xFD0 | WR_LOST | R | register writes lost because the write queue (64 deep) was full; each loss also logs 0x30 code 0x0120 |
+| 0xEF0 / 0xEF4 / 0xEF8 / 0xEFC | T2T_MIN / MAX / COUNT / SUM_LO | R | cycles (min 0xFFFFFFFF while COUNT = 0) |
+| 0xF00 + 4 b | T2T_HIST | R | b = 0..31: orders with tick-to-trade in 4b..4b+3 cycles (31: >= 124) |
+| 0xF80 + 4 s | POS | R | symbol s: position (s32), from the core |
+| 0xF90 + 8 s | EDGE_BUY | R | lo, hi: realised edge of buys (s64) |
+| 0xFB0 + 8 s | EDGE_SELL | R | lo, hi: realised edge of sells (s64) |
+
+## Simulate, build
+
+    numactl --cpunodebind=1 --membind=1 sh sim/run_sim.sh          # PASS
+    sh sim/run_logdma.sh                                           # PASS (log DMA, in Docker: see the script)
+    sh sim/run_regbus.sh                                           # PASS (register bus, in Docker)
+    sh sim/run_rx.sh                                               # PASS (tr_rx alone, in Docker)
+    sh sim/run_rxdif.sh                                            # PASS (tr_rx differential: cut frames vs idle)
+    ./timed_build.sh k7_trader 2024.2 1 upgrade_ip build           # from the HW root: build/top.bit, top.bin
+    TRADER_PORT=B ./timed_build.sh k7_trader 2024.2 1 build        # the trader on SFP B (zlab ens6d1)
+    numactl --cpunodebind=1 --membind=1 sh sim/run_rxwd.sh         # PASS (GT RX lock recovery, see Design)
+
+The build stops before `write_bitstream` (and has already deleted the previous build's top.bit/bin/ltx)
+when bus skew or any timing constraint fails: setup, hold, recovery/removal or pulse width. `ALLOW_TIMING_FAIL=1`
+(exactly `1`, bring-up only) writes the bitstream anyway; the log says so on a WARNING line and on
+`BUILD DONE ... TIMING FAILED (overridden)`.
+
+`sim/tb_rx.sv` (run_rx.sh) runs tr_rx alone, self-checking: every committed entry and every log record
+against an expected list, field by field (seq, epoch, flags, dgram id, peer, count, tokens; kind, code, id,
+w, port, aux, header). MD in order / gap / epoch / snapshot; OE in order / gap / duplicate / restart /
+epoch change; frames cut to 1, 5, 6 and 7 beats (with a bad and a good FCS, also a 1-beat frame right
+after a datagram that logs a record), a bad magic, another port.
+`sim/tb_rxdif.sv` (run_rxdif.sh [seeds] [datagrams]) runs two tr_rx copies on one random datagram stream:
+one gets random 1-5 beat cut frames between the datagrams, the other idle cycles; entries and events must
+match every cycle, and the only extra output allowed is one drop and one zero-header record per 5-beat cut
+frame addressed to us.
+
+`sim/tb_trader.sv` runs trader_port + tr_shell against a peer MAC. It covers an ARP reply; `'Q'`
+-> order with every byte and the IP checksum checked; position from a fill; buy and sell;
+no-edge; an OE duplicate dropped; gap -> unknown top (a parameter write must not fire); snapshot refresh; bad FCS, bad
+version, bad length and fragment drops; epoch change; kill; the position limit; all counters,
+the tick-to-trade stats and histogram; and the log (seq without gaps, each header before its
+first message, all kinds present, PCIe writes logged, a stats record).
+
+`sim/tb_regbus.sv` runs tr_regbus with the real pcie_pio (MRd/MWr TLPs), an AXI-Lite master, spi_regs,
+tr_logdma and a tr_shell stand-in: readback over both masters, 200 + 200 random accesses from both at
+once against a model, every PCIe request acked exactly once 2 cycles after pcie_pio's strobe (mutants:
+the old one-cycle PCIe or AXI ack both fail it).
+
+`sim/tb_logdma.sv` runs tr_log + tr_logdma with a host memory model and a consumer that follows
+the logdma.md polling contract: every record once, in order, intact; head writebacks only over written
+data and in whole records; TLPs <= MPS, never across an MPS boundary (MPS 128 and 256, 3DW and 4DW);
+ring wrap; a slow host (ring full, stalls, FIFO drops = log seq gaps + tail, no overwrite); EN = 0
+drains and PIO continues without a gap; LOG_DATA off in DMA mode; LOG_CLEAR during DMA; RESET
+ignored while busy; bus master off; TIMEOUT 1 with a trickle; ABORT in the middle of a TLP (the TLP
+finished, nothing after it, held records = LDMA_ABORT_RECS = gaps, EN blocked until RESET); the
+keep-alive (no expiry while the host writes TAIL, abort ~1 ms after it stops); restart after an
+abort; double LOG_CLEAR (DMA and PIO); 80 stop / restart cycles with PIO in between; a head across
+2^32 (a sim-only preload of the engine's head), with a fast and with a slow host (the ring full
+across the 32-bit wrap). Each of these mutants fails it: no whole-record rounding, no ring-space check, PIO not gated,
+EN = 0 stopping the writer at once, a double pop, an abort that cuts a TLP, no abort count, a
+keep-alive not restarted by TAIL, EN accepted after an abort, no stray-marker drop, PIO allowed
+while only BUSY, LOG_COUNT counting markers, HEAD_HI latched on the wrong read, a ring-space check
+that isn't modulo 2^32.
+
+Load (phase 5, volatile over JTAG; tell R3 first): as k7_link, `program.tcl` with
+`build/top.bit`. With more than one JTAG cable on the hw_server (oldgamer has one per card), set
+`K7_JTAG_SERIAL=<the K7 cable's serial>`: `open_k7.tcl` then opens only the target whose name contains it
+(the xc7k325t check stays as a guard); unset, it scans every target for the K7 as before.
+
+## Hardware results (2026-11-30, TRADER_PORT=B, exsim + oec flow + oec md on zlab ens6d1)
+
+The K7 loaded over JTAG with the port-B build of a27d5d1 (before the fixes on this branch); exsim, oec and
+simcheck from main 4b6e988 (static, built on the VM); trctl / trlog on oldgamer; trader config as
+trading_sim's default.conf (rate 2/ms, ack 1 ms, sym 0 fv 12060, sym 1 fv 12035, edge 2, clip 5, max_pos 30).
+
+- **Run 1** (40 s flow, 500 msg/s): 14 orders, all acked and filled (qty 60), positions +30 / -30 = max_pos;
+  73,651 MD datagrams, 0 gaps; trlog 315,356 records, 0 seq gaps, 0 drops. `simcheck --t2t-scale k7
+  --stall-ms 0`: PASS, all invariants.
+- **Run 4** (fresh load; trlog started before the config; KILL on before the flow, released ~6 s in):
+  36,538 MD messages while killed and 0 orders; the first order 70 ns after the KILL=0 write (the release
+  re-evaluates every symbol). simcheck PASS, all invariants. One of two orders fired back to back by the
+  release never reached exsim (a timeout; zlab IpInHdrErrors +1): the back-to-back IPv4 checksum bug fixed
+  on this branch.
+- **Run 4 again on the fixed build** (main f75f19a with TRADER_PORT=B; WNS +0.153 ns, WHS +0.032 ns, 0 critical
+  warnings, 39.9k LUTs, 89 BRAM tiles; top.bit sha256 f357f5b224dc1ad87580882c3c80bb318d4282523b392aeaf42721b898c4c317,
+  top.bin e4612619eb139d9d6da136178ad13280af7309907b6ba035b428b5c5685ca10b): simcheck PASS, all invariants; 15 orders,
+  15 fills, timeouts 0, rejects 0, positions +30 / -30. The two orders fired back to back by the KILL release
+  (90 ns apart) were both acked and filled; zlab IpInHdrErrors unchanged. 36,539 MD messages while killed, 0
+  orders; one core S_PARAM record per KILL write (2 writes, 2 records). trlog 192,971 records, 0 seq gaps,
+  LOG_DROPS 0, WR_LOST 0. t2t 41 / 61 / 48.0 cycles (262 / 390 / 307 ns).
+- Check card logs with `simcheck --t2t-scale k7 --stall-ms 0` (`--stall-ms 0` whenever any log is from a card,
+  trading_sim/README.md "FPGA logs"); the trader-rate check bins orders by decision time (its trigger `'Q'`
+  record to its 0x10 record), not by TX time.
+- simcheck needs one session per card load: positions, MD / OE sequence state and the parameter timeline
+  (from the log) carry over between exsim runs otherwise.
+
+**Tick-to-trade.** The card's T2T counter (MD frame first beat after the CDC to the order's first beat to
+the MAC) gave 41 / 60 / 47.9 cycles min / max / mean (262 / 384 / 306 ns) on hardware against 29 / 41 / 31.5
+in simulation. It is the same measurement point; the difference is the datagram shape. The simulation sends
+one message per MD datagram, exsim up to four, and the shell holds a frame until its FCS (+4 cycles per
+extra 32-byte message) while the core works through the earlier messages first:
+
+| orders | datagram | t2t (cycles) |
+|---|---|---|
+| 1 | 4-message snapshot, the firing Q first | 29 + 12 (FCS hold) = 41 |
+| 10 | 'A' add, then the firing 'Q' | 29 + 4 (hold) + ~13 (the 'A' first) = 46-47 |
+| 2 | 4-message snapshot, the firing Q second | 29 + 12 + ~17 (one Q evaluation) = 58-60 |
+
+Hold-until-FCS stays (a safety property); a faster skip of 'A' / 'X' / 'E' in the core is on the HLS backlog.

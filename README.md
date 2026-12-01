@@ -1,67 +1,59 @@
-# Dromos: an exchange matching engine in FPGA fabric
+# Dromos: an FPGA exchange and trader
 
-Dromos is a hobby-scale, open prototype of exchange infrastructure where the order book and the matching engine run entirely in FPGA logic. Orders arrive over 10G Ethernet, are matched in price-time priority in on-chip memory, and fills and market data leave on the same wire, with a target of under 500 ns from order in to reply out.
+A small electronic market on two lab FPGA cards:
+- an exchange on a Kintex UltraScale+ KU5P card;
+- an arbitrage trader on a Kintex-7 325T card;
+- a C++ order client on a Linux host.
 
-Every result is checked against a C++ reference engine. The hardware is right only when it produces the same bytes as the software for the same input.
+They talk over 10G UDP using a fixed-format binary protocol (order entry and market data). Both cards log every message and decision to host memory by PCIe DMA. A checker replays the logs against the protocol rules.
 
-## What it does today
+On hardware (2026-12-01):
+- tick-to-trade 243 ns median, 230-352 ns min-max;
+- exchange order in to first response, p50 236 ns;
+- a 10-minute soak at 20k msg/s, with 138 M log records and none lost.
 
-The C++ reference engine, its cross-check model and the seeded order generator are in place (milestone M1). The order book RTL (`book_core`: order pool, level FIFOs, bitmap best-price search, matching) matches the reference engine message for message in Verilator (milestone M2). The boards come next.
+New here? Start with **[docs/exchange-guide.md](docs/exchange-guide.md)**. It covers the components, the network and logical topology, the life of a trade, and a first live session step by step.
 
-- [Design plan](docs/design-plan.md): architecture, protocol, book structures, milestones
-- [Alternative: 25G links, XCKU3P generator](docs/alt-25g-ku3p.md)
-- [Building and testing](docs/BUILDING.md)
-- [Boards](boards/README.md)
+## Layout
 
-## How it works
+| Folder | What it is |
+|---|---|
+| `ku5p_exchange/` | KU5P: 4 order books, an HLS matching engine, order entry and market data over 10G, an event log by PCIe DMA. Host tools `exlog`, `exctl`. Spec and architecture in `ku5p_exchange/doc/`. |
+| `k7_trader/` | K7: fair-value arbitrage trader with an HLS strategy core, kill switch, rate limit and log DMA. Host tools `trlog`, `trctl`. |
+| `order_client/` | `oec`: single orders, liquidity flow, market-data listener, log decode. Bench runbook in `BENCH.md`. |
+| `trading_sim/` | The whole system in software (exsim, trsim, oec) and `simcheck`, the log checker for software and card runs. |
+| `tools/fpgaflash/` | Flash tool for both cards over PCIe. |
+| `docs/` | Newcomer guide; lab wiring map `10g-lab-map.html` (open it in a browser). |
+| `archive/` | The earlier Dromos prototype: C++ reference engine, `book_core` RTL in Verilator, design plan. Kept for reference; to be archived. |
 
-```
-  order generator          order generator
-  (Kintex-7 325T)          (Kintex-7 325T)
-        |   \                /   |
-     10G UDP  \            /  10G UDP
-        |       \        /       |
-  +-----------+   \    /   +-----------+
-  | engine A  |     \/     | engine B  |
-  | KU5P      |            | KU5P      |
-  | shard A   |            | shard B   |
-  +-----------+            +-----------+
-        \                       /
-       10G  host client and capture  10G
-          (ConnectX-3, C++ client)
-```
+Each project folder is self-contained, and its README gives the build steps and the last result. `include/trading_proto.h` is the protocol header. Its copies in `ku5p_exchange`, `k7_trader` and `order_client` must stay identical.
 
-Every link is a point-to-point DAC, no switch: each engine's QSFP+ port fans out through a 40G-to-4x10G breakout.
+## Toolchain
 
-- **Book in on-chip RAM.** Each symbol has a fixed window of 4,096 price levels per side, indexed directly by tick. Resting orders live in a 64K-entry order pool in UltraRAM, linked into a FIFO per price level.
-- **Best price in two cycles.** A bitmap of non-empty levels and two priority encoders find the next best price when a level empties.
-- **Deterministic.** One ingress arbiter fixes the order of all messages. The same input always gives the same output, which makes testing, replay and hot replicas straightforward.
-- **Simple wire protocol.** Fixed 32-byte binary messages over UDP: new order, cancel, reduce in; accepted, rejected, fill, cancelled out; an order-by-order market data feed on multicast.
+- Vivado / Vitis HLS 2024.2 for the FPGA designs. The KU5P part needs the UltraScale+ devices installed.
+- C++17 for the host tools in the project folders (fpgaflash builds as C++20), linked static so they run on the lab boxes.
 
-## Hardware
+## Boards
 
-| Board | Role |
-| --- | --- |
-| 2x Xilinx Kintex UltraScale+ XCKU5P | Matching engines, one symbol shard each; later primary and hot replica |
-| 2x Xilinx Kintex-7 XC7K325T | Order flow generators and latency probes, market data capture |
-| Kintex UltraScale+ XCKU3P (25G) | Spare, later a 25G port or a sequencer |
+- **KU5P x8 card**:
+  - `xcku5p-ffvb676-1-e`, PCIe Gen3 x8, 16 MB QSPI (MT25QU128), 2 GB DDR4;
+  - QSFP28 as 4 x 10GBASE-R through a 40G-to-4x10G breakout.
+- **K7 card**:
+  - `xc7k325tffg676-2`, PCIe Gen2 x4, 32 MB QSPI (S25FL256S);
+  - two SFP+ cages.
 
-## Verification
+Both cards boot the current images from flash, so `fpgaflash ... reboot` returns a fresh exchange or trader.
 
-- `refengine`: a C++20 reference engine with the same data structures as the RTL, plus a naive second model to check it.
-- `orderflow`: a seeded order generator, written once in C++ and once in RTL, so a seed fully defines a hardware run.
-- Verilator testbenches link `refengine` in-process and compare every message as the RTL produces it.
-- On hardware, the generators keep a CRC-64 of everything they receive and compare it with the reference engine's digest.
+## Where this came from
 
-## Roadmap
+The four project folders, the docs and fpgaflash were copied from [dzheresc/HW](https://github.com/dzheresc/HW) at commit 5a8311d (2026-12-01).
+- Their git history stays in HW.
+- So do the designs they grew from: `ku5p_pcie`, `ku5p_10g`, `k7_link`, `k7_cap` and others. READMEs here name those designs when they explain where a module came from.
+- Paths like `~/ku5p_pcie/bin/fpgaflash` or `~/hwtools` are on the lab machines, not in this repo.
 
-1. C++ reference engine and order generator
-2. Book core in Verilator, matching the reference
-3. 10G link bring-up between the boards
-4. One engine, one symbol on hardware, under 1 µs wire to wire
-5. Two engines, 16 symbols, p99 under 500 ns
-6. Hot replica with failover
+The scripts and READMEs use the original lab's hosts and addresses:
+- `oldgamer` holds both cards;
+- `zlab` is the client host;
+- the agentic VM does the builds.
 
-## History
-
-Dromos began as an earlier, simpler take on this idea. This is a fresh start built around what FPGAs now make practical: matching in hardware with nanosecond latency, on boards a single developer can own.
+The guide lists them all.

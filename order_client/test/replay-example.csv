@@ -1,0 +1,8 @@
+# oec flow --replay example: t_us,O,side,sym,qty,price[,tif[,user[,token]]]  |  t_us,X,sym,REF|#line
+t_us,action
+0,O,B,0,10,10100
+1000,O,S,0,5,101.10,DAY
+2000,O,B,1,7,10050,0,1,777
+50000,X,0,#4
+60000,X,1,#5
+70000,O,B,0,2,10200,IOC

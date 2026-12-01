@@ -1,0 +1,6 @@
+# clear_mid: two CLEARs mid-flow; the replayed book is empty after each, MD restarts per epoch, trading resumes.
+# Throughput metrics carry a ±50% band around the observed median (a miss in either direction fails), exact
+# metrics (limits, counts of operator actions, zeros) stay exact.
+metric exchange.clears       2
+metric exchange.fills         14..42      # ±50% around 28
+metric trader.maxabs.0       60

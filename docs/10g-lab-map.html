@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10g-lab-map</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: one wide wiring diagram (scrolls sideways on phones), then link and host tables. */
+:root {
+  --bg: #f5f7f8; --panel: #ffffff; --fg: #17222b; --muted: #5b6b77; --line: #c9d3da;
+  --host: #eef2f5; --card: #e6eef0;
+  --ten: #0f7d84; --one: #8a97a2; --jtag: #b5651d; --ok: #2f8a4b; --off: #9aa5ae;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #11171c; --panel: #172028; --fg: #e3eaef; --muted: #93a3ae; --line: #33414c;
+  --host: #1a242c; --card: #1f2d35; --ten: #3fc1c9; --one: #6f7f8b; --jtag: #e0954f; --ok: #5cc47a; --off: #5d6a74;
+  color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #11171c; --panel: #172028; --fg: #e3eaef; --muted: #93a3ae; --line: #33414c;
+  --host: #1a242c; --card: #1f2d35; --ten: #3fc1c9; --one: #6f7f8b; --jtag: #e0954f; --ok: #5cc47a; --off: #5d6a74;
+  color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font-family: var(--sans); line-height: 1.5;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 28px 48px; }
+main { max-width: 1240px; margin: 0 auto; display: grid; gap: 28px; }
+h1 { font-size: 1.6rem; margin: 0; text-wrap: balance; letter-spacing: -0.01em; }
+h2 { font-size: 1.05rem; margin: 0 0 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+.sub { color: var(--muted); margin: 4px 0 0; max-width: 70ch; }
+.diagram { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+.diagram svg { display: block; min-width: 1100px; width: 100%; height: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 0.85rem; color: var(--muted); padding: 10px 16px 14px; border-top: 1px solid var(--line); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.sw { width: 28px; height: 0; border-top: 3px solid var(--ten); display: inline-block; }
+.sw.one { border-top: 2px solid var(--one); }
+.sw.jtag { border-top: 2px dashed var(--jtag); }
+.tablewrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; padding: 9px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: 0; }
+td.m, .m { font-family: var(--mono); font-size: 0.85em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pill { display: inline-block; font-size: 0.75rem; font-weight: 600; padding: 1px 9px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+.pill.ok { color: var(--ok); } .pill.off { color: var(--off); }
+.notes { display: grid; gap: 8px; margin: 0; padding-left: 1.2em; max-width: 90ch; }
+/* SVG */
+svg text { fill: var(--fg); font-family: var(--sans); }
+svg .t-host { font-size: 17px; font-weight: 700; }
+svg .t-card { font-size: 14px; font-weight: 600; }
+svg .t-small { font-size: 12px; fill: var(--muted); }
+svg .t-mono { font-family: var(--mono); font-size: 11.5px; fill: var(--muted); }
+svg .t-lbl { font-family: var(--mono); font-size: 11.5px; fill: var(--ten); font-weight: 500; }
+svg .t-port { font-family: var(--mono); font-size: 11.5px; font-weight: 600; fill: var(--fg); }
+svg .host { fill: var(--host); stroke: var(--line); stroke-width: 1.5; }
+svg .card { fill: var(--card); stroke: var(--line); stroke-width: 1.5; }
+svg .vm { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+svg .port { fill: var(--panel); stroke: var(--ten); stroke-width: 2; }
+svg .port.dead { stroke: var(--off); stroke-dasharray: 3 3; }
+svg .ten { stroke: var(--ten); stroke-width: 3; fill: none; }
+svg .one { stroke: var(--one); stroke-width: 2; fill: none; }
+svg .jtag { stroke: var(--jtag); stroke-width: 2; stroke-dasharray: 6 4; fill: none; }
+svg .jtagbox { fill: var(--panel); stroke: var(--jtag); stroke-width: 1.5; }
+svg .dot { fill: var(--ok); }
+</style>
+</head>
+<body>
+
+<main>
+  <header>
+    <h1>10g-lab-map</h1>
+    <p class="sub">Machines, FPGA cards, ports and cables as of 2026-11-29. All six 10G links have block lock and pass frames.</p>
+  </header>
+
+  <section class="diagram" aria-label="Wiring diagram">
+    <svg viewBox="0 0 1200 680" role="img" aria-label="Lab wiring: LAN switch, Proxmox host with agentic VM, oldgamer with KU5P and K7 cards, zlab with ConnectX NICs">
+      <!-- 1G LAN -->
+      <path class="one" d="M470 41 H145 V130"/>
+      <path class="one" d="M730 41 H1065 V130"/>
+      <path class="one" d="M700 66 V130"/>
+      <text class="t-mono" x="152" y="34">1G</text>
+      <text class="t-mono" x="1040" y="34">1G</text>
+      <text class="t-mono" x="707" y="104">1G</text>
+
+      <!-- switch -->
+      <rect class="host" x="470" y="16" width="260" height="50" rx="8"/>
+      <text class="t-card" x="600" y="38" text-anchor="middle">LAN switch</text>
+      <text class="t-mono" x="600" y="56" text-anchor="middle">192.168.0.0/23 · 1G + 10G</text>
+
+      <!-- Proxmox host -->
+      <rect class="host" x="20" y="130" width="250" height="400" rx="10"/>
+      <text class="t-host" x="40" y="160">Proxmox main host</text>
+      <text class="t-mono" x="40" y="179">precise-lab · no SSH from VM</text>
+      <rect class="vm" x="40" y="200" width="210" height="104" rx="8"/>
+      <text class="t-card" x="56" y="224">agentic VM</text>
+      <text class="t-mono" x="56" y="244">192.168.0.30</text>
+      <text class="t-small" x="56" y="264">All builds: Vivado 2024.2,</text>
+      <text class="t-small" x="56" y="281">Docker g++ / xsim</text>
+      <text class="t-small" x="40" y="390">10G port bridged into</text>
+      <text class="t-mono" x="40" y="408">vmbr1 · 10.40.0.2/24</text>
+      <text class="t-mono" x="40" y="425">MTU 1500</text>
+      <rect class="port" x="215" y="330" width="70" height="26" rx="5"/>
+      <text class="t-port" x="250" y="347" text-anchor="middle">vmbr1</text>
+
+      <!-- oldgamer -->
+      <rect class="host" x="420" y="130" width="380" height="530" rx="10"/>
+      <text class="t-host" x="440" y="160" >oldgamer</text>
+      <text class="t-mono" x="530" y="160">enp3s0 1G · 192.168.0.215</text>
+
+      <!-- KU5P -->
+      <rect class="card" x="445" y="190" width="330" height="200" rx="8"/>
+      <text class="t-card" x="465" y="230">KU5P card · xcku5p</text>
+      <text class="t-mono" x="465" y="250">ku5p_10g · VER 0x000A0003 · flash</text>
+      <text class="t-mono" x="465" y="268">PCIe 01:00.0 · Gen3 x8</text>
+      <text class="t-small" x="465" y="290">QSFP28 → 40G-to-4×10G breakout</text>
+      <text class="t-small" x="465" y="308">No JTAG cable: load via fpgaflash</text>
+
+      <!-- K7 -->
+      <rect class="card" x="445" y="450" width="330" height="150" rx="8"/>
+      <text class="t-card" x="465" y="494">K7 card · xc7k325t</text>
+      <text class="t-mono" x="465" y="514">k7_echo 0x00060002 (JTAG) · flash k7_link 0x00050001</text>
+      <text class="t-mono" x="465" y="532">PCIe 02:00.0 · Gen2 x4</text>
+      <text class="t-small" x="465" y="554">SFP A: echo for the latency test</text>
+
+      <!-- JTAG -->
+      <path class="jtag" d="M545 615 V600"/>
+      <rect class="jtagbox" x="445" y="615" width="200" height="30" rx="5"/>
+      <text class="t-small" x="545" y="635" text-anchor="middle">Platform Cable USB II</text>
+      <text class="t-mono" x="660" y="635">hw_server :3121</text>
+
+      <!-- zlab -->
+      <rect class="host" x="950" y="130" width="230" height="400" rx="10"/>
+      <text class="t-host" x="970" y="160">zlab</text>
+      <text class="t-mono" x="970" y="179">eno1 1G · 192.168.1.187</text>
+      <rect class="card" x="970" y="230" width="190" height="160" rx="8"/>
+      <text class="t-card" x="1000" y="252">ConnectX-3 Pro</text>
+      <text class="t-mono" x="1000" y="312">10.30.0.2/24</text>
+      <text class="t-mono" x="1000" y="392" dy="-10">10.10.0.2/24</text>
+      <rect class="card" x="970" y="410" width="190" height="96" rx="8"/>
+      <text class="t-card" x="990" y="434">ConnectX-4 Lx · 25G</text>
+      <text class="t-mono" x="990" y="454">ens4f0np0 / ens4f1np1</text>
+      <text class="t-small" x="990" y="474">cages empty</text>
+      <rect class="port dead" x="990" y="482" width="60" height="16" rx="4"/>
+      <rect class="port dead" x="1060" y="482" width="60" height="16" rx="4"/>
+
+      <!-- 10G links -->
+      <path class="ten" d="M555 177 V66"/>
+      <path class="ten" d="M410 343 H285"/>
+      <path class="ten" d="M810 283 H915"/>
+      <path class="ten" d="M595 403 V437"/>
+      <path class="ten" d="M810 543 H870 V363 H915"/>
+
+      <!-- KU5P breakout ends -->
+      <rect class="port" x="520" y="177" width="70" height="26" rx="5"/>
+      <text class="t-port" x="555" y="194" text-anchor="middle">end 1</text>
+      <rect class="port" x="410" y="330" width="70" height="26" rx="5"/>
+      <text class="t-port" x="445" y="347" text-anchor="middle">end 4</text>
+      <rect class="port" x="740" y="270" width="70" height="26" rx="5"/>
+      <text class="t-port" x="775" y="287" text-anchor="middle">end 3</text>
+      <rect class="port" x="560" y="377" width="70" height="26" rx="5"/>
+      <text class="t-port" x="595" y="394" text-anchor="middle">end 2</text>
+
+      <!-- K7 SFP cages -->
+      <rect class="port" x="560" y="437" width="70" height="26" rx="5"/>
+      <text class="t-port" x="595" y="454" text-anchor="middle">SFP A</text>
+      <rect class="port" x="740" y="530" width="70" height="26" rx="5"/>
+      <text class="t-port" x="775" y="547" text-anchor="middle">SFP B</text>
+
+      <!-- zlab ports -->
+      <rect class="port" x="915" y="270" width="80" height="26" rx="5"/>
+      <text class="t-port" x="955" y="287" text-anchor="middle">ens6</text>
+      <rect class="port" x="915" y="350" width="80" height="26" rx="5"/>
+      <text class="t-port" x="955" y="367" text-anchor="middle">ens6d1</text>
+
+      <!-- link labels -->
+      <text class="t-lbl" x="565" y="104">192.168.1.110</text>
+      <text class="t-lbl" x="565" y="120">KU5P on the LAN</text>
+      <text class="t-lbl" x="296" y="320">10.40.0.1</text>
+      <text class="t-lbl" x="296" y="372">→ .0.2</text>
+      <text class="t-lbl" x="818" y="262">10.30.0.1</text>
+      <text class="t-lbl" x="818" y="306">→ .0.2</text>
+      <text class="t-lbl" x="640" y="418">10.20.0.2 ↔ 10.20.0.1</text>
+      <text class="t-lbl" x="640" y="432" style="fill:var(--muted)">10.20.0.0/24</text>
+      <text class="t-lbl" x="812" y="570">10.10.0.1</text>
+      <text class="t-lbl" x="878" y="460">→ .0.2</text>
+
+      <circle class="dot" cx="555" cy="140" r="0"/>
+    </svg>
+    <div class="legend">
+      <span><i class="sw"></i>10GBASE-R (DAC / breakout)</span>
+      <span><i class="sw one"></i>1G LAN</span>
+      <span><i class="sw jtag"></i>JTAG (USB)</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>10G links</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Link</th><th>FPGA side</th><th>Partner</th><th>Last test</th><th>State</th></tr></thead>
+        <tbody>
+          <tr><td>KU5P end 1</td><td class="m">192.168.1.110</td><td>LAN switch</td><td>ping from oldgamer 3/3, 49 µs</td><td><span class="pill ok">passes frames</span></td></tr>
+          <tr><td>KU5P end 2</td><td class="m">10.20.0.2</td><td>K7 SFP A <span class="m">10.20.0.1</span></td><td>echo latency: 120,000 frames, 0 lost; ~400 ns to first byte back, ~353 ns cable + GT + PCS both ways</td><td><span class="pill ok">passes frames</span></td></tr>
+          <tr><td>KU5P end 3</td><td class="m">10.30.0.1</td><td>zlab ens6 <span class="m">10.30.0.2</span></td><td>ping 5/5, 63 µs; 1472 B DF 3/3</td><td><span class="pill ok">passes frames</span></td></tr>
+          <tr><td>KU5P end 4</td><td class="m">10.40.0.1</td><td>Proxmox vmbr1 <span class="m">10.40.0.2</span></td><td>ping from Proxmox 26/26</td><td><span class="pill ok">passes frames</span></td></tr>
+          <tr><td>K7 SFP B</td><td class="m">10.10.0.1</td><td>zlab ens6d1 <span class="m">10.10.0.2</span></td><td>ping 3/3, 0.06 ms; jumbo 8972 B DF OK</td><td><span class="pill ok">passes frames</span></td></tr>
+          <tr><td>zlab CX4 Lx</td><td class="m">—</td><td>ens4f0np0 / ens4f1np1</td><td>no modules or cables</td><td><span class="pill off">empty</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Hosts and cards</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Machine</th><th>Address</th><th>Role</th><th>Hardware</th></tr></thead>
+        <tbody>
+          <tr><td>agentic VM</td><td class="m">192.168.0.30</td><td>Builds only (bitstreams, host tools, sims)</td><td>Proxmox guest, 2 NUMA nodes, 220 GB, Vivado 2024.2</td></tr>
+          <tr><td>Proxmox main host</td><td class="m">precise-lab</td><td>Hosts the VM; link partner for KU5P end 4</td><td>10G port in vmbr1 (MTU 1500)</td></tr>
+          <tr><td>oldgamer</td><td class="m">192.168.0.215</td><td>Hosts both FPGA cards, JTAG, runs hardware tests</td><td>KU5P 01:00.0 Gen3 x8 · K7 02:00.0 Gen2 x4 · RTL8111 1G · no 10/25G NIC</td></tr>
+          <tr><td>zlab</td><td class="m">192.168.1.187</td><td>NIC partner for KU5P end 3 and K7 SFP B</td><td>ConnectX-3 Pro (ens6, ens6d1) · ConnectX-4 Lx (empty)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Notes</h2>
+    <ul class="notes">
+      <li>MACs: KU5P end <i>n</i> is <span class="m">02:4B:55:00:0n:01</span> (settable with <span class="m">qsfp10g mac</span>); K7 A <span class="m">02:4B:37:00:00:6E</span>, K7 B <span class="m">02:4B:37:00:01:01</span>.</li>
+      <li>Both cards reflash over PCIe with <span class="m">fpgaflash -b ku5p|k7</span>. Only the K7 has a JTAG cable.</li>
+      <li>Rollback images on oldgamer: KU5P <span class="m">~/ku5p_flash_backup_ku5pddr_2026-11-28.bin</span>, K7 <span class="m">~/k7_cap/build2024/top.bin</span>.</li>
+      <li>Persistent config: KU5P and K7 addresses are in their flash images; zlab ens6 10.30.0.2 (netplan 63-10g-ku5p.yaml) and ens6d1 10.10.0.2 (61-10g-fpga.yaml) are static; zlab eno1 and oldgamer enp3s0 take DHCP from 192.168.0.1 and have kept the same address across reboots.</li>
+      <li>Which physical switch port and Proxmox NIC carry the 1G links is not known here; the 1G lines show subnet membership only.</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

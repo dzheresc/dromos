@@ -1,0 +1,11 @@
+# halt_band: halted symbol 0 rejects new orders 'H' (the trader's and the flow's); band writes: one ignored on a
+# Throughput metrics carry a ±50% band around the observed median (a miss in either direction fails), exact
+# metrics (limits, counts of operator actions, zeros) stay exact.
+# non-empty book, one applied after the CLEAR; then the flow's stale prices on symbol 1 are rejected 'P'.
+metric exchange.halt_changes 4
+metric exchange.rejects.H     1431..4295      # ±50% around 2863
+metric trader.rejects         1000..3000      # ±50% around 2000
+metric exchange.band_ignored 1..
+metric exchange.band_set     1..
+metric exchange.rejects.P     312..938      # ±50% around 625
+metric exchange.clears       1
