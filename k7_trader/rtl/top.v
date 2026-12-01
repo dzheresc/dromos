@@ -251,12 +251,12 @@ module top #(
   assign st_b = TB ? st_tr : st_lk;  assign st_tgl_b = TB ? st_tgl_tr : st_tgl_lk;  assign act_b = TB ? act_tr : act_lk;
 
   wire        rb_valid, rb_last, rb_user;  wire [63:0] rb_data;  wire [7:0] rb_keep;
-  wire        ot_valid, ot_ready, ot_last;  wire [63:0] ot_data;  wire [7:0] ot_keep;
+  wire        ot_valid, ot_ready, ot_last, ot_user;  wire [63:0] ot_data;  wire [7:0] ot_keep;
   trader_port #(.LOCAL_MAC(TR_MAC), .LOCAL_IP(TR_IP), .HB_PERIOD(156_250_000), .HB_TPA(EX_IP)) port_tr (
     .tx_clk(tx_pcs_clk), .tx_rst(tr_rst), .rx_clk(tr_rx_clk), .rx_rst(tr_rx_rst),
     .xgmii_txd(tr_txd), .xgmii_txc(tr_txc), .xgmii_rxd(tr_rxd), .xgmii_rxc(tr_rxc),
     .rb_valid(rb_valid), .rb_data(rb_data), .rb_keep(rb_keep), .rb_last(rb_last), .rb_user(rb_user),
-    .ot_valid(ot_valid), .ot_ready(ot_ready), .ot_data(ot_data), .ot_keep(ot_keep), .ot_last(ot_last),
+    .ot_valid(ot_valid), .ot_ready(ot_ready), .ot_data(ot_data), .ot_keep(ot_keep), .ot_last(ot_last), .ot_user(ot_user),
     .st(st_tr), .st_tgl(st_tgl_tr), .act(act_tr));
 
   wire [31:0] rdata_tr;
@@ -265,7 +265,7 @@ module top #(
   tr_shell #(.LOCAL_MAC(TR_MAC), .LOCAL_IP(TR_IP), .EX_IP(EX_IP)) trader (
     .clk(tx_pcs_clk), .rst_i(tr_rst),
     .rb_valid(rb_valid), .rb_data(rb_data), .rb_keep(rb_keep), .rb_last(rb_last), .rb_user(rb_user),
-    .ot_valid(ot_valid), .ot_ready(ot_ready), .ot_data(ot_data), .ot_keep(ot_keep), .ot_last(ot_last),
+    .ot_valid(ot_valid), .ot_ready(ot_ready), .ot_data(ot_data), .ot_keep(ot_keep), .ot_last(ot_last), .ot_user(ot_user),
     .link(tr_link),
     .uclk(user_clk), .urst(por), .req(r_req), .we(r_we), .addr(r_addr), .wdata(r_wdata),
     .rdata(rdata_tr),

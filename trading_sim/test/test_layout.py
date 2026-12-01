@@ -223,4 +223,25 @@ with tempfile.TemporaryDirectory() as d:
             print(f'FAIL wrap ({"K7" if k7 else "trsim"} record order): {got}'); wok = False
 print('PASS wrap: order -> first response pairs each order with its own header across a dgram id wrap (K7 and trsim order)'
       if wok else 'FAIL wrap')
+
+# K7 FCS speculation: an order killed on the wire (0x30/0x0122) ends with the shell's synthetic 'C' (reason 'V',
+# under a header record of code 3). simcheck counts it (trader.spec_aborts, trader.spec_rollbacks), adds no RTT for
+# the 'C', and flags nothing.
+def canceled(sym, token, reason):
+    return struct.pack('<BBBBHHIIII', ord('C'), ord(reason), 0, 0, sym, 100, token, 0, 3, 0) + struct.pack('<Q', 0)
+with tempfile.TemporaryDirectory() as d:
+    o = order('B', 0, 1, 12050, 3)
+    write(f'{d}/sp.log', [
+        rec(2, 0x10, 1, peer_ip=12060, peer_port=(ord('B') << 8) | 0, aux=3, msg=o, ts=1000),
+        rec(2, 0x02, aux=20, msg=o, ts=1100),
+        rec(2, 0x30, 0x011B, ts=1150), rec(2, 0x30, 0x0121, aux=(0x011B << 16) | 1, ts=1160),
+        rec(2, 0x30, 0x0122, aux=2, msg=o, ts=1200),
+        rec(2, 0x05, 3, ts=1210), rec(2, 0x01, msg=canceled(0, 1, 'V'), ts=1210)])
+    r = subprocess.run([sc, '--t2t-scale', 'k7', '--stall-ms', '0', '--json', f'{d}/sp.json', f'{d}/sp.log'],
+                       capture_output=True, text=True)
+    j = open(f'{d}/sp.json').read()
+    sok = ('1 datagrams rolled back, 1 orders aborted' in r.stdout and 'trader.spec_aborts' in j
+           and 'order -> first response (ns): n 0' in r.stdout)
+    print('PASS spec: rollback / abort counted, the synthetic C adds no RTT' if sok else 'FAIL spec:\n' + r.stdout + j)
+    ok = ok and sok
 sys.exit(0 if ok and rok and wok and eok else 1)

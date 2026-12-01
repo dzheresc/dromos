@@ -9,7 +9,12 @@
 //     after a datagram that logs a gap record (all: no effect, no record); 2, 3 and 4 beats (ignored); a datagram cut to 5 beats with bad and with good FCS
 //     (no slot leaked, E_BAD_FCS / E_LENGTH record, header all zero), to 6 beats (no header byte yet:
 //     zero) and 7 beats (header word 0, so the seq); a bad magic (E_MAGIC); a frame to another port
-//     (ignored).
+//     (ignored);
+//   - FCS speculation (every MD datagram here is speculative: flags bit 7): a 2-message datagram with a bad
+//     FCS (both messages out, then the rollback marker: a synthetic header, flags gap + synthetic, and an
+//     all-zero message; records E_BAD_FCS then E_SPEC_ROLLBACK with 2 released), the same cut to 13 beats
+//     with a good FCS (1 message out; E_LENGTH, rollback with 1), then the same seq again: no gap (the seq
+//     state was not advanced).
 // The record fields checked: kind, code, dgram id, w (peer ip / event word), port, aux and the 16-byte
 // header in msg; the header entry's seq, epoch, flags, dgram id, peer ip / port, count; message tokens.
 `timescale 1ns/1ps
@@ -19,7 +24,7 @@ module tb_rx;
     reg rst = 1;
     reg [63:0] cyc = 0; always @(posedge clk) cyc <= cyc + 1;
     reg s_valid = 0, s_last = 0, s_user = 0; reg [63:0] s_data = 0; reg [7:0] s_keep = 0;
-    wire e_valid; wire [272:0] e_data; wire id_req; reg [15:0] idc = 1;
+    wire e_valid; wire [281:0] e_data; wire id_req; reg [15:0] idc = 1;
     wire lg_push; wire [511:0] lg_rec; wire ev_md, ev_oe, ev_drop, ev_gap, ev_epoch; wire [5:0] ev_nmsg;
     always @(posedge clk) if (id_req) idc <= idc + 1;
     tr_rx dut (.clk(clk), .rst(rst), .now_cyc(cyc), .now_ns(cyc * 4), .s_valid(s_valid), .s_data(s_data), .s_keep(s_keep),
@@ -39,6 +44,11 @@ module tb_rx;
         ent_t e; e.hdr = 1; e.seq = seq; e.ep = ep; e.flags = flags; e.id = id; e.ip = 32'h0A140002; e.port = port; e.cnt = cnt;
         xe.push_back(e);
     endtask
+    // the rollback marker's header: seq 0, epoch ep, from 0.0.0.0:0, count 1
+    task automatic xmk(input int ep, input int id);
+        ent_t e; e.hdr = 1; e.seq = 0; e.ep = ep; e.flags = {ep[7:0], 8'b0100_1001}; e.id = id; e.ip = 0; e.port = 0; e.cnt = 1;
+        xe.push_back(e);
+    endtask
     task automatic xmsg(input int tok); ent_t e; e.hdr = 0; e.tok = tok; xe.push_back(e); endtask
     task automatic xrec(input int kind, input int code, input int id, input int w, input int port, input int aux,
                         input int hseq, input bit hzero);
@@ -46,7 +56,7 @@ module tb_rx;
         xr.push_back(r);
     endtask
     function automatic int mdflags(input int ep, input bit snap, input bit ech, input bit gap);
-        return {ep[7:0], 2'b00, snap, ech, gap, 2'b00, 1'b1};
+        return {ep[7:0], 2'b10, snap, ech, gap, 2'b00, 1'b1};   // [7]: speculative
     endfunction
 
     always @(posedge clk) if (!rst) begin
@@ -173,6 +183,20 @@ module tb_rx;
         // epoch change: epoch 2, seq 1 -> epoch record (1 -> 2)
         mk(MDP, 0, 1, 1, 1200, 2, 0, 48'hC);  xhdr(1, 2, mdflags(2, 0, 1, 0), id, PEER, 1);  xmsg(1200);
         xrec(K_STATE, S_EPOCH, id, 1, 0, 2, 1, 0);  id++;  send(0, 0, 0, 20);
+        // speculation: seq 2 of epoch 2, 2 messages, bad FCS: both messages are out, then the marker
+        ul = 24 + 64;
+        mk(MDP, 0, 2, 2, 1300, 2, 0, 48'hD);  xhdr(2, 2, mdflags(2, 0, 0, 0), id++, PEER, 2);  xmsg(1300);  xmsg(1301);
+        xmk(2, id++);  xmsg(0);
+        xrec(K_ERROR, E_BAD_FCS, 0, 32'h0A140002, PEER, ul, 2, 0);
+        xrec(K_ERROR, E_SPEC_ROLLBACK, 0, 32'h0A140002, PEER, {16'h011B, 10'd0, 6'd2}, 2, 0);  send(0, 1, 0, 20);
+        // the same cut to 13 beats (message 0 complete on beat 11), good FCS: 1 message out, E_LENGTH
+        mk(MDP, 0, 2, 2, 1310, 2, 0, 48'hD);  xhdr(2, 2, mdflags(2, 0, 0, 0), id++, PEER, 2);  xmsg(1310);
+        xmk(2, id++);  xmsg(0);
+        xrec(K_ERROR, E_LENGTH, 0, 32'h0A140002, PEER, ul, 2, 0);
+        xrec(K_ERROR, E_SPEC_ROLLBACK, 0, 32'h0A140002, PEER, {16'h0112, 10'd0, 6'd1}, 2, 0);  send(13, 0, 0, 20);
+        // the same seq again, good: no gap (a failed datagram does not advance the seq)
+        mk(MDP, 0, 2, 2, 1320, 2, 0, 48'hD);  xhdr(2, 2, mdflags(2, 0, 0, 0), id++, PEER, 2);  xmsg(1320);  xmsg(1321);
+        send(0, 0, 0, 20);
         // ---- OE (port 9200, magic OE; header flags 0) ----
         mk(OEP, 1, 1, 1, 2100, 1, 0, 48'h111);  xhdr(1, 1, 0, id++, PEER, 1);  xmsg(2100);  send(0, 0, 0, 20);
         mk(OEP, 1, 2, 2, 2200, 1, 0, 48'h112);  xhdr(2, 1, 0, id++, PEER, 2);  xmsg(2200);  xmsg(2201);  send(0, 0, 0, 20);
@@ -200,7 +224,7 @@ module tb_rx;
         if (xr.size() != 0) fail($sformatf("%0d expected records missing (next: code %04x)", xr.size(), xr[0].code));
         if (dut.wp != dut.rp || dut.cp != dut.rp) fail($sformatf("buffer not empty at the end: wp %0d cp %0d rp %0d", dut.wp, dut.cp, dut.rp));
         $display("%0d entries, %0d records, %0d drop events, %0d errors", nent, nrec, ndrop, err);
-        if (ndrop != 7) fail($sformatf("%0d drop events, want 7 (4 cut frames to us, bad magic, 2 OE duplicates)", ndrop));
+        if (ndrop != 9) fail($sformatf("%0d drop events, want 9 (4 cut frames to us, bad magic, 2 OE duplicates, 2 speculative)", ndrop));
         if (!err) $display("PASS");
         $finish;
     end

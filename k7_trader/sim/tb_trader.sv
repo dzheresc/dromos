@@ -21,13 +21,13 @@ module tb_trader #(parameter integer HLS = 0);   // 1: the HLS strategy core, 0:
     // ---------------- DUT ----------------
     wire [63:0] dut_txd, dut_rxd;  wire [7:0] dut_txc, dut_rxc;
     wire rb_valid, rb_last, rb_user;  wire [63:0] rb_data;  wire [7:0] rb_keep;
-    wire ot_valid, ot_ready, ot_last;  wire [63:0] ot_data;  wire [7:0] ot_keep;
+    wire ot_valid, ot_ready, ot_last, ot_user;  wire [63:0] ot_data;  wire [7:0] ot_keep;
     wire [255:0] st;  wire st_tgl, act;
     trader_port #(.LOCAL_MAC(K7_MAC), .LOCAL_IP(K7_IP), .SNAP_BITS(10)) port_a (
         .tx_clk(tx_clk), .tx_rst(tx_rst), .rx_clk(rx_clk), .rx_rst(rx_rst),
         .xgmii_txd(dut_txd), .xgmii_txc(dut_txc), .xgmii_rxd(dut_rxd), .xgmii_rxc(dut_rxc),
         .rb_valid(rb_valid), .rb_data(rb_data), .rb_keep(rb_keep), .rb_last(rb_last), .rb_user(rb_user),
-        .ot_valid(ot_valid), .ot_ready(ot_ready), .ot_data(ot_data), .ot_keep(ot_keep), .ot_last(ot_last),
+        .ot_valid(ot_valid), .ot_ready(ot_ready), .ot_data(ot_data), .ot_keep(ot_keep), .ot_last(ot_last), .ot_user(ot_user),
         .st(st), .st_tgl(st_tgl), .act(act));
 
     reg         req = 0, we = 0;
@@ -37,7 +37,7 @@ module tb_trader #(parameter integer HLS = 0);   // 1: the HLS strategy core, 0:
     tr_shell #(.LOCAL_MAC(K7_MAC), .LOCAL_IP(K7_IP), .STATS_PERIOD(20000), .HLS_CORE(HLS)) shell (
         .clk(tx_clk), .rst_i(tx_rst),
         .rb_valid(rb_valid), .rb_data(rb_data), .rb_keep(rb_keep), .rb_last(rb_last), .rb_user(rb_user),
-        .ot_valid(ot_valid), .ot_ready(ot_ready), .ot_data(ot_data), .ot_keep(ot_keep), .ot_last(ot_last),
+        .ot_valid(ot_valid), .ot_ready(ot_ready), .ot_data(ot_data), .ot_keep(ot_keep), .ot_last(ot_last), .ot_user(ot_user),
         .link(1'b1), .uclk(uclk), .urst(urst), .req(req), .we(we), .addr(addr), .wdata(wdata),
         .rdata(rdata), .log_dma_mode(1'b0), .log_dma_ready(), .log_dma_data(), .log_dma_take(1'b0));
 

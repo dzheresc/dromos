@@ -11,20 +11,37 @@
 // header, then 4 words per 32-byte message.
 //
 // Messages go into a 128-entry buffer, after a reserved slot for the datagram's header entry.
-// They are released (committed) only at the frame end once the FCS is good and the datagram is
-// valid (hold until FCS, protocol.md "Trader specifics"); otherwise the write pointer rolls back
-// and one kind 0x30 record says why. The header entry, written at commit, carries the tag:
+// OE responses (and MD datagrams that can't be speculated: count 0, or a header that already fails)
+// are released (committed) only at the frame end once the FCS is good and the datagram is valid (hold
+// until FCS); otherwise the write pointer rolls back and one kind 0x30 record says why.
+// MD datagrams are SPECULATIVE (SPEC = 1): once the header has arrived and passes every check that the
+// header alone decides (MAC, IP, port, magic, version, count 1..40, UDP / IP lengths, no fragment), the
+// header entry is written (beat 8) and each message is released the cycle its last word is written, so
+// the core works on it while the rest of the frame (and its FCS) still arrives. Each such datagram gets
+// a speculation number sq (8 bits, wraps), carried in its header entry as the dependency tag dep =
+// {1, sq} that the core copies into the orders it fires (tr_spec, tr_tx). sp_open / sp_close report
+// its start and verdict (sp_bad: FCS bad, frame cut short, or buffer overflow) to tr_spec; sp_cur_* say
+// how many beats of the current speculative frame are still to come (tr_spec's early-start gate).
+// A speculative datagram that fails cannot be taken back: its released messages have reached the core.
+// Instead a MARKER is written right after them: a synthetic 1-message MD datagram (flags: gap,
+// synthetic; message all-zero), so the core marks every top unknown before anything later; the drop
+// is logged as before (0x30 with the reason) plus 0x30 code 0x0121 (rollback). The MD seq state is
+// not advanced (the next datagram shows the gap, as for any lost datagram).
+// The header entry carries the tag:
 //   [127:0] the 16-byte datagram header  [191:128] rx ts (cycle of the frame's first beat)
 //   [223:192] peer ip  [239:224] peer port  [255:240] dgram id  [271:256] flags  [272] = 1
-// flags: [0] MD  [3] seq gap before this datagram  [4] epoch change  [5] snapshot  [15:8] epoch
-// ([1]/[2] first/last are set later by tr_shell). A message entry is the message with [272] = 0.
+//   [281:273] dep (speculative MD: {1, sq}; else 0)
+// flags: [0] MD  [3] seq gap before this datagram  [4] epoch change  [5] snapshot  [6] synthetic
+// (the rollback marker)  [7] speculative  [15:8] epoch  ([1]/[2] first/last are set later by
+// tr_shell). A message entry is the message with [272] = 0 (and [281:273] = 0).
 `default_nettype none
 module tr_rx #(
     parameter [47:0] LOCAL_MAC = 48'h02_4B_37_00_00_6E,
     parameter [31:0] LOCAL_IP  = {8'd10, 8'd20, 8'd0, 8'd1},
     parameter [15:0] MD_PORT   = 16'd9100,
     parameter [15:0] OE_PORT   = 16'd9200,
-    parameter integer AW       = 7       // buffer 2^AW entries (>= 41 + what the core may lag)
+    parameter integer AW       = 7,      // buffer 2^AW entries (>= 41 + what the core may lag)
+    parameter integer SPEC     = 1       // 1: MD datagrams are released before their FCS (see above)
 ) (
     input  wire         clk, rst,
     input  wire [63:0]  now_cyc, now_ns,
@@ -36,7 +53,7 @@ module tr_rx #(
     input  wire         s_user,          // bad frame / FCS, on the last beat
     // committed entries, first word fall-through
     output reg          e_valid = 1'b0,
-    output reg  [272:0] e_data,
+    output reg  [281:0] e_data,
     input  wire         e_pop,
     // datagram id: one is taken in the cycle id_req is high
     output wire         id_req,
@@ -47,7 +64,15 @@ module tr_rx #(
     input  wire         lg_room,         // (unused: a record pushed without room is counted as a drop)
     // counter events, one cycle each
     output reg          ev_md = 1'b0, ev_oe = 1'b0, ev_drop = 1'b0, ev_gap = 1'b0, ev_epoch = 1'b0,
-    output reg  [5:0]   ev_nmsg = 6'd0
+    output reg  [5:0]   ev_nmsg = 6'd0,
+    // speculation (tr_spec): a speculative datagram opened (header released) / its verdict
+    output reg          sp_open = 1'b0,
+    output reg          sp_close = 1'b0,
+    output reg          sp_bad = 1'b0,
+    output reg  [7:0]   sp_sq = 8'd0,          // of the open / close event
+    output wire         sp_cur_v,              // a speculative frame is being received
+    output wire [7:0]   sp_cur_sq,
+    output wire [10:0]  sp_left                // its beats still to come (by the UDP length)
 );
     `include "tr_defs.vh"
 
@@ -63,6 +88,7 @@ module tr_rx #(
     reg  [15:0] dst_ip_hi = 16'd0;
     reg  [15:0] sport = 16'd0, ulen = 16'd0;
     reg  [15:0] need = 16'd0;                // frame bytes needed: 34 + ulen
+    reg  [10:0] lastb = 11'd0;               // index of the frame's last beat, by the UDP length
     reg         ulen_ok = 1'b0;
     reg  [15:0] totlen = 16'd0;
     reg         tl_ok = 1'b0;               // IP total length = 20 + UDP length
@@ -77,6 +103,17 @@ module tr_rx #(
     reg  [5:0]  nmsg = 6'd0;               // messages written
     reg  [255:0] mbuf = 256'd0;
     reg         ovf = 1'b0;
+    // speculation state
+    reg         spec = 1'b0;                 // this frame is speculative (header entry released)
+    reg  [7:0]  sq_ctr = 8'd0, cur_sq = 8'd0;
+    reg  [15:0] sp_id = 16'd0;               // the speculative datagram's dgram id (taken at beat 8)
+    reg  [1:0]  mk = 2'd0;                   // rollback marker: 1 header entry, 2 message entry
+    reg         mk_id = 1'b0;                // the marker takes a dgram id this cycle
+    reg         sp_lg = 1'b0;                // the 0x0121 record follows the frame-end record
+    reg  [5:0]  sp_nrel = 6'd0;              // messages released before the verdict
+    assign sp_cur_v  = spec & in_frame;
+    assign sp_cur_sq = cur_sq;
+    assign sp_left   = lastb + 11'd1 - bi;
 
     wire        first = s_valid & ~in_frame;
     wire [10:0] b = first ? 11'd0 : bi;
@@ -96,20 +133,22 @@ module tr_rx #(
 
     // ---------------- buffer ----------------
     localparam integer D = 1 << AW;
-    reg [272:0] mem [0:D-1];
+    reg [281:0] mem [0:D-1];
     reg [AW:0]  wp = 0, cp = 0, rp = 0, hp = 0;
-    reg         mwe = 1'b0;
+    reg         mwe = 1'b0, mw_rel = 1'b0;   // mw_rel: release the entry as it is written (speculative)
     reg [AW:0]  mwa = 0;
-    reg [272:0] mwd;
+    reg [281:0] mwd;
     wire [AW:0] used = wp - rp;
+    // full: a speculative frame keeps 2 entries for its rollback marker
+    wire        full = spec ? (used >= D - 2) : (used == D);
     // a message's last word is written this cycle
     wire        mw_now = s_valid & cand & (b >= 11'd8) & (k <= 11'd161) & (k[1:0] == 2'b01) &
-                         (nmsg < count) & (err == 16'd0) & (used != D) & ~ovf;
+                         (nmsg < count) & (err == 16'd0) & ~full & ~ovf;
 
     // commit stage (cycle after the last beat)
     reg         cm = 1'b0, cm2 = 1'b0;
     reg [AW:0]  cm2_wp = 0;
-    reg         cm_md = 1'b0;
+    reg         cm_md = 1'b0, cm_spec = 1'b0;
     reg [AW:0]  cm_wp = 0;
     reg [127:0] cm_hdr;
     // the commit's log record, one cycle later (see the commit below)
@@ -135,6 +174,15 @@ module tr_rx #(
     wire        c_ech   = ~have_ep | (c_ep != cur_ep);
     wire [31:0] c_exp   = c_ech ? 32'd1 : exp_seq;
     wire        c_gap   = c_seq != c_exp;
+    // the same MD checks on the header as it arrives (speculative release at beat 8): the seq state only
+    // changes at commits, and the previous frame's commit is done long before this frame's beat 8
+    wire [31:0] h_seq   = hdr[63:32];
+    wire [7:0]  h_ep    = hdr[71:64];
+    wire        h_snap  = hdr[72];
+    wire        h_ech   = ~have_ep | (h_ep != cur_ep);
+    wire        h_gap   = h_seq != (h_ech ? 32'd1 : exp_seq);
+    wire        spec_go = (SPEC != 0) & s_valid & (b == 11'd8) & ~s_last & cand & is_md & (err == 16'd0) &
+                          ulen_ok & tl_ok & (count != 6'd0) & ~ovf;
     // OE response seq (per session: the trader has one); the exchange epoch resets it
     reg         have_oe = 1'b0;
     reg [7:0]   oe_ep = 8'd0;
@@ -154,7 +202,8 @@ module tr_rx #(
     wire        o_gap   = ~cm_md & ~o_diff[31] & (o_diff != 32'd0);
 
     always @(posedge clk) begin
-        mwe <= 1'b0;  lg_push <= 1'b0;  cm2 <= 1'b0;
+        mwe <= 1'b0;  mw_rel <= 1'b0;  lg_push <= 1'b0;  cm2 <= 1'b0;
+        sp_open <= 1'b0;  sp_close <= 1'b0;  mk_id <= 1'b0;  sp_lg <= 1'b0;
         ev_md <= 1'b0;  ev_oe <= 1'b0;  ev_drop <= 1'b0;  ev_gap <= 1'b0;  ev_epoch <= 1'b0;
         ev_nmsg <= 6'd0;
         cm <= 1'b0;
@@ -168,6 +217,7 @@ module tr_rx #(
                     ts_first <= now_cyc;
                     mac_ok <= {B(s_data,0),B(s_data,1),B(s_data,2),B(s_data,3),B(s_data,4),B(s_data,5)} == LOCAL_MAC;
                     cand <= 1'b0;  hdr_bad <= 1'b0;  err <= 16'd0;  nmsg <= 6'd0;  ovf <= 1'b0;  count <= 6'd0;
+                    spec <= 1'b0;
                 end
                 11'd1: begin
                     type_ok <= {B(s_data,4), B(s_data,5)} == 16'h0800;
@@ -204,7 +254,10 @@ module tr_rx #(
                         end
                     end
                 end
-                11'd5: begin need <= 16'd34 + ulen;  tl_ok <= totlen == ulen + 16'd20; end
+                11'd5: begin
+                    need <= 16'd34 + ulen;  tl_ok <= totlen == ulen + 16'd20;
+                    lastb <= ((ulen + 16'd41) >> 3) - 1'b1;   // ceil((34 + ulen) / 8) - 1
+                end
                 default: ;
             endcase
 
@@ -224,15 +277,26 @@ module tr_rx #(
                 end else if (k <= 11'd161) begin       // 40 messages
                     mbuf <= {aw, mbuf[255:64]};
                     if (k[1:0] == 2'b01 && nmsg < count && err == 16'd0) begin   // k = 5, 9, ... : last word
-                        if (used == D) ovf <= 1'b1;
+                        if (full) ovf <= 1'b1;
                         nmsg <= nmsg + 1'b1;
                     end
                     if (mw_now) begin
-                        mwe <= 1'b1;  mwa <= wp;  mwd <= {1'b0, 16'd0, aw, mbuf[255:64]};
+                        mwe <= 1'b1;  mwa <= wp;  mwd <= {9'd0, 1'b0, 16'd0, aw, mbuf[255:64]};
+                        mw_rel <= spec;
                         wp <= wp + 1'b1;
                     end
                 end
             end
+
+            // speculative MD datagram: the header entry goes into its slot now and is released
+            if (spec_go) begin
+                spec <= 1'b1;  cur_sq <= sq_ctr;  sq_ctr <= sq_ctr + 1'b1;  sp_id <= id_in;
+                sp_open <= 1'b1;  sp_sq <= sq_ctr;  sp_nrel <= 6'd0;
+                mwe <= 1'b1;  mwa <= hp;  mw_rel <= 1'b1;
+                mwd <= {1'b1, sq_ctr, 1'b1, {h_ep, 1'b1, 1'b0, h_snap, h_ech, h_gap, 2'b00, 1'b1},
+                        id_in, sport, src_ip, ts_first, hdr};
+            end
+            if (spec & mw_now) sp_nrel <= sp_nrel + 1'b1;
 
             // frame end: commit or roll back. cand is this frame's only from beat 5 on: on a 1-beat frame
             // it still belongs to the previous datagram (cleared at beat 0, registered), which rolled wp back
@@ -244,7 +308,17 @@ module tr_rx #(
                 else if (e == 16'd0 && b < 11'd7)                     e = E_LENGTH;   // header incomplete
                 else if (e == 16'd0 && (~ulen_ok || ~tl_ok || {1'b0, nbytes} < need)) e = E_LENGTH;
                 else if (e == 16'd0 && ovf)                           e = E_RX_OVF;
-                if (e != 16'd0) begin
+                spec <= 1'b0;
+                if (spec) begin
+                    sp_close <= 1'b1;  sp_bad <= e != 16'd0;  sp_sq <= cur_sq;
+                end
+                if (e != 16'd0 && spec) begin
+                    // released messages can't be taken back: the rollback marker follows them
+                    mk <= 2'd1;
+                    ev_drop <= 1'b1;
+                    fe_v <= 1'b1;  fe_code <= e;  sp_lg <= 1'b0;
+                    fe_hdr <= (b >= 11'd8) ? hdr : (b == 11'd7) ? {aw, hdr[63:0]} : (b == 11'd6) ? {64'd0, aw} : 128'd0;
+                end else if (e != 16'd0) begin
                     wp <= hp;
                     ev_drop <= 1'b1;
                     fe_v <= 1'b1;  fe_code <= e;
@@ -252,7 +326,7 @@ module tr_rx #(
                     // hdr still holds the previous datagram's header before beat 6 / 7
                     fe_hdr <= (b >= 11'd8) ? hdr : (b == 11'd7) ? {aw, hdr[63:0]} : (b == 11'd6) ? {64'd0, aw} : 128'd0;
                 end else begin
-                    cm <= 1'b1;  cm_md <= is_md;
+                    cm <= 1'b1;  cm_md <= is_md;  cm_spec <= spec;
                     cm_wp <= wp + mw_now;
                     cm_hdr <= (b == 11'd7) ? {aw, hdr[63:0]} : hdr;
                     cm_ts <= ts_first;  cm_ip <= src_ip;  cm_port <= sport;
@@ -267,6 +341,26 @@ module tr_rx #(
                 lg_push <= 1'b1;
                 lg_rec  <= lrec(now_ns, K_ERROR, fe_code, 16'd0, src_ip, sport, {16'd0, ulen}, {128'd0, fe_hdr});
             end
+            sp_lg <= mk != 2'd0 || mk_id;      // a speculative datagram: its rollback record next
+        end
+        if (sp_lg) begin
+            // 0x30 code 0x0121: a speculative MD datagram failed after its first messages reached the core;
+            // aux = {reason code, messages released}, msg = its header as received
+            lg_push <= 1'b1;
+            lg_rec  <= lrec(now_ns, K_ERROR, E_SPEC_ROLLBACK, 16'd0, src_ip, sport, {fe_code, 10'd0, sp_nrel},
+                            {128'd0, fe_hdr});
+        end
+        // rollback marker: header entry (a synthetic 1-message MD datagram: gap, synthetic), then the
+        // all-zero message, each released as written
+        if (mk == 2'd1) begin
+            mk <= 2'd2;  mk_id <= 1'b1;
+            mwe <= 1'b1;  mwa <= wp;  mw_rel <= 1'b1;  wp <= wp + 1'b1;
+            mwd <= {9'd0, 1'b1, {cur_ep, 1'b0, 1'b1, 1'b0, 1'b0, 1'b1, 2'b00, 1'b1}, id_in, 16'd0, 32'd0, ts_first,
+                    {now_ns[47:0], 8'd0, cur_ep, 32'd0, 8'd2, 8'd1, 16'h444D}};
+        end else if (mk == 2'd2) begin
+            mk <= 2'd0;
+            mwe <= 1'b1;  mwa <= wp;  mw_rel <= 1'b1;  wp <= wp + 1'b1;
+            mwd <= 282'd0;
         end
         // commit: header entry into its reserved slot, then release
         // The commit's log record (dup / OE gap / restart / MD epoch / MD gap) is built one cycle after
@@ -282,9 +376,16 @@ module tr_rx #(
         lq_kind <= LQ_NONE;
         if (cm) begin
             lq_seq <= c_seq;  lq_oexp <= o_exp;  lq_odiff <= o_diff;  lq_cexp <= c_exp;  lq_cdiff <= c_seq - c_exp;
-            lq_curep <= cur_ep;  lq_cep <= c_ep;  lq_id <= id_in;  lq_hdr <= cm_hdr;
+            lq_curep <= cur_ep;  lq_cep <= c_ep;  lq_id <= cm_spec ? sp_id : id_in;  lq_hdr <= cm_hdr;
         end
-        if (cm & o_dup) begin
+        if (cm & cm_spec) begin
+            // a good speculative datagram: its entries are out already; only the seq state and records
+            ev_md <= 1'b1;  ev_nmsg <= cm_n;
+            have_ep <= 1'b1;  cur_ep <= c_ep;
+            exp_seq <= c_snap ? c_seq : c_seq + cm_n;
+            ev_gap <= c_gap;  ev_epoch <= c_ech;
+            if (c_gap || c_ech) lq_kind <= c_ech ? LQ_MD_EPOCH : LQ_MD_GAP;
+        end else if (cm & o_dup) begin
             wp <= hp;  ev_drop <= 1'b1;
             lq_kind <= LQ_OE_DUP;
         end else if (cm) begin
@@ -294,7 +395,7 @@ module tr_rx #(
                 if (o_gap | o_rst) lq_kind <= o_rst ? LQ_OE_RESTART : LQ_OE_GAP;
             end
             mwe <= 1'b1;  mwa <= hp;
-            mwd <= {1'b1, cm_md ? {cm_ep_flags(c_ep, c_snap, c_gap, c_ech)} : 16'd0,
+            mwd <= {9'd0, 1'b1, cm_md ? {cm_ep_flags(c_ep, c_snap, c_gap, c_ech)} : 16'd0,
                     id_in, cm_port, cm_ip, cm_ts, cm_hdr};
             cm2 <= 1'b1;  cm2_wp <= cm_wp;
             ev_md <= cm_md;  ev_oe <= ~cm_md;  ev_nmsg <= cm_n;
@@ -328,6 +429,7 @@ module tr_rx #(
         endcase
 
         if (cm2) cp <= cm2_wp;            // the header entry is in memory from now on
+        if (mwe & mw_rel) cp <= mwa + 1'b1;   // speculative entries: released as written
         if (mwe) mem[mwa[AW-1:0]] <= mwd;
 
         // read side (first word fall-through through one output register)
@@ -343,12 +445,14 @@ module tr_rx #(
 
         if (rst) begin
             in_frame <= 1'b0;  bi <= 11'd0;  cand <= 1'b0;
-            wp <= 0;  cp <= 0;  rp <= 0;  hp <= 0;  cm <= 1'b0;  cm2 <= 1'b0;  mwe <= 1'b0;
+            wp <= 0;  cp <= 0;  rp <= 0;  hp <= 0;  cm <= 1'b0;  cm2 <= 1'b0;  mwe <= 1'b0;  mw_rel <= 1'b0;
+            spec <= 1'b0;  mk <= 2'd0;  sp_open <= 1'b0;  sp_close <= 1'b0;
             have_ep <= 1'b0;  exp_seq <= 32'd1;  have_oe <= 1'b0;  oe_exp <= 32'd1;  lq_kind <= LQ_NONE;
         end
     end
 
-    assign id_req = cm & ~o_dup;
+    // a dgram id for: a held datagram's commit, a speculative header (beat 8), a rollback marker
+    assign id_req = (cm & ~cm_spec & ~o_dup) | spec_go | (mk == 2'd1);
 
     function [15:0] cm_ep_flags(input [7:0] ep, input snap, input gap, input ech);
         cm_ep_flags = {ep, 2'b00, snap, ech, gap, 2'b00, 1'b1};
