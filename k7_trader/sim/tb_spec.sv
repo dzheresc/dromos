@@ -21,6 +21,9 @@
 //     parameter-write order on a top whose datagram is still pending, after a synthetic 'C' (must carry the
 //     datagram's dep); the RX buffer full while the core is stalled (marker room, <= 128 entries every cycle);
 //     the log's datagram structure (no input record inside another datagram);
+//   - id collisions: a 'C' waiting at the head across a marker's id cycle and across an order's first beat
+//     (MAC ready low); the injection must wait (review of 922edcb: kills id_may without the marker term, and
+//     tr_tx's id_may tied low);
 //   - the rollback marker: a parameter write after a failed datagram does not fire on its 'Q';
 //   - the counters: SPEC_ROLLBACKS, SPEC_ABORTS, ORDERS (frames started, killed ones included).
 `timescale 1ns/1ps
@@ -226,6 +229,13 @@ module tb_spec #(parameter integer HLS = 0);
     int t_dec0;
     // dgram ids: an injected 'C' takes its id only in a cycle where tr_rx and tr_tx take none (its id is idc)
     int n_inj_defer = 0, n_inj_forced = 0;  bit forcing = 0;
+    // collision probes: a 'C' at the head (b_left == 0) in a cycle where the core is ready and tr_rx takes the
+    // marker's id / tr_tx takes the order's id at its first beat: the injection must wait (id_may)
+    bit hit_mk = 0, hit_tx = 0;
+    always @(posedge clk) if (!rst && shell.inj_v && shell.b_left == 0 && shell.c_ready) begin
+        if (shell.u_rx.mk == 2'd1) hit_mk = 1;
+        if (shell.u_tx.go && shell.u_tx.w == 4'd0) hit_tx = 1;
+    end
     always @(posedge clk) if (!rst) begin
         if (shell.inj_id_req & (shell.rx_id_req | shell.tx_id_req)) fail("an injected 'C' took a dgram id in the same cycle as RX / TX");
         if (shell.inj_v & (shell.b_left == 0) & (shell.rx_id_may | shell.tx_id_may)) begin
@@ -488,6 +498,66 @@ module tb_spec #(parameter integer HLS = 0);
             #5000;
             good_fire(0, "after the back-to-back deferral stream");
             good_fire(1, "after the back-to-back deferral stream");
+        end
+
+        // ---- id collisions (review of 922edcb): (A) a 'C' waits across a failed frame's marker cycle: a 1-message
+        //      datagram with trailing bytes stalls; its order starts early and is killed during the stall ('C');
+        //      the core takes input only in marker cycles (c_ready forced to mk == 1), so the 'C' is at the head,
+        //      the core ready, exactly when the marker takes its id. (B) a 'C' waits across an order's first beat
+        //      with the MAC holding ready low: the core takes input only in the cycle tr_tx takes the order's id.
+        //      In both, the injection must wait (no id taken twice; checked every cycle and on the whole log) ----
+        begin
+            automatic bq_t m[$], f;  int a0, r0;
+            // (A)
+            a0 = shell.n_abort;  r0 = shell.n_rollback;
+            m = {};  m.push_back(fire(0));
+            f = md_f(m, md_seq);  repeat (24) f.push_back(8'h00);          // trailing bytes: beats 12..14
+            fork
+                send(f, 0, 1, 8, 12, 3000);                                 // stall before beat 12, then bad FCS
+                begin
+                    @(posedge clk iff (shell.c_acc && shell.c_msg[7:0] == "Q"));
+                    force shell.c_ready = shell.u_rx.mk == 2'd1;
+                end
+            join
+            repeat (20) @(posedge clk);
+            if (!hit_mk) fail("collision (A): no 'C' at the head in a marker cycle");
+            release shell.c_ready;
+            collect(g, k);
+            if (g != 0) fail("collision (A): an intact order");
+            tok += shell.n_abort - a0;  n_aborts_exp += shell.n_abort - a0;  n_rb_exp += shell.n_rollback - r0;
+            if (shell.n_abort - a0 != 1 || shell.n_rollback - r0 != 1) fail("collision (A): not one abort and one rollback");
+            good_fire(0, "after collision (A)");
+            // (B): a good, stalled datagram (Q sym 0 fires, Q sym 1 near); sym 0's order is killed in the stall ('C'),
+            //      the core is then shut (c_ready 0), an edge write fires sym 1 (pending top, early start), the MAC
+            //      holds ready low at its first beat, then the core takes input only in tr_tx's id cycle
+            a0 = shell.n_abort;  r0 = shell.n_rollback;
+            m = {};  m.push_back(fire(0));  m.push_back(msg_q(1, 10090, 20, 10098, 30));
+            f = md_f(m, md_seq);  repeat (24) f.push_back(8'h00);          // trailing bytes: beats 16..18
+            fork
+                begin send(f, 0, 0, 8, 16, 4000);  md_seq += 2; end        // stall before beat 16, then good
+                begin
+                    @(posedge clk iff (shell.c_acc && shell.c_msg[7:0] == "Q" && shell.c_msg[47:32] == 1));
+                    force shell.c_ready = 1'b0;
+                    @(posedge clk iff shell.inj_v);                          // sym 0 killed: its 'C' waits
+                    force ot_ready = 1'b0;
+                    wr(12'hE44 + 32 * 1, 2);                                 // sym 1 fires
+                    @(posedge clk iff (shell.u_tx.busy && shell.u_tx.w == 4'd0));
+                    repeat (50) @(posedge clk);                              // first beat held, the 'C' waiting
+                    force shell.c_ready = shell.u_tx.go & (shell.u_tx.w == 4'd0);
+                    release ot_ready;
+                    repeat (40) @(posedge clk);
+                end
+            join
+            if (!hit_tx) fail("collision (B): no 'C' at the head in tr_tx's id cycle");
+            release shell.c_ready;
+            collect(g, k);
+            if (g != 0) fail($sformatf("collision (B): %0d intact orders on a pending top", g));
+            tok += shell.n_abort - a0;  n_aborts_exp += shell.n_abort - a0;
+            if (shell.n_abort - a0 != 2 || shell.n_rollback != r0) fail($sformatf("collision (B): %0d aborts (want 2), %0d rollbacks (want 0)",
+                                                                             shell.n_abort - a0, shell.n_rollback - r0));
+            wr(12'hE44 + 32 * 1, 5);  #2000;
+            good_fire(0, "after collision (B)");
+            good_fire(1, "after collision (B)");
         end
 
         // ---- late verdict: the order started early (its datagram <= 6 beats from the end), then the frame

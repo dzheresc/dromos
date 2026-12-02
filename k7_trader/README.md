@@ -194,7 +194,13 @@ held until the FCS (they carry fills; nothing to gain for t2t).
   txclk2 worst path at a56f182, +0.004 ns). A speculative datagram that failed before any message reached the core
   still gets its header record (logged when its marker pops), so every id taken has exactly one header record.
   tb_spec checks both on the whole log (ids 1..N once each, the 'C's in the order of their 0x0122 records), with
-  the injection forced to wait and in a back-to-back bad / good stream.
+  the injection forced to wait, in a back-to-back bad / good stream, and with a 'C' at the head, core ready, in a
+  marker's id cycle and in an order's first-beat id cycle (MAC ready low); those two kill id_may without the
+  marker term and tr_tx's id_may tied low.
+- **Known theoretical case (deferred).** A waiting 'C' has no hard bound: it goes in at the first cycle with the
+  head between datagrams and no RX / TX id cycle. A stream that kept one of those busy in every such cycle would
+  starve it (none seen in sim; id cycles are single cycles per frame / order). The review's option, not taken: do
+  not pop a header while a 'C' waits at a datagram boundary.
 - **On the wire.** A killed frame ends in an error block (/E/): the exchange's MAC drops it as a bad frame, and
   its PCS counts one bad block / sequence error per kill (`sim/tb_wire.sv`, run from run_spec.sh). Far below the
   RX watchdog's threshold (1023 bad blocks in 125 us).
