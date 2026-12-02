@@ -22,7 +22,7 @@ module tb_model;
     localparam [79:0] ADDR2 = {48'h02_4B_55_00_03_01, 32'h0A1E0001};
     localparam [79:0] ADDR3 = {48'h02_4B_55_00_04_01, 32'h0A280001};
     wire [4*80-1:0] addr_cfg = {ADDR3, ADDR2, ADDR1, ADDR0};
-    wire [3:0]   av, ar, al, au, rb, rl, ru, rf;  wire [255:0] ad, rd, rts;  wire [31:0] ak, rk;  wire [63:0] ts_cyc;
+    wire [3:0]   av, ar, al, au, rb, rl, ru, rf, uf;  wire [255:0] ad, rd, rts;  wire [31:0] ak, rk;  wire [63:0] ts_cyc;
     wire core_clk;
     reg  [63:0] pt_d [0:3];  reg [7:0] pt_k [0:3];  reg [3:0] pt_v = 0, pt_l = 0;  wire [3:0] pt_r;
     wire [63:0] pr_d [0:3];  wire [7:0] pr_k [0:3];  wire [3:0] pr_v, pr_l, pr_u;
@@ -35,7 +35,7 @@ module tb_model;
             .xgmii_txd(txd), .xgmii_txc(txc), .xgmii_rxd(rxd), .xgmii_rxc(rxc),
             .st(), .st_tgl(), .act(),
             .a_tdata(ad[64*g +: 64]), .a_tkeep(ak[8*g +: 8]), .a_tvalid(av[g]), .a_tready(ar[g]), .a_tlast(al[g]), .a_tuser(au[g]),
-            .r_tdata(rd[64*g +: 64]), .r_tkeep(rk[8*g +: 8]), .r_beat(rb[g]), .r_tlast(rl[g]), .r_tuser(ru[g]), .r_tfirst(rf[g]),
+            .r_tdata(rd[64*g +: 64]), .r_tkeep(rk[8*g +: 8]), .r_beat(rb[g]), .r_tlast(rl[g]), .r_tuser(ru[g]), .r_tfirst(rf[g]), .tx_ufl(uf[g]),
             .ts_clk(core_clk), .ts_cyc(ts_cyc), .r_ts(rts[64*g +: 64]));
         axis_xgmii_tx_64 ptx (.clk(lclk[g]), .rst(lrst),
             .s_axis_tdata(pt_d[g]), .s_axis_tkeep(pt_k[g]), .s_axis_tvalid(pt_v[g]), .s_axis_tready(pt_r[g]),
@@ -49,7 +49,7 @@ module tb_model;
     end endgenerate
     reg         req = 0, we = 0;  reg [11:2] addr = 0;  reg [31:0] wdata = 0;  wire [31:0] rdata;
     ex_core dut (.freerun(freerun), .por_async(urst), .core_clk(core_clk), .core_locked(),
-        .lane_txclk(lclk), .lane_txrst({4{lrst}}), .lane_rxclk(lclk), .lane_rxrst({4{lrst}}), .r_tfirst(rf),
+        .lane_txclk(lclk), .lane_txrst({4{lrst}}), .lane_rxclk(lclk), .lane_rxrst({4{lrst}}), .r_tfirst(rf), .lane_txufl(uf),
         .a_tdata(ad), .a_tkeep(ak), .a_tvalid(av), .a_tready(ar), .a_tlast(al), .a_tuser(au),
         .r_tdata(rd), .r_tkeep(rk), .r_beat(rb), .r_tlast(rl), .r_tuser(ru), .r_ts(rts),
         .ts_cyc(ts_cyc), .addr_cfg(addr_cfg), .port_st(1024'd0),
