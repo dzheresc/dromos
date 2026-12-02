@@ -189,6 +189,13 @@ held until the FCS (they carry fills; nothing to gain for t2t).
   T2T stats or histogram (t2t is reported on the frame's last beat), but ORDERS counts it (frames started).
   Counters: 0xFD4 SPEC_ROLLBACKS, 0xFD8 SPEC_ABORTS. simcheck counts both (trader.spec_rollbacks / spec_aborts),
   keeps killed orders out of tick-to-trade and takes the 'V' cancel out of the RTT.
+- **On the wire.** A killed frame ends in an error block (/E/): the exchange's MAC drops it as a bad frame, and
+  its PCS counts one bad block / sequence error per kill (`sim/tb_wire.sv`, run from run_spec.sh). Far below the
+  RX watchdog's threshold (1023 bad blocks in 125 us).
+- **KILL.** An order still pending is dropped (aux 4); an order frame already on the wire when KILL engages is
+  completed, as on main (the kill gate sits before tr_tx).
+- **RX buffer.** A datagram is speculative only if the buffer has room for its rollback marker at beat 8 (<= 126
+  of 128 used); its messages stop 2 entries short of full. Otherwise it is held until the FCS as before.
 - **Portability.** tr_spec is the whole bookkeeping (verdict per sq, early gate) behind a small port list;
   a KU5P trader needs the same three hooks: the RX release with sq, the dep field through the core, the TX gate.
 
@@ -351,6 +358,7 @@ LOG_DATA takes 32-bit reads only.
     sh sim/run_rxdif.sh                                            # PASS (tr_rx differential: cut frames vs idle)
     numactl --cpunodebind=1 --membind=1 sh sim/run_spec.sh         # PASS (FCS speculation, directed; stub and HLS)
     numactl --cpunodebind=1 --membind=1 sh sim/run_t2t.sh          # PASS + the t2t table above
+    numactl --cpunodebind=1 --membind=1 sh sim/run_rxrand.sh       # PASS (tr_rx random, slow reader)
     ./timed_build.sh k7_trader 2024.2 1 upgrade_ip build           # from the repo root: build/top.bit, top.bin
     TRADER_PORT=B ./timed_build.sh k7_trader 2024.2 1 build        # the trader on SFP B (zlab ens6d1)
     numactl --cpunodebind=1 --membind=1 sh sim/run_rxwd.sh         # PASS (GT RX lock recovery, see Design)
@@ -382,6 +390,16 @@ nothing moves), KILL engaged while an order is pending, T2T_COUNT without killed
 speculation logic (no kill, no bad verdict, gate open, EARLY 12, no synthetic 'C', marker without gap, no dep in
 stub / core, pending = good, every close good, no marker, seq advanced on failure, no pend timeout) all fail it or
 run_t2t.sh (which fails on any killed good order).
+Review additions to tb_spec: MAC backpressure throughout (ot_ready low on 30 % of cycles) with every frame's IP
+checksum checked, a parameter-write order on a top whose datagram is still pending after a synthetic 'C' (must carry
+that datagram's dep), the RX buffer full with the core stalled (two phases: spec start with marker room only, and
+no room; at most 128 entries every cycle), and the log's datagram structure (no input record inside another
+datagram). `sim/tb_rxrand.sv` (run_rxrand.sh [seeds]) runs tr_rx with random traffic (0..40 messages, bad FCS,
+cuts, bad lengths, trailing bytes, bubbles) and a slow bursty reader, checking the entry stream's invariants
+(complete datagram or failed speculative + marker, no header before the verdict, <= 128 entries). Mutants killed:
+no marker room check, full = (used == D), a message lost on the last beat committed good, the stub's dep taken from
+every input, a 'C' injected mid-datagram. Survivor: id_step without ~kill_q is equivalent (tr_tx takes no order
+for 2 cycles after a kill, ab_pend, so the checksum register has the right ip_id again).
 `sim/tb_trader.sv` runs trader_port + tr_shell against a peer MAC. It covers an ARP reply; `'Q'`
 -> order with every byte and the IP checksum checked; position from a fill; buy and sell;
 no-edge; an OE duplicate dropped; gap -> unknown top (a parameter write must not fire); snapshot refresh; bad FCS, bad

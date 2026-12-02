@@ -27,5 +27,11 @@ for mode in ${1:-stub hls}; do
     echo "run_spec: FAIL $mode (xsim exit $rc)"; f=1
   fi
 done
+# a killed frame through the MAC and the 64b/66b PCS (tb_wire.sv)
+rm -rf xsim.dir
+if $V/xvlog -sv tb_wire.sv $E/axis_xgmii_tx_64.v $E/axis_xgmii_rx_64.v $E/xgmii_baser_enc_64.v $E/xgmii_baser_dec_64.v \
+     $E/lfsr.v > xvlog_wire.out 2>&1 && $V/xelab -debug off tb_wire -s tb_wire > xelab_wire.out 2>&1 &&
+   $V/xsim tb_wire -R > xsim_wire.out 2>&1 && grep -q "TEST PASSED" xsim_wire.out; then echo "run_spec: PASS wire"
+else grep -m3 "FAIL\|ERROR" xsim_wire.out xvlog_wire.out xelab_wire.out; echo "run_spec: FAIL wire"; f=1; fi
 [ $f -eq 0 ] && echo PASS || echo FAIL
 exit $f

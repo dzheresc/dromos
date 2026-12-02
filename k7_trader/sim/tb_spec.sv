@@ -17,6 +17,10 @@
 //     symbols in one datagram; (B4) every frame's OE seq and ip_id contiguous, a killed frame uses neither;
 //     (B6) an OE fill with a bad FCS moves nothing; (B9) KILL engaged while an order is pending: dropped;
 //     T2T_COUNT counts only frames not killed;
+//   - review: MAC backpressure throughout (ot_ready low 30 % of cycles) and every frame's IP checksum; a
+//     parameter-write order on a top whose datagram is still pending, after a synthetic 'C' (must carry the
+//     datagram's dep); the RX buffer full while the core is stalled (marker room, <= 128 entries every cycle);
+//     the log's datagram structure (no input record inside another datagram);
 //   - the rollback marker: a parameter write after a failed datagram does not fire on its 'Q';
 //   - the counters: SPEC_ROLLBACKS, SPEC_ABORTS, ORDERS (frames started, killed ones included).
 `timescale 1ns/1ps
@@ -29,6 +33,10 @@ module tb_spec #(parameter integer HLS = 0);
     localparam [31:0] K7_IP = 32'h0A140001, EX_IP = 32'h0A140002;
 
     reg         rb_valid = 0, rb_last = 0, rb_user = 0;
+    // MAC backpressure: ot_ready low on random cycles (bp_pct %), so kills happen with the frame stalled too
+    reg         ot_ready = 1;
+    int         bp_pct = 30;
+    always @(posedge clk) ot_ready <= $urandom_range(0, 99) >= bp_pct;
     reg  [63:0] rb_data = 0;
     reg  [7:0]  rb_keep = 0;
     wire        ot_valid, ot_last, ot_user;  wire [63:0] ot_data;  wire [7:0] ot_keep;
@@ -36,7 +44,7 @@ module tb_spec #(parameter integer HLS = 0);
     tr_shell #(.LOCAL_MAC(K7_MAC), .LOCAL_IP(K7_IP), .STATS_PERIOD(10000000), .HLS_CORE(HLS)) shell (
         .clk(clk), .rst_i(rst),
         .rb_valid(rb_valid), .rb_data(rb_data), .rb_keep(rb_keep), .rb_last(rb_last), .rb_user(rb_user),
-        .ot_valid(ot_valid), .ot_ready(1'b1), .ot_data(ot_data), .ot_keep(ot_keep), .ot_last(ot_last), .ot_user(ot_user),
+        .ot_valid(ot_valid), .ot_ready(ot_ready), .ot_data(ot_data), .ot_keep(ot_keep), .ot_last(ot_last), .ot_user(ot_user),
         .link(1'b1), .uclk(uclk), .urst(urst), .req(req), .we(we), .addr(addr), .wdata(wdata),
         .rdata(rdata), .log_dma_mode(1'b0), .log_dma_ready(), .log_dma_data(), .log_dma_take(1'b0));
 
@@ -146,16 +154,22 @@ module tb_spec #(parameter integer HLS = 0);
     function automatic int unsigned be16(input bq_t f, input int i); return (int'(f[i]) << 8) | f[i + 1]; endfunction
     // every frame carries the next OE seq and ip_id; a killed one uses neither up (the next frame repeats them)
     int unsigned w_seq = 1, w_ipid = 0;
-    always @(posedge clk) if (ot_valid & ot_last) begin
+    always @(posedge clk) if (ot_valid & ot_ready & ot_last) begin
         automatic bq_t f = cur;
+        automatic int sum = 0;
         for (int i = 0; i < 8; i++) if (ot_keep[i]) f.push_back(ot_data[8*i +: 8]);
+        for (int i = 14; i < 34; i += 2) sum += be16(f, i);
+        while (sum >> 16) sum = (sum & 16'hFFFF) + (sum >> 16);
+        if (sum != 16'hFFFF) fail($sformatf("order frame ip_id %0d: bad IP header checksum", be16(f, 18)));
         if (le32(f, 46) != w_seq || be16(f, 18) != w_ipid[15:0])
             fail($sformatf("order frame OE seq %0d ip_id %0d, want %0d / %0d", le32(f, 46), be16(f, 18), w_seq, w_ipid[15:0]));
         if (!ot_user) begin w_seq++;  w_ipid++; end
     end
-    always @(posedge clk) if (ot_valid) begin
+    always @(posedge clk) if (ot_valid & ot_ready) begin
         for (int i = 0; i < 8; i++) if (ot_keep[i]) cur.push_back(ot_data[8*i +: 8]);
         if (ot_user & ~ot_last) fail("ot_user before the last beat");
+        if (ot_user & ot_last) begin   // a killed frame: held, then the next frame (if one is waiting) right after
+        end
         if (ot_last) begin
             fr_t x;  x.b = cur;  x.killed = ot_user;
             txq.push_back(x);  cur = {};
@@ -210,6 +224,8 @@ module tb_spec #(parameter integer HLS = 0);
     endtask
 
     int t_dec0;
+    always @(posedge clk) if (!rst && 8'(shell.u_rx.wp - shell.u_rx.rp) > 128)
+        fail($sformatf("RX buffer holds %0d entries (> 128)", 8'(shell.u_rx.wp - shell.u_rx.rp)));
 `ifdef DBG
     always @(posedge clk) begin
         if (shell.u_rx.spec_go) $display("dbg %0t spec_go sq %0d", $time, shell.u_rx.sq_ctr);
@@ -382,6 +398,62 @@ module tb_spec #(parameter integer HLS = 0);
             good_fire(3, "after KILL while pending");
         end
 
+        // ---- stub/core dep: an order fired by a parameter write while a speculative datagram's verdict is still
+        //      pending carries that datagram's dep, even if a synthetic 'C' (an OE input, dep 0) reached the
+        //      core in between. The datagram ends in trailing bytes after its messages, stalled: its sym-0 order
+        //      starts early and is killed (pending at its last beat), the 'C' goes in during the stall, then an
+        //      edge write makes sym 1 fire on the pending top; the frame then ends with a bad FCS ----
+        begin
+            automatic bq_t m[$], f;  int a0 = shell.n_abort, r0 = shell.n_rollback;
+            m.push_back(fire(0));  m.push_back(msg_q(1, 10090, 20, 10098, 30));   // sym 1 fires once edge <= 2
+            f = md_f(m, md_seq);
+            repeat (24) f.push_back(8'h00);                                       // trailing bytes: beats 16..18
+            fork
+                send(f, 0, 1, 8, 16, 3000);                                       // stall before beat 16
+                begin repeat (1500) @(posedge clk);  wr(12'hE44 + 32 * 1, 2); end
+            join
+            collect(g, k);
+            if (g != 0) fail($sformatf("param-write order on a pending top: %0d intact orders from a failed datagram", g));
+            if (shell.n_abort - a0 != 2) fail($sformatf("param-write order on a pending top: %0d aborts, want 2", shell.n_abort - a0));
+            if (shell.n_rollback - r0 != 1) fail("param-write order on a pending top: no rollback");
+            tok += shell.n_abort - a0;  n_aborts_exp += shell.n_abort - a0;  n_rb_exp++;
+            wr(12'hE44 + 32 * 1, 5);  #2000;
+            good_fire(0, "after the param-write order on a pending top");
+        end
+
+        // ---- RX buffer full (the core stalled): a speculative datagram that starts with room for its marker
+        //      only overflows and is rolled back (E_RX_OVF, 0x0121); one that starts with < 2 free entries is not
+        //      speculative (held, dropped); the buffer never holds more than 128 (checked every cycle) ----
+        begin
+            automatic bq_t q40[$], q1[$], q2[$];  int r0, d0;
+            for (int i = 0; i < 40; i++) q40.push_back(quiet(1 + i % 3));
+            q1.push_back(quiet(1));  q2.push_back(quiet(2));  q2.push_back(quiet(3));
+            for (int ph = 0; ph < 2; ph++) begin
+                r0 = shell.n_rollback;  d0 = shell.n_drop;
+                force shell.e_pop = 1'b0;
+                forever begin
+                    automatic int u = 8'(shell.u_rx.wp - shell.u_rx.rp);
+                    if (u >= (ph ? 126 : 123)) break;
+                    // 40-message fills, then 1-message ones (+2 entries) to 123; a 2-message one (+3) to 126: every
+                    // fill datagram fits (a 1-message one started at 125 would itself overflow)
+                    if (u < 80) md(q40); else if (u == 123) md(q2); else md(q1);
+                end
+                send(md_f(q40, md_seq), 0, 0, 8);           // phase 0: spec, overflows; phase 1: held, dropped
+                send(md_f(q1, md_seq), 0, 0, 8);            // phase 0: no room at all, dropped; phase 1: fits (held)
+                if (ph) md_seq += 1;
+                #2000;
+                release shell.e_pop;
+                #40000;                                     // the core works through the backlog
+                if (shell.n_rollback - r0 != (ph ? 0 : 1))
+                    fail($sformatf("buffer full, phase %0d: %0d rollbacks, want %0d", ph, shell.n_rollback - r0, ph ? 0 : 1));
+                if (shell.n_drop - d0 != 2 - ph) fail($sformatf("buffer full, phase %0d: %0d drops, want %0d", ph, shell.n_drop - d0, 2 - ph));
+                n_rb_exp += shell.n_rollback - r0;
+                collect(g, k);
+                if (g + k != 0) fail("buffer full: an order from quiet tops");
+                good_fire(0, $sformatf("after the full buffer, phase %0d", ph));
+            end
+        end
+
         // ---- late verdict: the order started early (its datagram <= 6 beats from the end), then the frame
         //      stalls; on its last beat the verdict is still pending, so it is killed although the datagram
         //      then ends good (no rollback); the core gets its 'C' ----
@@ -438,6 +510,25 @@ module tb_spec #(parameter integer HLS = 0);
             if (n_tmo != 0) fail($sformatf("%0d order timeouts", n_tmo));
             if (n_gap != 0) fail($sformatf("%0d MD seq gaps (a failed datagram must not advance the seq)", n_gap));
             if (n_ab[1] == 0 || n_ab[2] == 0) fail("not both abort kinds (dropped, killed) covered");
+            // datagram structure: every input message record (0x04 / 0x01) belongs to the datagram of the last
+            // header record (0x05 code 1 / 3) and comes right after it or its other messages, `count` of them
+            // (header byte 2); nothing (no injected 'C') in the middle of a datagram
+            begin
+                int cur_id = -1, left = 0, nbad = 0;
+                foreach (logq[i]) begin
+                    rec_t x = logq[i];
+                    if (x[79:72] == 8'h05 && (x[111:96] == 1 || x[111:96] == 3)) begin
+                        // only a rollback marker (synthetic, magic MD) may cut a datagram short
+                        if (left != 0 && !(x[111:96] == 3 && x[271:256] == 16'h444D) && nbad++ < 5) $display("  rec %0d: header of dgram %0d with %0d messages of dgram %0d still due", i, x[127:112], left, cur_id);
+                        cur_id = x[127:112];  left = x[279:272];
+                    end else if (x[79:72] == 8'h04 || x[79:72] == 8'h01) begin
+                        if ((x[127:112] != cur_id || left == 0) && nbad++ < 5)
+                            $display("  rec %0d: message of dgram %0d, current %0d with %0d due", i, x[127:112], cur_id, left);
+                        left--;
+                    end
+                end
+                if (nbad) fail($sformatf("log: %0d datagram structure errors (interleaved input records)", nbad));
+            end
         end
         repeat (2 * 4096 + 200) @(posedge clk);
         rd(12'hFD4, v);  if (v != n_rb_exp) fail($sformatf("SPEC_ROLLBACKS %0d, want %0d", v, n_rb_exp));
