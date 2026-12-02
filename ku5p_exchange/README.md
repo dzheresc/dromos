@@ -126,8 +126,15 @@ sync gearbox with a 4-byte internal width, TX and RX buffers bypassed (the wizar
 realign after every reset), RXUSRCLK from the recovered clock. TXUSRCLK2 / RXUSRCLK2 are 161.13 MHz with one
 paused cycle in 33 (TXSEQUENCE 32 / RXDATAVALID low); the PCS, the MAC (link_port) and everything on
 lane_txclk / lane_rxclk run on BUFGCE-gated copies, 32 edges in 33 = 156.25 M edges per second (as k7_trader),
-so they close at 6.206 ns. `sim/tb_gtlat.sv`: 101.4 ns XGMII to XGMII per direction against 171.2 ns with the
-earlier 64B66B_ASYNC gearbox and TX / RX buffers (PCS alone 44.8 ns). `sim/tb_gtll.sv` runs the production
+so they close at 6.206 ns. The GT's RX USRCLK / USRCLK2 BUFG_GTs load only the GT (their Max Skew check); the
+fabric's RX clock is a third /2 BUFG_GT on the same source with the same CLR (~rxpmaresetdone, PG182), so all
+three leave every PMA reset phase-aligned (UG572). TX takes its BUFGCE straight off TXUSRCLK2 (each USRCLK pair
+in a CLOCK_DELAY_GROUP, clock_groups.tcl).
+Latency, XGMII to XGMII per direction (sim, no cable): about 101 ns mean against 171.2 ns with the earlier
+64B66B_ASYNC gearbox and TX / RX buffers (`sim/tb_gtlat.sv`; the PCS alone is 44.8 ns). It is not constant:
+within one lock a frame sees 0 or 1 extra gated cycle (6.2 ns) from where the 1-in-33 TX / RX pauses fall, and
+each PMA reset re-picks USRCLK2's phase against USRCLK (half-cycle, 3.1 ns steps) and the word / block alignment
+(whole UI): up to 9.3 ns within a lock and 12.7 ns across locks in `sim/tb_gtll.sv`, which runs the production
 gt_lane through watchdog resets, wizard resets (QPLL relock), cable pulls and +/-200 ppm. QSTAT [31:28] is now
 a sticky buffer-bypass alignment error per lane (it was the async gearbox's datavalid drop).
 

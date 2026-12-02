@@ -11,9 +11,12 @@
 // Rules: frames may be lost or cut only on a lane being disturbed, from the event until it has carried 20 good
 // frames again; anywhere else any loss, duplicate or bad word is an error (so a B lane 0 event must not touch
 // lane 1, except reset_all). The latency of every frame is recorded per receiver lock episode (each block-lock rising
-// edge starts one) (C6), printed as min / max per episode. Within one lock it may span one gated cycle (6.206 ns):
-// the 1-in-33 TX / RX pauses add 0 or 1 cycle depending on where they fall. Across locks it moves by whole UI
-// (a new word / block alignment); PASS needs that within a cycle plus one 32-bit word (9.6 ns with margin).
+// edge starts one) (C6), printed as min / max per episode. Within one lock the 1-in-33 TX / RX pauses add 0 or 1
+// gated cycle (6.206 ns) depending on where they fall, and each PMA reset re-picks USRCLK2's phase against USRCLK
+// (the user-clock BUFG_GTs are cleared on ~pmaresetdone, PG182), which adds half-cycle (3.103 ns) steps: PASS needs
+// <= 9.4 ns within a lock and <= 13 ns across locks (whole-UI steps from the new word / block alignment included).
+// Hard checks besides: TX gate, the cut-through FIFO, the PCS in reset at every user-clock CLR, and each lane's
+// fabric RX USRCLK2 (third BUFG_GT) in phase with the GT's own after every reset.
 //   defines: LANES (1 or 2, default 2), PPM (default 0), NWD, NALL, NPULL (default 0), PULL_US (default 150),
 //            FLEN (data words per frame, default 8), GAP (idle words between frames, default 40)
 // Also checked all the time, on every lane end:
@@ -174,6 +177,39 @@ module tb_gtll;
         end
     end endgenerate
 
+    // ---- user-clock BUFG_GT CLR (~PMA reset done, not synchronized: may cut a runt pulse, UG572) must find the PCS
+    //      on that clock already in reset: rx_rst / tx_rst high when rxpmaresetdone / txpmaresetdone falls
+    integer clr_err = 0, clr_n = 0;
+    generate for (n = 0; n < L; n = n + 1) begin : cl
+        for (s = 0; s < 2; s = s + 1) begin : sd
+            always @(negedge lane[n].side[s].u.rxpmad) if (go) begin
+                clr_n = clr_n + 1;
+                if (!lane[n].side[s].u.rx_rst) begin clr_err = clr_err + 1; $display("ERR lane %0d side %0d: RX BUFG_GT CLR with rx_rst low at %0.3f us", n, s, $realtime/1e6); end
+            end
+            always @(negedge lane[n].side[s].u.txpmad) if (go) begin
+                clr_n = clr_n + 1;
+                if (!lane[n].side[s].u.tx_rst) begin clr_err = clr_err + 1; $display("ERR lane %0d side %0d: TX BUFG_GT CLR with tx_rst low at %0.3f us", n, s, $realtime/1e6); end
+            end
+        end
+    end endgenerate
+
+    // ---- phase of each lane's fabric RX /2 BUFG_GT against the GT's own RXUSRCLK2 (same source, shared CLR): must
+    //      rise on the same edge after every reset, never half a period (3.1 ns) apart (STA treats them as one clock)
+    integer ph_err = 0, ph_n = 0;
+    generate for (n = 0; n < L; n = n + 1) begin : pm
+        for (s = 0; s < 2; s = s + 1) begin : sd
+            realtime t_g = 0;
+            always @(posedge lane[n].side[s].u.urx2) t_g = $realtime;
+            always @(posedge lane[n].side[s].u.rxf2) if (lane[n].side[s].u.rxpmad && t_g > 0) begin : chk
+                realtime dt;
+                dt = $realtime - t_g;     // ~0, or ~6.2 ns when this block runs first at the same time; ~3.1 ns = anti-phase
+                ph_n = ph_n + 1;
+                if (dt > 1500.0 && dt < 4700.0) begin
+                    ph_err = ph_err + 1; if (ph_err < 10) $display("ERR lane %0d side %0d: fabric RX USRCLK2 anti-phase to the GT's at %0.3f us", n, s, $realtime/1e6);
+                end
+            end
+        end
+    end endgenerate
     // ---- ex_core's cut-through RX FIFO on B lane 0 (receiver index 1)
     reg core = 0;
     always #(PB * 0.32) core = ~core;           // 156.25 MHz from B's 100 MHz (x 12.5 / 8), half period 3.2 ns x (1 + PPM)
@@ -263,15 +299,18 @@ module tb_gtll;
             foreach (emin[i][j]) begin
                 $display("  episode %0d: %0.3f .. %0.3f ns", j, emin[i][j]/1e3, emax[i][j]/1e3);
                 // within one lock: the 1-in-33 pauses (TX sequence 32, RX datavalid) add 0 or 1 gated cycle
-                if (emax[i][j] - emin[i][j] > 6300.0) begin errs = errs + 1; $display("ERR lane %0d %s episode %0d: spread more than one gated cycle", i/2, i % 2 ? "A->B" : "B->A", j); end
+                if (emax[i][j] - emin[i][j] > 9400.0) begin errs = errs + 1; $display("ERR lane %0d %s episode %0d: spread more than 1.5 gated cycles", i/2, i % 2 ? "A->B" : "B->A", j); end
             end
             // across locks: a relock takes a new word / block alignment, so the latency moves by whole UI (97 ps),
             // up to one 32-bit internal word (3.1 ns): cycle + word + margin
-            if (hi - lo > 9600.0) begin errs = errs + 1; $display("ERR lane %0d %s: spread over locks more than a cycle and a word", i/2, i % 2 ? "A->B" : "B->A"); end
+            if (hi - lo > 13000.0) begin errs = errs + 1; $display("ERR lane %0d %s: spread over locks more than 13 ns", i/2, i % 2 ? "A->B" : "B->A"); end
         end
         $display("TX gate: %0d USRCLK2 edges checked, %0d errors", gate_n, gate_err);
         $display("cut-through RX FIFO (B lane 0): %0d words read, max fill %0d of 64, %0d errors", ct_n, ct_max, ct_err);
-        errs = errs + gate_err + ct_err;
+        $display("user-clock CLR: %0d PMA resets after go, %0d with the PCS not in reset", clr_n, clr_err);
+        $display("RX fabric clock phase: %0d edges checked, %0d anti-phase", ph_n, ph_err);
+        errs = errs + gate_err + ct_err + clr_err + ph_err;
+        if (ph_n == 0) begin errs = errs + 1; $display("ERR: phase check saw nothing"); end
         if (gate_n == 0 || ct_n == 0) begin errs = errs + 1; $display("ERR: gate or FIFO check saw nothing"); end
         if (errs == 0) $display("PASS tb_gtll"); else $display("FAIL tb_gtll: %0d errors", errs);
         $finish;

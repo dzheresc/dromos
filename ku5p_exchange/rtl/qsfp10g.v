@@ -273,6 +273,8 @@ module gt_lane #(
     wire [1:0]  rxdatavalid, rxheadervalid, phy_tx_hdr;
     wire        rxslip, rx_dp_reset, phy_rx_reset_req;
     wire        utx2, urx2;              // ungated TX / RX USRCLK2 (the wizard's BUFG_GTs)
+    wire        rx_src, rxf2;             // RX source clock (RXOUTCLKPMA) and its fabric copy of RXUSRCLK2
+    wire        txpmad, rxpmad;           // PMA reset done: the user-clock BUFG_GTs are held cleared until then
     wire        bb_txd, bb_rxd, bb_txe, bb_rxe;
 
     // TX sequence counter and the TX PCS clock gate (as k7_trader's gearbox_tx: ce low over sequence 32)
@@ -283,15 +285,21 @@ module gt_lane #(
         tce <= (seq != 6'd31);
     end
     BUFGCE u_txg (.I(utx2), .CE(tce), .O(txclk));
-    BUFGCE u_rxg (.I(urx2), .CE(rxdatavalid[0]), .O(rxclk));
+    // RX: the GT's RXUSRCLK / RXUSRCLK2 BUFG_GTs (in the wizard) load only the GT, so the pair stays skew-matched
+    // (GTYE4 Max Skew); the fabric gets its own /2 BUFG_GT on the same source with the same CE (1) and CLR
+    // (~rxpmaresetdone, also the wizard's), so all three leave reset phase-aligned (UG572 BUFG_GT_SYNC) after
+    // every PMA reset. A BUFGCE straight off RXUSRCLK2 pulled that net across the die (BUFGCEs are only in the
+    // IO column) and broke the pair's skew on lanes 1 and 3.
+    BUFG_GT u_rxf (.I(rx_src), .CE(1'b1), .CEMASK(1'b0), .CLR(~rxpmad), .CLRMASK(1'b0), .DIV(3'd1), .O(rxf2));
+    BUFGCE u_rxg (.I(rxf2), .CE(rxdatavalid[0]), .O(rxclk));
 
     if (FULL) begin : full
         gty10g_full u_gt (
-            .gtwiz_userclk_tx_reset_in(1'b0),
+            .gtwiz_userclk_tx_reset_in(~txpmad),
             .gtwiz_userclk_tx_srcclk_out(), .gtwiz_userclk_tx_usrclk_out(),
             .gtwiz_userclk_tx_usrclk2_out(utx2), .gtwiz_userclk_tx_active_out(tx_active),
-            .gtwiz_userclk_rx_reset_in(1'b0),
-            .gtwiz_userclk_rx_srcclk_out(), .gtwiz_userclk_rx_usrclk_out(),
+            .gtwiz_userclk_rx_reset_in(~rxpmad),
+            .gtwiz_userclk_rx_srcclk_out(rx_src), .gtwiz_userclk_rx_usrclk_out(),
             .gtwiz_userclk_rx_usrclk2_out(urx2), .gtwiz_userclk_rx_active_out(rx_active),
             .gtwiz_buffbypass_tx_reset_in(1'b0), .gtwiz_buffbypass_tx_start_user_in(1'b0),
             .gtwiz_buffbypass_tx_done_out(bb_txd), .gtwiz_buffbypass_tx_error_out(bb_txe),
@@ -313,17 +321,17 @@ module gt_lane #(
             .gtpowergood_out(pgood), .gtytxn_out(tx_n), .gtytxp_out(tx_p),
             .rxbufstatus_out(), .rxcdrlock_out(cdrlock),
             .rxdatavalid_out(rxdatavalid), .rxheader_out(rxheader), .rxheadervalid_out(rxheadervalid),
-            .rxpmaresetdone_out(), .rxstartofseq_out(),
-            .txbufstatus_out(), .txpmaresetdone_out(), .txprgdivresetdone_out()
+            .rxpmaresetdone_out(rxpmad), .rxstartofseq_out(),
+            .txbufstatus_out(), .txpmaresetdone_out(txpmad), .txprgdivresetdone_out()
         );
     end else begin : ch
         assign qpll0lock_o = 1'b0; assign qpll0outclk_o = 1'b0; assign qpll0outrefclk_o = 1'b0;
         gty10g_ch u_gt (
-            .gtwiz_userclk_tx_reset_in(1'b0),
+            .gtwiz_userclk_tx_reset_in(~txpmad),
             .gtwiz_userclk_tx_srcclk_out(), .gtwiz_userclk_tx_usrclk_out(),
             .gtwiz_userclk_tx_usrclk2_out(utx2), .gtwiz_userclk_tx_active_out(tx_active),
-            .gtwiz_userclk_rx_reset_in(1'b0),
-            .gtwiz_userclk_rx_srcclk_out(), .gtwiz_userclk_rx_usrclk_out(),
+            .gtwiz_userclk_rx_reset_in(~rxpmad),
+            .gtwiz_userclk_rx_srcclk_out(rx_src), .gtwiz_userclk_rx_usrclk_out(),
             .gtwiz_userclk_rx_usrclk2_out(urx2), .gtwiz_userclk_rx_active_out(rx_active),
             .gtwiz_buffbypass_tx_reset_in(1'b0), .gtwiz_buffbypass_tx_start_user_in(1'b0),
             .gtwiz_buffbypass_tx_done_out(bb_txd), .gtwiz_buffbypass_tx_error_out(bb_txe),
@@ -346,8 +354,8 @@ module gt_lane #(
             .gtpowergood_out(pgood), .gtytxn_out(tx_n), .gtytxp_out(tx_p),
             .rxbufstatus_out(), .rxcdrlock_out(cdrlock),
             .rxdatavalid_out(rxdatavalid), .rxheader_out(rxheader), .rxheadervalid_out(rxheadervalid),
-            .rxpmaresetdone_out(), .rxstartofseq_out(),
-            .txbufstatus_out(), .txpmaresetdone_out(), .txprgdivresetdone_out()
+            .rxpmaresetdone_out(rxpmad), .rxstartofseq_out(),
+            .txbufstatus_out(), .txpmaresetdone_out(txpmad), .txprgdivresetdone_out()
         );
     end
 
