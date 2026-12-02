@@ -32,6 +32,8 @@ module tr_spec #(
     (* ram_style = "distributed" *) reg [1:0] st [0:255];
     integer i;
     initial for (i = 0; i < 256; i = i + 1) st[i] = GOOD;
+    // two writes, one address: sp_open and sp_close share sp_sq, and tr_rx never raises both in one cycle
+    // (open at beat 8, close at the frame end, >= 1 beat later), so this is one write port
     always @(posedge clk) begin
         if (sp_open)  st[sp_sq] <= PEND;
         if (sp_close) st[sp_sq] <= sp_bad ? BAD : GOOD;

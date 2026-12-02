@@ -58,7 +58,8 @@ module tr_rx #(
     // datagram id: one is taken in the cycle id_req is high
     output wire         id_req,
     input  wire [15:0]  id_in,
-    // error / state log records (kind 0x30 / 0x20), at most one per frame
+    // error / state log records (kind 0x30 / 0x20): at most one per frame, two for a failed speculative
+    // datagram (its drop record, then 0x0121)
     output reg          lg_push = 1'b0,
     output reg  [511:0] lg_rec,
     input  wire         lg_room,         // (unused: a record pushed without room is counted as a drop)
@@ -142,8 +143,12 @@ module tr_rx #(
     // full: a speculative frame keeps 2 entries for its rollback marker
     wire        full = spec ? (used >= D - 2) : (used == D);
     // a message's last word is written this cycle
-    wire        mw_now = s_valid & cand & (b >= 11'd8) & (k <= 11'd161) & (k[1:0] == 2'b01) &
-                         (nmsg < count) & (err == 16'd0) & ~full & ~ovf;
+    wire        mw_try = s_valid & cand & (b >= 11'd8) & (k <= 11'd161) & (k[1:0] == 2'b01) &
+                         (nmsg < count) & (err == 16'd0);
+    wire        mw_now = mw_try & ~full & ~ovf;
+    // overflow as of this beat: a message that ends on the frame's last beat and finds the buffer full must
+    // fail the datagram too (ovf is registered, one cycle too late for that verdict; also on main c29443f)
+    wire        ovf_now = ovf | (mw_try & full);
 
     // commit stage (cycle after the last beat)
     reg         cm = 1'b0, cm2 = 1'b0;
@@ -182,7 +187,8 @@ module tr_rx #(
     wire        h_ech   = ~have_ep | (h_ep != cur_ep);
     wire        h_gap   = h_seq != (h_ech ? 32'd1 : exp_seq);
     wire        spec_go = (SPEC != 0) & s_valid & (b == 11'd8) & ~s_last & cand & is_md & (err == 16'd0) &
-                          ulen_ok & tl_ok & (count != 6'd0) & ~ovf;
+                          ulen_ok & tl_ok & (count != 6'd0) & ~ovf &
+                          (used <= D - 2);   // room for the rollback marker (else the frame is held as before)
     // OE response seq (per session: the trader has one); the exchange epoch resets it
     reg         have_oe = 1'b0;
     reg [7:0]   oe_ep = 8'd0;
@@ -307,7 +313,7 @@ module tr_rx #(
                 if (s_user)                                           e = E_BAD_FCS;
                 else if (e == 16'd0 && b < 11'd7)                     e = E_LENGTH;   // header incomplete
                 else if (e == 16'd0 && (~ulen_ok || ~tl_ok || {1'b0, nbytes} < need)) e = E_LENGTH;
-                else if (e == 16'd0 && ovf)                           e = E_RX_OVF;
+                else if (e == 16'd0 && ovf_now)                       e = E_RX_OVF;
                 spec <= 1'b0;
                 if (spec) begin
                     sp_close <= 1'b1;  sp_bad <= e != 16'd0;  sp_sq <= cur_sq;
