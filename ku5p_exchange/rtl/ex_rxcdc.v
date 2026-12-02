@@ -8,7 +8,9 @@
 // reset: ex_rx could then commit that frame's header with messages from the new frame's bytes (it checks
 // only that enough bytes arrived; the FCS on the last beat is the new frame's own). So the gate decides
 // once per frame, at its first beat: a frame that starts while the FIFO is (or was, in this frame) not
-// writable is not written at all, not one beat of it. A frame cut by a reset is always followed by a
+// writable (in reset, reset-busy or full) is not written at all, not one beat of it; one that meets such a
+// state midway is not written from there on (it lacks its last beat, and ex_rx rolls it back at the next
+// s_first). A frame cut by a reset is always followed by a
 // frame whose first beat is written (with s_first), and ex_rx rolls the cut one back then.
 `default_nettype none
 module ex_rxcdc (
@@ -24,9 +26,9 @@ module ex_rxcdc (
     output wire         s_last, s_user, s_first,
     output wire [63:0]  s_ts
 );
-    wire wbusy, e, rb;  wire [138:0] q;
+    wire wbusy, wfull, e, rb;  wire [138:0] q;
     reg  skip = 1'b0;                          // the current frame is not written
-    wire blocked = wr_rst | wbusy;
+    wire blocked = wr_rst | wbusy | wfull;   // full: a mid-frame beat would be lost (the core clock stalled)
     wire skip_now = r_tfirst ? blocked : (skip | blocked);
     always @(posedge wr_clk)
         if (r_beat) skip <= r_tlast ? 1'b0 : skip_now;
@@ -41,7 +43,7 @@ module ex_rxcdc (
     ) f (
         .wr_clk(wr_clk), .rst(wr_rst), .wr_en(wen),
         .din({r_tfirst, r_ts, r_tuser, r_tlast, r_tkeep, r_tdata}),
-        .full(), .wr_rst_busy(wbusy),
+        .full(wfull), .wr_rst_busy(wbusy),
         .rd_clk(rd_clk), .rd_en(~e & ~rb), .dout(q), .empty(e), .rd_rst_busy(rb),
         .sleep(1'b0), .injectsbiterr(1'b0), .injectdbiterr(1'b0),
         .overflow(), .prog_full(), .wr_data_count(), .almost_full(), .wr_ack(), .underflow(), .prog_empty(),

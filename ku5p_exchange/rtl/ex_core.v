@@ -95,7 +95,7 @@ module ex_core (
     wire [1:0]   ev;  wire [577:0] ed;  wire [1:0] epop;
     wire [1:0]   rx_lgp;  wire [1023:0] rx_lgr;  wire [1:0] rx_room;  wire [1:0] rx_drop;
     generate for (g = 0; g < 2; g = g + 1) begin : fe
-        ex_rx #(.LANE(g + 1)) u (.clk(clk), .rst(rst),
+        ex_rx #(.LANE(g + 1), .FIRST_SYNC(1)) u (.clk(clk), .rst(rst),
             .local_mac(lane_addr[80*(g+1) + 32 +: 48]), .local_ip(lane_addr[80*(g+1) +: 32]),
             .s_valid(rv[g]), .s_data(rd[64*g +: 64]), .s_keep(rk[8*g +: 8]), .s_last(rl[g]), .s_user(ru[g]),
             .s_first(rf[g]),
