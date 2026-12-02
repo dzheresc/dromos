@@ -246,6 +246,14 @@ first beat of the OE frame into the lane's TX FIFO, core cycles; and XGMII /S/ o
   while the FIFO is in reset or reset-busy (just after a lane RX reset) is not written at all; before
   this fix its head was lost and its tail could be glued onto a frame cut off by the same reset (in
   7d1747f / 2636a16). tb_rxrst covers it; the ungated FIFO and a per-beat-only gate both FAIL it.
+  Since the 4dba632 review, two hardening steps:
+  - A full FIFO also blocks writes from that beat to the frame's end, so a stalled core clock cannot punch
+    a hole in a frame.
+  - After a core reset, ex_rx (FIRST_SYNC) ignores beats until the first s_first: the FIFO keeps draining
+    during the reset, so the first beat after it may be mid-frame.
+  - Benches: tb_rr (review-dromos's random-reset bench, 3000 resets at +200 ppm), tb_rrfull (the same
+    with the core clock stopping), and a core-reset phase in tb_rxrst (a frame whose payload holds an OE
+    frame at a beat boundary). Their mutants FAIL: full not blocking, and FIRST_SYNC = 0.
 - **1-cycle merge.** ex_merge pops combinationally and admits the next datagram's header right after the
   last message, so it takes one entry per cycle (it was 2). Its decisions are unchanged: tb_mergeq shows
   identical output streams.
