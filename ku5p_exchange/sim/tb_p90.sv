@@ -166,43 +166,97 @@ module tb_p90;
         if (dut.em_v && dut.em_r) $display("  %4.0f  engine MD '%s'", ($realtime - t0) / 6.4, dut.em_d[7:0]);
         if (dut.u_tx.st == 2'd1 && dut.u_tx.f_b == 8'd0 && !dut.u_tx.busy_out) $display("  %4.0f  ex_tx frame %s lane %0d", ($realtime - t0) / 6.4, dut.u_tx.f_md ? "MD" : "OE", dut.u_tx.f_lane);
     end
-    integer e, r, rstep, rmax, tok, two;
-    real rr;
-    initial begin
-        for (q = 0; q < 4; q = q + 1) begin pt_d[q] = 0; pt_k[q] = 0; end
-        if (!$value$plusargs("RSTEP=%d", rstep)) rstep = 16;
-        if (!$value$plusargs("RMAX=%d", rmax)) rmax = 1200;
-        two = $test$plusargs("TWO");  trace = $test$plusargs("TRACE");      // the HW tail case: two resting buys (sym 0, 1; MD count 4),
-                                          // the trader fires two IOCs back to back
-        #100; lrst = 0; #100; urst = 0;
-        wait (dut.locked); repeat (200) @(posedge core_clk);
-        repeat (50) @(posedge uclk);
-        wr(12'hE14, 32'd0);                   // snapshots off: only the event's own traffic
-        repeat (200) @(posedge uclk);
-        tok = 1;
-        $display("R_ns  aux_A_cyc  aux_E_cyc  order_to_resp_ns  md1_to_order_ns");
-        for (r = 0; r <= rmax; r = r + rstep) begin
+    // ---------------- output datagram ids (review of 2636a16) ----------------
+    // Every OE output header record (ex_tx 0x05 code 2, port != 9100) has a dgram id that no earlier
+    // header used, and that the tap's 0x02 message copies carried first.
+    reg [65535:0] hdr_seen = 0, copy_seen = 0;
+    integer id_err = 0, nhdr = 0;
+    always @(posedge core_clk) begin : ids
+        reg [15:0] id;
+        if (dut.u_tap.rec_valid && dut.u_tap.rec_data[79:72] == 8'h02) copy_seen[dut.u_tap.rec_data[127:112]] = 1'b1;
+        if (dut.u_tx.lg_push && dut.u_tx.lg_rec[79:72] == 8'h05 && dut.u_tx.lg_rec[111:96] == 16'd2 &&
+            dut.u_tx.lg_rec[207:192] != 16'd9100) begin
+            id = dut.u_tx.lg_rec[127:112];  nhdr = nhdr + 1;
+            if (hdr_seen[id]) begin id_err = id_err + 1; if (id_err < 5) $display("FAIL OE output dgram id %0d reused", id); end
+            if (!copy_seen[id]) begin id_err = id_err + 1; if (id_err < 5) $display("FAIL OE output dgram id %0d has no message copy", id); end
+            hdr_seen[id] = 1'b1;
+        end
+    end
+
+    // ---------------- sweeps and checks ----------------
+    // Default: the single sweep, the double sweep, then a 2-fill sweep (ids only), R = 256..1024 ns in 256 ns steps (the trader
+    // reacting at least 256 ns after the MD /S/; on HW it is >= ~500 ns with t2t, GT and cable), and the
+    // limits: single 'A' <= 55 cycles, the double's second 'A' <= 90 (c29443f 73 / 142, 7d1747f 55 / 124).
+    // +ONE / +TWO run one sweep only, +RMIN= / +RSTEP= / +RMAX= change the sweep, +TRACE prints a timeline.
+    integer e, r, rmin, rstep, rmax, tok, two, ph, err = 0, worst1 = 0, worst2 = 0;
+    // two = 0: single IOC; 1: two IOCs back to back; 2: one IOC that fills two resting client orders;
+    // 3: the trader crosses its own resting order (all OE words of the IOC go to one session, with
+    // gaps between them: the datagram-id check; no MD wait, the trader rests first)
+    task sweep(input integer two);
+        if (two == 3) for (r = 0; r < 4; r = r + 1) begin
+            nta = 0;  armed = 1;
+            build(ADDR1[79:32], BMAC, ADDR1[31:0], BIP, 16'd9200, 2, 1, msg_o("B", 0, 2, 16'd100, tok, 32'd10100, 32'd4), 0);
+            send(1);  tok = tok + 1;  #2000;
+            build(ADDR1[79:32], BMAC, ADDR1[31:0], BIP, 16'd9200, 2, 1, msg_o("S", 1, 2, 16'd100, tok, 32'd10100, 32'd4), 0);
+            send(1);  tok = tok + 1;  #3000;
+            $display("self-cross %0d: %0d trader output datagrams", r, nta);
+            armed = 0;  #500;
+        end
+        else for (r = rmin; r <= rmax; r = r + rstep) begin
             aux_a = -1;  aux_e = -1;  t_md1 = 0;  t_ord = 0;  t_resp = 0;  ord_sent = 0;  nta = 0;  armed = 1;
-            if (two) build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 2, msg_o("B", 0, 0, 16'd1, tok, 32'd10100, 32'd4),
+            if (two == 2) build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 2, msg_o("B", 0, 0, 16'd1, tok, 32'd10100, 32'd4),
+                           msg_o("B", 0, 0, 16'd1, tok + 1, 32'd10099, 32'd4));
+            else if (two) build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 2, msg_o("B", 0, 0, 16'd1, tok, 32'd10100, 32'd4),
                            msg_o("B", 0, 1, 16'd1, tok + 1, 32'd10100, 32'd4));
             else build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 1, msg_o("B", 0, 0, 16'd1, tok, 32'd10100, 32'd4), 0);
             send(2);  tok = tok + 2;
             wait (t_md1 != 0);
             #(r);
             ord_sent = 1;
-            build(ADDR1[79:32], BMAC, ADDR1[31:0], BIP, 16'd9200, 2, 1, msg_o("S", 1, 0, 16'd100, tok, 32'd10100, 32'd4), 0);
+            build(ADDR1[79:32], BMAC, ADDR1[31:0], BIP, 16'd9200, 2, 1,
+                  msg_o("S", 1, 0, 16'd100, tok, (two == 2) ? 32'd10099 : 32'd10100, (two == 2) ? 32'd8 : 32'd4), 0);
             send(1);  tok = tok + 1;
-            if (two) begin
+            if (two == 1) begin
                 build(ADDR1[79:32], BMAC, ADDR1[31:0], BIP, 16'd9200, 2, 1, msg_o("S", 1, 1, 16'd100, tok, 32'd10100, 32'd4), 0);
                 send(1);  tok = tok + 1;
             end
             #3000;
-            if (two) $display("%5d  trader outputs aux (cyc): %0d %0d %0d %0d  first resp %0.1f ns", r, ta[0], ta[1], ta[2], ta[3], t_resp - t_ord);
-            else $display("%5d  %9d  %9d  %16.1f  %15.1f", r, aux_a, aux_e, t_resp - t_ord, t_ord - t_md1);
+            if (two == 2) begin
+                $display("2-fill R %4d: %0d trader outputs, first 'A' aux %0d", r, nta, ta[0]);
+            end else if (two) begin
+                $display("double R %4d: trader outputs aux (cyc) A1 %0d E1 %0d A2 %0d E2 %0d", r, ta[0], ta[1], ta[2], ta[3]);
+                if (nta != 4) begin $display("FAIL double R %0d: %0d trader outputs, want 4", r, nta); err = err + 1; end
+                else if (ta[2] > worst2) worst2 = ta[2];
+            end else begin
+                $display("single R %4d: trader 'A' aux %0d, 'E' aux %0d cycles; order -> first response %0.1f ns", r, aux_a, aux_e, t_resp - t_ord);
+                if (aux_a < 0) begin $display("FAIL single R %0d: no 'A'", r); err = err + 1; end
+                else if (aux_a > worst1) worst1 = aux_a;
+            end
             armed = 0;
             #500;
         end
-        $display("DONE");
+    endtask
+    initial begin
+        for (q = 0; q < 4; q = q + 1) begin pt_d[q] = 0; pt_k[q] = 0; end
+        if (!$value$plusargs("RMIN=%d", rmin)) rmin = 256;
+        if (!$value$plusargs("RSTEP=%d", rstep)) rstep = 256;
+        if (!$value$plusargs("RMAX=%d", rmax)) rmax = 1024;
+        trace = $test$plusargs("TRACE");
+        #100; lrst = 0; #100; urst = 0;
+        wait (dut.locked); repeat (200) @(posedge core_clk);
+        repeat (50) @(posedge uclk);
+        wr(12'hE14, 32'd0);                   // snapshots off: only the events' own traffic
+        repeat (200) @(posedge uclk);
+        tok = 1;
+        if (!$test$plusargs("TWO")) sweep(0);
+        if (!$test$plusargs("ONE")) sweep(1);
+        if (!$test$plusargs("ONE") && !$test$plusargs("TWO")) begin sweep(2); sweep(3); end
+        if (!$test$plusargs("TWO") && worst1 > 55) begin $display("FAIL single 'A' aux %0d > 55", worst1); err = err + 1; end
+        if (!$test$plusargs("ONE") && worst2 > 90) begin $display("FAIL double second 'A' aux %0d > 90", worst2); err = err + 1; end
+        if (nhdr == 0) begin $display("FAIL no OE output headers seen"); err = err + 1; end
+        err = err + id_err;
+        if (err == 0) $display("PASS p90: single 'A' <= %0d, double second 'A' <= %0d cycles, %0d OE output dgram ids unique and matching their copies", worst1, worst2, nhdr);
+        else $display("FAIL p90: %0d errors", err);
         $finish;
     end
 endmodule

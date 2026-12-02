@@ -251,9 +251,12 @@ Not changed, and still the largest items:
   contiguous (it is assigned at send), and MD is untouched.
 - **Not done.** A TX path per lane would take the double's A2 to about 80, deferred. The engine's
   serial processing (HLS) sets the floor.
-- **Running it.** `run_sim.sh tb_p90` (not in the default list), with `+RSTEP=`, `+RMAX=`, `+TWO`
-  (the double) and `+TRACE` (timeline) as XSIM_ARGS `-testplusarg`s. P90DEFS="" runs it on a c29443f
-  tree.
+- **Running it.** `run_sim.sh tb_p90` (not in the default list) is self-checking. It runs four sweeps:
+  single, double, 2-fill, and the trader crossing its own order. Limits: single 'A' <= 55 cycles, the
+  double's second 'A' <= 90. Every OE output header's dgram id must be new and carried by its message
+  copies; the self-cross case gives one session consecutive OE words with gaps. The mutant "ex_tap does
+  not clear oe_open on close" FAILs it (reused ids). Options as XSIM_ARGS `-testplusarg`s: `+ONE` /
+  `+TWO` (one sweep), `+RMIN=` / `+RSTEP=` / `+RMAX=`, `+TRACE` (timeline).
 
 The core clock and the lane TX clocks come from the same QSFP oscillator. So a cut-through TX FIFO,
 with no frame store, could save most of the frame time there, but only if ex_tx is shown to write

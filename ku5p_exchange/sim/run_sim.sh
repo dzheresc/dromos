@@ -40,7 +40,7 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut 
     tb_rxwd) SRC="tb_rxwd.sv $R/rx_lock_wd.v" ;;
     tb_logdma) SRC="tb_logdma.sv $R/ex_log.v $R/ex_logdma.v $R/ex_lfifo.v $V/../data/verilog/src/glbl.v" ;;
     tb_front) SRC="tb_front.sv $R/ex_rx.v $R/ex_merge.v" ;;
-    tb_p90)   # not in the default list (long): the trader-order latency sweep, ex_tx OE vs MD
+    tb_p90)   # not in the default list (long): trader-order latency sweeps with limits + OE dgram-id checks
       [ -d "$H" ] || { echo "run_sim: FAIL tb_p90 (no HLS IP in $H)"; f=1; continue; }
       cp $H/*.dat . 2>/dev/null || true
       DEFS="${P90DEFS--d CT}"
