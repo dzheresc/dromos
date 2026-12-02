@@ -109,7 +109,8 @@ All registers are 32-bit. Writes to RW/WO registers in this range are logged as 
 | 0xE84 + 0x10·l | `MD_DST_MAC_LO[l]` | RW | MAC[31:0], i.e. the last four bytes (02:4B:37:00:00:6E → 0x3700006E), same convention as ku5p_10g's port MAC registers |
 | 0xE88 + 0x10·l | `MD_DST_MAC_HI[l]` | RW | [15:0] MAC[47:32], the first two bytes (→ 0x024B); [31] enable |
 | 0xE8C + 0x10·l | `MD_DST_PORT[l]` | RW | UDP port, reset 9100 |
-| 0xE18–0xE24, 0xE2C–0xE30, 0xE3C, 0xEC0–0xEFC, 0xF28–0xF3C, 0xF80+36–0xFFC | reserved | RO 0 | writes ignored and not logged |
+| 0xE18–0xE24, 0xE2C–0xE30, 0xE3C, 0xEC0–0xEFC, 0xF2C–0xF3C, 0xF80+36–0xFFC | reserved | RO 0 | writes ignored and not logged |
+| 0xF28 | `CNT_TX_ABORT` | RO | TX frames ended early with /E/ by the cut-through gate (all lanes; should stay 0) |
 | 0xF00 | `CNT_OE_IN` | RO | OE messages accepted into the engine |
 | 0xF04 | `CNT_ACCEPTED` | RO | `'A'` sent |
 | 0xF08 | `CNT_REJECTED` | RO | `'J'` sent |
@@ -145,7 +146,7 @@ the same way.
 Built on ku5p_10g (`rtl/top.v`, `qsfp10g.v`, `link_port.v`): PCIe endpoint, flash SPI and REBOOT
 unchanged (pcie_cq_pio.v, spi_regs.v, fpga_reboot.v are byte-identical to ku5p_pcie's), the 4 QSFP lanes
 with their MAC + ARP/ping/UDP-7 responders, the BAR0 map below 0xE00. ku5p_10g's latency generator is
-removed; 0xE00..0xFFC is the trading map above. VERSION 0x00100007 (RX reset-window fix; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
+removed; 0xE00..0xFFC is the trading map above. VERSION 0x00100008 (cut-through TX; 0x00100007 RX reset-window fix; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
 0x00100000 before the log DMA),
 MAGIC "EXCH".
 
@@ -289,6 +290,28 @@ Not changed, and still the largest items:
   copies; the self-cross case gives one session consecutive OE words with gaps. The mutant "ex_tap does
   not clear oe_open on close" FAILs it (reused ids). Options as XSIM_ARGS `-testplusarg`s: `+ONE` /
   `+TWO` (one sweep), `+RMIN=` / `+RSTEP=` / `+RMAX=`, `+TRACE` (timeline).
+
+**Cut-through TX (tx-ex-cttx, VERSION 0x00100008).** No frame is stored whole on the way out any more:
+- **MAC.** link_port's MAC TX FIFO is no longer a frame FIFO, so TX_FRAMES now counts frames entering it.
+- **Start gate.** A per-lane gate (`rtl/ex_txgate.v`, lane TX clock) sits behind ex_core's lane TX FIFO.
+  It starts a frame once PRE + 2 + (IPv4 total length >> 8) beats are buffered (PRE = 2), or once its
+  last beat is in. That is at least PRE + frame_beats/32 + 1, enough for today's lane clock and for the
+  gated 161.13 MHz one (one edge in 33 held). ex_tx only writes a frame once its datagram is complete,
+  one beat per core cycle.
+- **Abort.** A frame that still runs dry ends at once with a tlast + tuser beat: /E/ on the wire, never
+  a short good frame. The rest of it is discarded and counted in `CNT_TX_ABORT` (0xF28).
+- **Core reset.** A frame cut by a core reset comes out of the lane TX FIFO with tuser and goes out
+  with /E/ as well.
+- **tb_ex.** XGMII /S/ out moves from 512.0 to 460.8 ns. tb_p90 order -> first response: 467 -> 416 ns.
+  aux is unchanged (it ends at the TX FIFO).
+- **tb_cttx0..3.** An ex_tx-like writer -> lane FIFO -> gate -> link_port MAC -> peer MAC, at lane clock
+  = core frequency, +200 ppm, -200 ppm, and the gated 161.13 MHz clock.
+  - 1500 frames of 1..40 messages are exact with 0 aborts. The lowest gate level before a running
+    frame's last beat is in: with PRE = 2, 4 beats (same clock, +-200 ppm) and 3 (gated); with PRE = 0,
+    2 (gated).
+  - A writer stall mid-frame gives one bad frame and one abort. A core reset mid-frame gives a bad frame.
+  - Mutants that FAIL it: no prefill (gated mode: 142 of 400 frames aborted), no abort, rest of an
+    aborted frame not dropped, and tuser not passed.
 
 The core clock and the lane TX clocks come from the same QSFP oscillator. So a cut-through TX FIFO,
 with no frame store, could save most of the frame time there, but only if ex_tx is shown to write

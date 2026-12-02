@@ -7,6 +7,8 @@
 #   tb_logdma ex_log + ex_logdma (v2 log DMA, doc/logdma.md) against an RQ sink and a host model
 #   tb_front  ex_rx x2 + ex_merge: OE validation, sessions, whole-datagram drops, CTRL, CLEAR hold
 #   tb_rxrst  lane RX reset vs the cut-through RX crossing: no frame glued to one cut by the reset
+#   tb_cttx0..3 cut-through TX: writer -> lane FIFO -> ex_txgate -> MAC -> peer at 4 lane clocks (same, +-200 ppm,
+#             gated 161.13 MHz): frames exact, no aborts; a writer stall / core reset mid-frame -> /E/
 #   tb_cut    cut-through RX: bad FCS, truncated / abandoned frames, /E/, valid gaps (verif A1/A2/A8)
 #   tb_mergeq ex_merge against the c29443f merge (sim/ex_merge_base.v) on one random stream (verif A6)
 #   tb_ex     ex_core + the HLS match_engine RTL + real MACs per lane (see the TB header)
@@ -31,10 +33,11 @@ judge() {  # judge <xsim log> <xsim exit code> <pass regex> <fail regex> <name>
 }
 R=../rtl; E=../rtl/verilog-ethernet; H=../hls/match_engine/work/hls/impl/ip/hdl/verilog
 f=0
-for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut tb_rxrst tb_mergeq tb_pcie tb_reboot tb_ex tb_model}; do
+for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut tb_rxrst tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_ex tb_model}; do
   echo "== $tb"
-  DEFS=""
-  case $tb in
+  DEFS=""; XA=""; src=$tb
+  case $tb in tb_cttx[0-3]) XA="-testplusarg MODE=${tb#tb_cttx}"; src=tb_cttx ;; esac
+  case $src in
     tb_lfifo) SRC="tb_lfifo.sv $R/ex_lfifo.v" ;;
     tb_logdrop) SRC="tb_logdrop.sv $R/ex_rx.v $R/ex_log.v $R/ex_lfifo.v $V/../data/verilog/src/glbl.v" ;;
     tb_txorder) SRC="tb_txorder.sv $R/ex_tx.v" ;;
@@ -42,11 +45,14 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut 
     tb_logdma) SRC="tb_logdma.sv $R/ex_log.v $R/ex_logdma.v $R/ex_lfifo.v $V/../data/verilog/src/glbl.v" ;;
     tb_front) SRC="tb_front.sv $R/ex_rx.v $R/ex_merge.v" ;;
     tb_rxrst) SRC="tb_rxrst.sv $R/ex_rxcdc.v $R/ex_rx.v $V/../data/verilog/src/glbl.v" ;;
+    tb_cttx)  SRC="tb_cttx.sv $R/ex_txgate.v $R/link_port.v $R/echo_core.v $E/eth_mac_10g_fifo.v $E/eth_mac_10g.v
+           $E/axis_xgmii_rx_64.v $E/axis_xgmii_tx_64.v $E/lfsr.v $E/axis_fifo.v $E/axis_async_fifo.v
+           $E/axis_async_fifo_adapter.v $E/axis_adapter.v $E/ptp_clock_cdc.v $V/../data/verilog/src/glbl.v" ;;
     tb_p90)   # not in the default list (long): trader-order latency sweeps with limits + OE dgram-id checks
       [ -d "$H" ] || { echo "run_sim: FAIL tb_p90 (no HLS IP in $H)"; f=1; continue; }
       cp $H/*.dat . 2>/dev/null || true
       DEFS="${P90DEFS--d CT}"
-      SRC="tb_p90.sv $R/ex_core.v $R/ex_rxcdc.v $R/ex_rx.v $R/ex_merge.v $R/ex_tap.v $R/ex_tx.v $R/ex_log.v $R/ex_regs.v $R/ex_lfifo.v
+      SRC="tb_p90.sv $R/ex_core.v $R/ex_rxcdc.v $R/ex_txgate.v $R/ex_rx.v $R/ex_merge.v $R/ex_tap.v $R/ex_tx.v $R/ex_log.v $R/ex_regs.v $R/ex_lfifo.v
            $R/link_port.v $R/echo_core.v $E/eth_mac_10g_fifo.v $E/eth_mac_10g.v $E/axis_xgmii_rx_64.v $E/axis_xgmii_tx_64.v
            $E/lfsr.v $E/axis_fifo.v $E/axis_async_fifo.v $E/axis_async_fifo_adapter.v $E/axis_adapter.v $E/ptp_clock_cdc.v
            $H/*.v $V/../data/verilog/src/glbl.v" ;;
@@ -55,7 +61,7 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut 
     tb_ex)
       [ -d "$H" ] || { echo "run_sim: FAIL tb_ex (no HLS IP in $H)"; f=1; continue; }
       cp $H/*.dat . 2>/dev/null || true
-      SRC="tb_ex.sv $R/ex_core.v $R/ex_rxcdc.v $R/ex_rx.v $R/ex_merge.v $R/ex_tap.v $R/ex_tx.v $R/ex_log.v $R/ex_regs.v $R/ex_lfifo.v
+      SRC="tb_ex.sv $R/ex_core.v $R/ex_rxcdc.v $R/ex_txgate.v $R/ex_rx.v $R/ex_merge.v $R/ex_tap.v $R/ex_tx.v $R/ex_log.v $R/ex_regs.v $R/ex_lfifo.v
            $R/link_port.v $R/echo_core.v $E/eth_mac_10g_fifo.v $E/eth_mac_10g.v $E/axis_xgmii_rx_64.v $E/axis_xgmii_tx_64.v
            $E/lfsr.v $E/axis_fifo.v $E/axis_async_fifo.v $E/axis_async_fifo_adapter.v $E/axis_adapter.v $E/ptp_clock_cdc.v
            $H/*.v $V/../data/verilog/src/glbl.v" ;;
@@ -65,7 +71,7 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut 
       mkdir -p model_run
       g++ -std=c++17 -O2 -o model_run/model_gen model_gen.cpp ../model/match_engine.cpp || exit 1
       model_run/model_gen ${SEED:-1} ${N:-300} model_run
-      SRC="tb_model.sv $R/ex_core.v $R/ex_rxcdc.v $R/ex_rx.v $R/ex_merge.v $R/ex_tap.v $R/ex_tx.v $R/ex_log.v $R/ex_regs.v $R/ex_lfifo.v
+      SRC="tb_model.sv $R/ex_core.v $R/ex_rxcdc.v $R/ex_txgate.v $R/ex_rx.v $R/ex_merge.v $R/ex_tap.v $R/ex_tx.v $R/ex_log.v $R/ex_regs.v $R/ex_lfifo.v
            $R/link_port.v $R/echo_core.v $E/eth_mac_10g_fifo.v $E/eth_mac_10g.v $E/axis_xgmii_rx_64.v $E/axis_xgmii_tx_64.v
            $E/lfsr.v $E/axis_fifo.v $E/axis_async_fifo.v $E/axis_async_fifo_adapter.v $E/axis_adapter.v $E/ptp_clock_cdc.v
            $H/*.v $V/../data/verilog/src/glbl.v" ;;
@@ -75,11 +81,11 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut 
   esac
   SV=-sv; [ $tb = tb_reboot ] && SV=""                      # as in ku5p_pcie: plain Verilog
   $V/xvlog $SV $DEFS -i $R $SRC > xvlog.out 2>&1 || { grep -E "ERROR" xvlog.out | head; exit 1; }
-  top=$tb; [ $tb = tb_pcie ] && top=tb
-  G=""; [ $tb = tb_rxrst -o $tb = tb_p90 -o $tb = tb_ex -o $tb = tb_pcie -o $tb = tb_model -o $tb = tb_logdrop -o $tb = tb_logdma ] && G=glbl
+  top=$src; [ $tb = tb_pcie ] && top=tb
+  G=""; [ $src = tb_cttx -o $tb = tb_rxrst -o $tb = tb_p90 -o $tb = tb_ex -o $tb = tb_pcie -o $tb = tb_model -o $tb = tb_logdrop -o $tb = tb_logdma ] && G=glbl
   L="-L unisims_ver -L xpm"; [ $tb = tb_reboot ] && L=""     # tb_reboot has its own ICAPE3 stub
   $V/xelab -debug off $L $top $G -s $tb > xelab.out 2>&1 || { grep -E "ERROR" xelab.out | head; exit 1; }
-  rc=0; $V/xsim $tb -R ${XSIM_ARGS:-} > xsim.out 2>&1 || rc=$?
+  rc=0; $V/xsim $tb -R $XA ${XSIM_ARGS:-} > xsim.out 2>&1 || rc=$?
   cp xsim.out $tb.xsim.out
   judge xsim.out $rc "^PASS" "^FAIL" $tb || f=1
 done

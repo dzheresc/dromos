@@ -1,0 +1,152 @@
+// Cut-through TX bench (tx-ex-cttx): an ex_tx-like writer in the core clock (156.25 MHz) -> the lane TX
+// FIFO (axis_async_fifo as in ex_core) -> ex_txgate -> link_port's aux port (real MAC, TX FIFO not a frame
+// FIFO) -> XGMII -> a peer verilog-ethernet RX MAC that checks every frame.
+// +MODE=0 lane clock = core frequency (other phase)   1 = lane +200 ppm   2 = lane -200 ppm
+//       3 = rtl-2's gated clock: 161.13 MHz with one edge in 33 held (156.25 M edges/s)
+// Phase 1 (+N= frames, default 1500): frames of 1..40 messages (90..1338 bytes), written as ex_tx writes
+//   them (one beat per core cycle, no gaps inside a frame), random gaps between frames. Every frame must
+//   arrive byte for byte with a good FCS; CNT_TX_ABORT (the gate's abort pulses) must stay 0.
+// Phase 2: the writer stalls 40 core cycles inside one frame (a fault): that frame must arrive as a bad
+//   frame (/E/), never as a short good one; exactly one abort; the frames after it are exact.
+// Phase 3: the FIFO's write side is reset inside a frame (a core reset): that frame must arrive bad (the
+//   FIFO's tlast + tuser goes out as /E/); the frames after it are exact.
+`timescale 1ns/1ps
+module tb_cttx;
+    integer mode = 0, nfr = 1500;
+    reg cclk = 0;  always #3.2 cclk = ~cclk;
+    reg raw = 0;   real lh = 3.2;
+    initial begin
+        if (!$value$plusargs("MODE=%d", mode)) mode = 0;
+        if (!$value$plusargs("N=%d", nfr)) nfr = 1500;
+        lh = (mode == 1) ? 3.2 / 1.0002 : (mode == 2) ? 3.2 / 0.9998 : (mode == 3) ? 3.2 * 156.25 / 161.1328125 : 3.2;
+        #1.37;
+        forever #(lh) raw = ~raw;
+    end
+    // gated clock (mode 3): every 33rd edge held, enable changes while raw is low (glitch-free)
+    integer gc = 0;  reg gen = 1'b1;
+    always @(negedge raw) begin gc = (gc == 32) ? 0 : gc + 1; gen <= (mode != 3) || (gc != 32); end
+    wire lclk = raw & gen;
+
+    reg crst = 1, lrst = 1;
+    // ---------------- writer (core clock) ----------------
+    reg  [63:0] wd = 0;  reg [7:0] wk = 0;  reg wv = 0, wl = 0;  wire wr_rdy;
+    wire [63:0] fd;  wire [7:0] fk;  wire fv, fr, fl, fu;
+    axis_async_fifo #(.DEPTH(4096), .DATA_WIDTH(64), .KEEP_ENABLE(1), .KEEP_WIDTH(8), .LAST_ENABLE(1),
+                      .ID_ENABLE(0), .DEST_ENABLE(0), .USER_ENABLE(1), .USER_WIDTH(1), .FRAME_FIFO(0), .DROP_WHEN_FULL(0))
+    f (.s_clk(cclk), .s_rst(crst),
+       .s_axis_tdata(wd), .s_axis_tkeep(wk), .s_axis_tvalid(wv), .s_axis_tready(wr_rdy),
+       .s_axis_tlast(wl), .s_axis_tid(8'd0), .s_axis_tdest(8'd0), .s_axis_tuser(1'b0),
+       .m_clk(lclk), .m_rst(lrst),
+       .m_axis_tdata(fd), .m_axis_tkeep(fk), .m_axis_tvalid(fv), .m_axis_tready(fr), .m_axis_tlast(fl),
+       .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(fu),
+       .s_status_overflow(), .s_status_bad_frame(), .s_status_good_frame(),
+       .m_status_overflow(), .m_status_bad_frame(), .m_status_good_frame());
+    wire [63:0] ad;  wire [7:0] ak;  wire av, ar, al, au, abort;
+    ex_txgate gate (.clk(lclk), .rst(lrst), .s_tdata(fd), .s_tkeep(fk), .s_tvalid(fv), .s_tready(fr), .s_tlast(fl), .s_tuser(fu),
+        .m_tdata(ad), .m_tkeep(ak), .m_tvalid(av), .m_tready(ar), .m_tlast(al), .m_tuser(au), .abort(abort));
+    integer naborts = 0, mincnt = 99;     // the gate's lowest buffer level while a frame runs (phase 1)
+    reg ph1 = 1'b1;
+    always @(posedge lclk) if (ph1 && gate.act && gate.nlast == 0 && gate.cnt < mincnt) mincnt = gate.cnt;   // before its last beat is in
+    always @(posedge lclk) if (abort) naborts = naborts + 1;
+    wire [63:0] txd;  wire [7:0] txc;
+    link_port #(.SNAP_BITS(8)) port (.tx_clk(lclk), .tx_rst(lrst), .rx_clk(lclk), .rx_rst(lrst),
+        .local_mac(48'h024B55000201), .local_ip(32'h0A140002),
+        .xgmii_txd(txd), .xgmii_txc(txc), .xgmii_rxd(64'h0707070707070707), .xgmii_rxc(8'hFF),
+        .st(), .st_tgl(), .act(),
+        .a_tdata(ad), .a_tkeep(ak), .a_tvalid(av), .a_tready(ar), .a_tlast(al), .a_tuser(au),
+        .r_tdata(), .r_tkeep(), .r_beat(), .r_tlast(), .r_tuser(), .r_tfirst(),
+        .ts_clk(cclk), .ts_cyc(64'd0), .r_ts());
+    wire [63:0] pd;  wire [7:0] pk;  wire pv, pl, pu;
+    axis_xgmii_rx_64 prx (.clk(lclk), .rst(lrst), .xgmii_rxd(txd), .xgmii_rxc(txc),
+        .m_axis_tdata(pd), .m_axis_tkeep(pk), .m_axis_tvalid(pv), .m_axis_tlast(pl), .m_axis_tuser(pu),
+        .ptp_ts(96'd0), .cfg_rx_enable(1'b1), .start_packet(), .error_bad_frame(), .error_bad_fcs());
+
+    // ---------------- frames ----------------
+    // frame k: n = 1 + (k * 7) % 40 messages, bytes 58 + 32 n; IPv4 total length = bytes - 14;
+    // bytes 18, 19 (IP id) = k; payload a pattern of (k, i)
+    function integer nmsg(input integer k); nmsg = 1 + (k * 7) % 40; endfunction
+    function [7:0] fbyte(input integer k, input integer i);
+        integer len;
+        begin
+            len = 58 + 32 * nmsg(k);
+            if (i < 6) fbyte = 8'h24;  else if (i < 12) fbyte = 8'h02;
+            else if (i == 12) fbyte = 8'h08;  else if (i == 13) fbyte = 8'h00;
+            else if (i == 14) fbyte = 8'h45;  else if (i == 15) fbyte = 8'h00;
+            else if (i == 16) fbyte = (len - 14) >> 8;  else if (i == 17) fbyte = (len - 14) & 8'hFF;
+            else if (i == 18) fbyte = k >> 8;  else if (i == 19) fbyte = k & 8'hFF;
+            else fbyte = (k * 13 + i * 7 + 3) & 8'hFF;
+        end
+    endfunction
+    integer stall_k = -1, rst_k = -1;     // the frame the writer stalls in / is reset in
+    task write_frame(input integer k);
+        integer i, j, len, b;  reg [63:0] w;  reg [7:0] kk;
+        begin
+            len = 58 + 32 * nmsg(k);
+            for (i = 0; i < len; i = i + 8) begin
+                w = 0;  kk = 0;
+                for (j = 0; j < 8; j = j + 1) if (i + j < len) begin w[8*j +: 8] = fbyte(k, i + j); kk[j] = 1'b1; end
+                if (k == stall_k && i == 64) begin wv <= 1'b0; repeat (40) @(posedge cclk); end
+                if (k == rst_k && i == 64) begin
+                    wv <= 1'b0;  crst <= 1'b1;  repeat (8) @(posedge cclk);  crst <= 1'b0;  repeat (8) @(posedge cclk);
+                    i = len;                                     // the rest of this frame is gone
+                end else begin
+                    wv <= 1'b1;  wd <= w;  wk <= kk;  wl <= (i + 8 >= len);
+                    @(posedge cclk);  while (!wr_rdy) @(posedge cclk);
+                end
+            end
+            wv <= 1'b0;  wl <= 1'b0;
+        end
+    endtask
+
+    // ---------------- peer: check every frame ----------------
+    reg [7:0] pb [0:2047];  integer plen = 0, ngood = 0, nbad = 0, err = 0, last_k = -1;
+    integer bad_k [0:7];  integer nbadk = 0;
+    always @(posedge lclk) if (pv) begin : chk
+        integer j, i, k, len, bad;
+        for (j = 0; j < 8; j = j + 1) if (pk[j]) begin pb[plen] = pd[8*j +: 8]; plen = plen + 1; end
+        if (pl) begin
+            if (pu) begin nbad = nbad + 1; end
+            else begin
+                k = {pb[18], pb[19]};  len = 58 + 32 * nmsg(k);  bad = (plen != len);
+                for (i = 0; i < plen && !bad; i = i + 1) if (pb[i] !== fbyte(k, i)) bad = 1;
+                if (bad) begin err = err + 1; if (err < 5) $display("FAIL good-FCS frame %0d wrong (len %0d, want %0d)", k, plen, len); end
+                if (k == stall_k || k == rst_k) begin err = err + 1; $display("FAIL frame %0d arrived good after a stall/reset", k); end
+                if (k <= last_k) begin err = err + 1; if (err < 5) $display("FAIL frame %0d after %0d", k, last_k); end
+                last_k = k;  ngood = ngood + 1;
+            end
+            plen = 0;
+        end
+    end
+
+    integer k, g, n1, a1;
+    initial begin
+        repeat (20) @(posedge cclk);  crst = 0;  lrst = 0;
+        repeat (200) @(posedge cclk);
+        // phase 1
+        for (k = 0; k < nfr; k = k + 1) begin
+            write_frame(k);
+            g = $urandom_range(0, 24);  if (g > 0) repeat (g) @(posedge cclk);
+        end
+        repeat (3000) @(posedge cclk);
+        ph1 = 1'b0;
+        $display("mode %0d phase 1: %0d frames sent, %0d good, %0d bad, %0d aborts, gate level while running >= %0d beats", mode, nfr, ngood, nbad, naborts, mincnt);
+        if (ngood != nfr || nbad != 0 || naborts != 0) begin err = err + 1; $display("FAIL phase 1"); end
+        // phase 2: a writer stall inside frame nfr + 3
+        n1 = ngood;  a1 = naborts;  stall_k = nfr + 3;
+        for (k = nfr; k < nfr + 8; k = k + 1) begin write_frame(k); repeat (10) @(posedge cclk); end
+        repeat (3000) @(posedge cclk);
+        $display("mode %0d phase 2 (stall in frame %0d): %0d good of 8, %0d bad, %0d aborts", mode, stall_k, ngood - n1, nbad, naborts - a1);
+        if (ngood - n1 != 7 || nbad != 1 || naborts - a1 != 1) begin err = err + 1; $display("FAIL phase 2"); end
+        // phase 3: a write-side (core) reset inside frame nfr + 11
+        n1 = ngood;  rst_k = nfr + 11;
+        for (k = nfr + 8; k < nfr + 16; k = k + 1) begin write_frame(k); repeat (10) @(posedge cclk); end
+        repeat (3000) @(posedge cclk);
+        $display("mode %0d phase 3 (core reset in frame %0d): %0d good of 7 expected, %0d bad in total", mode, rst_k, ngood - n1, nbad);
+        if (ngood - n1 != 7 || nbad != 2) begin err = err + 1; $display("FAIL phase 3"); end
+        if (err == 0) $display("PASS cttx mode %0d: %0d frames exact, stall and reset frames sent as bad frames", mode, ngood);
+        else $display("FAIL cttx mode %0d: %0d errors", mode, err);
+        $finish;
+    end
+    // a stuck path (e.g. a frame that never drains, so the writer waits for FIFO room) is a failure
+    initial begin #50_000_000; $display("FAIL cttx mode %0d: timeout (path stuck?)", mode); $finish; end
+endmodule

@@ -57,7 +57,10 @@ module link_port #(
 
     eth_mac_10g_fifo #(
         .ENABLE_PADDING(1), .ENABLE_DIC(1), .MIN_FRAME_LENGTH(64),
-        .TX_FIFO_DEPTH(16384), .TX_FRAME_FIFO(1),
+        // TX FIFO not a frame FIFO (tx-ex-cttx): frames go out cut-through. The responder's frames come from
+        // the RX frame FIFO, so they are whole and stream without gaps; the exchange's aux frames are
+        // gated in ex_core (ex_txgate.v), which also ends a frame that runs dry with tuser (/E/).
+        .TX_FIFO_DEPTH(16384), .TX_FRAME_FIFO(0),
         .RX_FIFO_DEPTH(16384), .RX_FRAME_FIFO(1),
         .PTP_TS_ENABLE(1), .PTP_TS_FMT_TOD(0), .PTP_TS_WIDTH(64), .TX_PTP_TAG_ENABLE(0)
     ) u_mac (
@@ -70,7 +73,7 @@ module link_port #(
         .rx_axis_tready(rxr), .rx_axis_tlast(rxl), .rx_axis_tuser(rxu_ts),
         .rx_raw_tdata(rwd), .rx_raw_tkeep(rwk), .rx_raw_tvalid(rwv), .rx_raw_tlast(rwl), .rx_raw_tuser(rwu),
         .xgmii_rxd(xgmii_rxd), .xgmii_rxc(xgmii_rxc), .xgmii_txd(xgmii_txd), .xgmii_txc(xgmii_txc),
-        .tx_error_underflow(), .tx_fifo_overflow(), .tx_fifo_bad_frame(), .tx_fifo_good_frame(e_tx),
+        .tx_error_underflow(), .tx_fifo_overflow(), .tx_fifo_bad_frame(), .tx_fifo_good_frame(),
         .rx_error_bad_frame(e_bad), .rx_error_bad_fcs(e_fcs), .rx_fifo_overflow(e_ovf),
         .rx_fifo_bad_frame(), .rx_fifo_good_frame(e_good),
         .ptp_ts_96(ts_cyc), .ptp_ts_step(1'b0),
@@ -109,6 +112,8 @@ module link_port #(
     reg [SNAP_BITS-1:0] snap_cnt = 0;
     reg [22:0] act_cnt = 23'd0;           // 2^23 / 156.25 MHz = 54 ms
     reg        seen = 1'b0;
+    // TX frames: counted entering the MAC's TX FIFO (its good-frame status exists only for a frame FIFO)
+    assign e_tx = txv & txr & txl;
     wire [7:0] ev = {e_tx, e_udp, e_icmp, e_arp, e_ovf, e_bad, e_fcs, e_good};
     integer i;
     always @(posedge tx_clk) begin

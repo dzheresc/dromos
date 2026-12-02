@@ -170,22 +170,38 @@ module ex_core (
         .lg_push(tx_lgp), .lg_rec(tx_lgr),
         .oe_epoch(oe_epoch), .md_epoch(md_epoch), .md_seq(md_seq), .ev_lane_tx(lane_tx), .ev_dgram_out(dg_out));
 
-    // TX FIFOs: core -> lane TX clock. Not frame FIFOs (cut-through): the MAC's own TX FIFO behind
-    // link_port's aux port is a frame FIFO (TX_FRAME_FIFO), so a frame still leaves the MAC only
-    // once it is complete; a second store and forward here only added a frame time. A frame cut short by a
-    // core reset leaves this FIFO with tlast and tuser = 1 (USER_BAD_FRAME_VALUE), and the MAC drops it.
+    // TX: core -> lane TX clock FIFOs, then a cut-through start gate per lane (ex_txgate.v) into
+    // link_port's aux port. Nothing on the way stores a whole frame any more (the MAC's TX FIFO is not a
+    // frame FIFO since tx-ex-cttx): the gate starts a frame after a short prefill and ends one that runs
+    // dry with an error beat (/E/ on the wire, CNT_TX_ABORT). A frame cut short by a core reset leaves the
+    // FIFO with tlast and tuser = 1 (USER_BAD_FRAME_VALUE) and goes out with /E/ too.
+    wire [3:0] tx_abort_t;               // per lane: toggles on each gate abort (lane clock)
     generate for (g = 0; g < 4; g = g + 1) begin : tx
+        wire [63:0] fd;  wire [7:0] fk;  wire fv, fr, fl, fu;
         axis_async_fifo #(.DEPTH(4096), .DATA_WIDTH(64), .KEEP_ENABLE(1), .KEEP_WIDTH(8), .LAST_ENABLE(1),
                           .ID_ENABLE(0), .DEST_ENABLE(0), .USER_ENABLE(1), .USER_WIDTH(1), .FRAME_FIFO(0), .DROP_WHEN_FULL(0))
         f (.s_clk(clk), .s_rst(rst),
            .s_axis_tdata(txd), .s_axis_tkeep(txk), .s_axis_tvalid(txv[g]), .s_axis_tready(txr[g]),
            .s_axis_tlast(txl), .s_axis_tid(8'd0), .s_axis_tdest(8'd0), .s_axis_tuser(1'b0),
            .m_clk(lane_txclk[g]), .m_rst(lane_txrst[g]),
-           .m_axis_tdata(a_tdata[64*g +: 64]), .m_axis_tkeep(a_tkeep[8*g +: 8]), .m_axis_tvalid(a_tvalid[g]),
-           .m_axis_tready(a_tready[g]), .m_axis_tlast(a_tlast[g]), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(a_tuser[g]),
+           .m_axis_tdata(fd), .m_axis_tkeep(fk), .m_axis_tvalid(fv),
+           .m_axis_tready(fr), .m_axis_tlast(fl), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(fu),
            .s_status_overflow(), .s_status_bad_frame(), .s_status_good_frame(),
            .m_status_overflow(), .m_status_bad_frame(), .m_status_good_frame());
+        wire ab;
+        ex_txgate u_gate (.clk(lane_txclk[g]), .rst(lane_txrst[g]),
+            .s_tdata(fd), .s_tkeep(fk), .s_tvalid(fv), .s_tready(fr), .s_tlast(fl), .s_tuser(fu),
+            .m_tdata(a_tdata[64*g +: 64]), .m_tkeep(a_tkeep[8*g +: 8]), .m_tvalid(a_tvalid[g]),
+            .m_tready(a_tready[g]), .m_tlast(a_tlast[g]), .m_tuser(a_tuser[g]), .abort(ab));
+        reg abt = 1'b0;
+        always @(posedge lane_txclk[g]) if (ab) abt <= ~abt;
+        assign tx_abort_t[g] = abt;
     end endgenerate
+    // gate aborts into the core clock (toggles: at most one per several lane cycles)
+    (* ASYNC_REG = "TRUE" *) reg [3:0] ta_s1 = 0, ta_s2 = 0;
+    reg [3:0] ta_s3 = 0;
+    always @(posedge clk) begin ta_s1 <= tx_abort_t; ta_s2 <= ta_s1; ta_s3 <= ta_s2; end
+    wire [3:0] c_tx_abort = ta_s2 ^ ta_s3;
 
     // ---------------- log and registers ----------------
     wire         rg_lgp;  wire [511:0] rg_lgr;  wire rg_room;
@@ -217,7 +233,7 @@ module ex_core (
         .st_v(el_v & el_r), .st_rec(el_d), .md_dst(md_dst),
         .c_oe_in(c_oe_in), .c_acc(c_acc), .c_rej(c_rej), .c_fill(c_fill), .c_canc(c_canc), .c_md(c_md),
         .c_rest_inc(c_ri), .c_rest_dec(c_rd), .c_rej_i(c_rej_i), .c_in_drop(in_drop),
-        .c_lane_rx(4'd0), .c_lane_tx(lane_tx), .c_lane_drop(lane_drop),
+        .c_lane_rx(4'd0), .c_lane_tx(lane_tx), .c_lane_drop(lane_drop), .c_tx_abort(c_tx_abort),
         .c_dg_in(mrdy & mv & md[282]), .c_dg_out(dg_out), .sessions(nsess), .md_seq(md_seq), .epoch(oe_epoch));
 endmodule
 `default_nettype wire
