@@ -1,0 +1,95 @@
+`timescale 1ns / 1ps
+// ku5p_exchange cut-through TX start gate, one per lane, in the lane TX clock: between ex_core's lane TX
+// FIFO (core clock -> lane clock) and link_port's aux port. The MAC's own TX FIFO is no longer a frame
+// FIFO (link_port TX_FRAME_FIFO = 0), so a frame leaves for the wire while it is still arriving, and this
+// gate is what keeps it from running dry.
+//
+// Why a short prefill is enough: ex_tx only starts a frame when its whole datagram is in its buffer, and
+// then writes one beat per core cycle, without gaps (it waits only for TX FIFO room, which a 4096-beat
+// FIFO in front of a 10G lane never runs out of in practice). The core clock (MMCM) and the lane TX clock
+// (GT, 156.25 MHz, or rtl-2's gated 161.13 MHz with one edge in 33 held: 156.25 M edges/s) come from the
+// same 100 MHz QSFP oscillator, so they have no ppm offset; the lane side can only run ahead of the core
+// inside a gated-clock burst, by at most one beat per 32. A frame therefore starts once
+//     beats buffered here >= PRE + 2 + (IPv4 total length >> 8)   (>= PRE + frame_beats / 32 + 1; the
+//                                                                  length is in beat 2; PRE covers the
+//                                                                  CDC jitter)
+// or once its last beat is here (a frame shorter than that). tb_cttx checks this at +-200 ppm and with
+// the gated clock.
+//
+// If the head frame still runs dry (a writer stall mid-frame, which should not happen), the gate ends it
+// at once with a beat that has tlast and tuser = 1: the MAC sends it with an /E/ (bad FCS) and never a
+// short good frame. The rest of that frame is discarded and `abort` pulses (CNT_TX_ABORT). A frame cut
+// by a core reset arrives from the lane TX FIFO with tlast + tuser = 1 already and goes out the same way.
+`default_nettype none
+module ex_txgate #(
+    parameter integer PRE = 2
+) (
+    input  wire         clk, rst,
+    input  wire [63:0]  s_tdata,
+    input  wire [7:0]   s_tkeep,
+    input  wire         s_tvalid,
+    output wire         s_tready,
+    input  wire         s_tlast,
+    input  wire         s_tuser,
+    output wire [63:0]  m_tdata,
+    output wire [7:0]   m_tkeep,
+    output wire         m_tvalid,
+    input  wire         m_tready,
+    output wire         m_tlast,
+    output wire         m_tuser,
+    output reg          abort = 1'b0      // one cycle: a frame was ended early (underrun)
+);
+    // ---- skid buffer, 16 beats ----
+    reg [73:0] mem [0:15];
+    reg [4:0]  wp = 0, rp = 0;
+    reg [4:0]  nlast = 0;                 // tlast beats in the buffer
+    wire [4:0] cnt = wp - rp;
+    reg        drop = 1'b0;               // discarding the rest of an aborted frame
+    wire       dry;
+    assign s_tready = (cnt != 5'd16) | drop | dry;
+    wire       wr = s_tvalid & s_tready & ~drop & ~dry;   // a beat arriving as the frame aborts is its own
+
+    // ---- head frame ----
+    reg        act = 1'b0;                // the head frame has started
+    reg        fin = 1'b0;                // sending the abort beat
+    wire [73:0] h = mem[rp[3:0]];
+    wire [73:0] h2 = mem[rp[3:0] + 4'd2];
+    // frame_beats / 32 + 1 <= IP total length[15:8] + 2 (= byte 16 + 2; frame bytes = total length + 14):
+    // one add on 3 bits keeps the lane-clock logic shallow. Frames over 2 KB (byte 16 >= 8, never sent
+    // by ex_tx) wait for their last beat or a full buffer (16 beats; so nothing can wait forever).
+    wire [7:0]  len_hi = h2[7:0];                                 // frame byte 16
+    wire [4:0]  need = PRE + 5'd2 + {2'b00, len_hi[2:0]};
+    wire        go = ~act & ~fin & (cnt != 0) &
+                     ((nlast != 0) | (cnt == 5'd16) | ((cnt >= 5'd3) & (len_hi[7:3] == 5'd0) & (cnt >= need)));
+    wire        run = act | go;
+    assign      dry = act & (cnt == 0);   // started and nothing to send: end it with an error beat
+
+    assign m_tvalid = fin | (run & (cnt != 0));
+    assign m_tdata  = fin ? 64'd0 : h[63:0];
+    assign m_tkeep  = fin ? 8'h01 : h[71:64];
+    assign m_tlast  = fin | h[72];
+    assign m_tuser  = fin | h[73];
+    wire       rd = ~fin & run & (cnt != 0) & m_tready;
+
+    always @(posedge clk) begin
+        abort <= 1'b0;
+        if (wr) begin
+            mem[wp[3:0]] <= {s_tuser, s_tlast, s_tkeep, s_tdata};
+            wp <= wp + 1'b1;
+        end
+        nlast <= nlast + (wr & s_tlast) - (rd & h[72]);
+        if (rd) begin
+            rp <= rp + 1'b1;
+            act <= ~h[72];
+        end else if (go) act <= 1'b1;
+        if (fin && m_tready) fin <= 1'b0;
+        if (dry) begin
+            act <= 1'b0;  fin <= 1'b1;  abort <= 1'b1;
+            drop <= ~(s_tvalid & s_tlast);           // unless the frame's last beat is arriving now
+        end else if (drop && s_tvalid && s_tlast) drop <= 1'b0;   // the rest of the aborted frame is gone
+        if (rst) begin
+            wp <= 0;  rp <= 0;  nlast <= 0;  act <= 1'b0;  fin <= 1'b0;  drop <= 1'b0;  abort <= 1'b0;
+        end
+    end
+endmodule
+`default_nettype wire

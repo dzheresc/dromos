@@ -56,6 +56,7 @@ module ex_regs (
     input  wire [3:0]   c_rej_i,
     input  wire         c_in_drop,
     input  wire [3:0]   c_lane_rx, c_lane_tx, c_lane_drop,
+    input  wire [3:0]   c_tx_abort,       // per lane: a TX frame ended early by the cut-through gate
     input  wire         c_dg_in, c_dg_out,
     input  wire [4:0]   sessions,
     input  wire [31:0]  md_seq,
@@ -169,6 +170,7 @@ module ex_regs (
                 endcase
             end
             else if (off[11:6] == 6'b1111_10 && off[5:2] <= 4'd8) rdata_r <= S(32 + off[5:2]);   // 0xF80 + 4 i
+            else if (off == 12'hF28) rdata_r <= S(41);                                          // CNT_TX_ABORT
         end
         if (urst) begin
             u_logctrl <= 9'h1FF;  u_snap <= 32'd1;  u_dst <= {DST3, DST2, DST1, DST0};  alive <= 18'd0;
@@ -195,7 +197,7 @@ module ex_regs (
     reg [31:0] n_oe_in = 0, n_acc = 0, n_rej = 0, n_fill = 0, n_canc = 0, n_rest = 0, n_md = 0, n_indrop = 0;
     reg [31:0] n_rej_i [0:8];
     reg [31:0] n_lrx [0:3], n_ltx [0:3], n_ldrop [0:3];
-    reg [31:0] n_dgin = 0, n_dgout = 0, n_drops_all = 0;
+    reg [31:0] n_dgin = 0, n_dgout = 0, n_drops_all = 0, n_txabort = 0;
     reg [31:0] band_app [0:3];
     reg        halt_app [0:3];
     initial begin
@@ -279,6 +281,7 @@ module ex_regs (
         if (c_dg_in)  n_dgin  <= n_dgin + 1'b1;
         if (c_dg_out) n_dgout <= n_dgout + 1'b1;
         if (c_in_drop || (|c_lane_drop)) n_drops_all <= n_drops_all + 1'b1;
+        n_txabort <= n_txabort + c_tx_abort[0] + c_tx_abort[1] + c_tx_abort[2] + c_tx_abort[3];
         // ---- shadows every 2^12 cycles ----
         shc <= shc + 1'b1;
         if (shc == 12'd0) begin
@@ -296,6 +299,7 @@ module ex_regs (
             sh_r[32*16 +: 32] <= md_seq;   sh_r[32*17 +: 32] <= n_md;    sh_r[32*18 +: 32] <= n_indrop;
             sh_r[32*19 +: 32] <= {27'd0, sessions};
             for (z = 0; z < 9; z = z + 1) sh_r[32*(32+z) +: 32] <= n_rej_i[z];
+            sh_r[32*41 +: 32] <= n_txabort;
         end
         if (shc == 12'd2) sh_t <= ~sh_t;          // data stable for 2 cycles before the toggle
         if (rst) begin kind_en <= 9'h1FF; st_snap_pend <= 1'b0; stats_pend <= 1'b0; end
