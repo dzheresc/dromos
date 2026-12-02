@@ -309,7 +309,7 @@ module top #(
   wire [4*256-1:0] port_st;
   // 0xE00..0xFFC: the trading registers (ex_core / ex_regs, ku5p_exchange/README.md)
   // ku5p_exchange shell: lane taps / aux TX ports between qsfp10g and ex_core
-  wire [3:0]   lane_txclk, lane_txrst, lane_rxclk, lane_rxrst, x_av, x_ar, x_al, x_rb, x_rl, x_ru, x_rf;
+  wire [3:0]   lane_txclk, lane_txrst, lane_rxclk, lane_rxrst, x_av, x_ar, x_al, x_au, x_rb, x_rl, x_ru, x_rf;
   wire         log_pio_off, log_dm_valid, log_dm_rec, log_dm_pop;  wire [511:0] log_dm_data;
   wire [255:0] x_ad, x_rd, x_rts;  wire [31:0] x_ak, x_rk;  wire [63:0] x_ts;  wire core_clk;
   reg  [31:0] qctrl = {5'd0, 1'b0, 1'b0, 1'b0, 5'b11000, 3'd0, 4'd0, 4'd0, 4'd0, 1'b0};
@@ -325,7 +325,7 @@ module top #(
     .loopback(qctrl[18:16]), .tx_diff(qctrl[23:19]),
     .addr_cfg(addr_cfg), .port_st(port_st),
     .lane_txclk(lane_txclk), .lane_txrst(lane_txrst),
-    .a_tdata(x_ad), .a_tkeep(x_ak), .a_tvalid(x_av), .a_tready(x_ar), .a_tlast(x_al),
+    .a_tdata(x_ad), .a_tkeep(x_ak), .a_tvalid(x_av), .a_tready(x_ar), .a_tlast(x_al), .a_tuser(x_au),
     .r_tdata(x_rd), .r_tkeep(x_rk), .r_beat(x_rb), .r_tlast(x_rl), .r_tuser(x_ru), .r_ts(x_rts),
     .r_tfirst(x_rf), .lane_rxclk(lane_rxclk), .lane_rxrst(lane_rxrst),
     .ts_clk(core_clk), .ts_cyc(x_ts),
@@ -378,7 +378,7 @@ module top #(
   ex_core u_ex (
     .freerun(q_freerun), .por_async(por), .core_clk(core_clk), .core_locked(),
     .lane_txclk(lane_txclk), .lane_txrst(lane_txrst),
-    .a_tdata(x_ad), .a_tkeep(x_ak), .a_tvalid(x_av), .a_tready(x_ar), .a_tlast(x_al),
+    .a_tdata(x_ad), .a_tkeep(x_ak), .a_tvalid(x_av), .a_tready(x_ar), .a_tlast(x_al), .a_tuser(x_au),
     .r_tdata(x_rd), .r_tkeep(x_rk), .r_beat(x_rb), .r_tlast(x_rl), .r_tuser(x_ru), .r_ts(x_rts),
     .r_tfirst(x_rf), .lane_rxclk(lane_rxclk), .lane_rxrst(lane_rxrst),
     .ts_cyc(x_ts), .addr_cfg(addr_cfg), .port_st(port_st),

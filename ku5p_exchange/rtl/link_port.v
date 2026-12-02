@@ -23,6 +23,7 @@ module link_port #(
     input  wire        a_tvalid,
     output wire        a_tready,
     input  wire        a_tlast,
+    input  wire        a_tuser,           // bad frame (the MAC's TX frame FIFO drops it)
     // ku5p_exchange cut-through MAC RX tap (rx_clk domain, BEFORE the RX frame FIFO, no
     // backpressure): every frame as the MAC decodes it, bad ones included (r_tuser on the last beat =
     // bad FCS / framing error). r_tfirst marks a frame's first beat; a frame cut off by an RX reset
@@ -91,7 +92,7 @@ module link_port #(
     assign txk = sel_a ? a_tkeep : etk;
     assign txv = sel_a ? a_tvalid : etv;
     assign txl = sel_a ? a_tlast : etl;
-    assign txu = sel_a ? 1'b0 : etu;
+    assign txu = sel_a ? a_tuser : etu;
     assign etr = ~sel_a & txr;
     assign a_tready = sel_a & txr;
     always @(posedge tx_clk) begin

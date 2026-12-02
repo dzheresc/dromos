@@ -12,7 +12,14 @@
 //   T4 count-40 datagrams on both lanes at once with random 1-cycle valid gaps at every beat: every
 //      message exact, each datagram's messages contiguous and in order
 //   T5 a truncated frame left hanging at the end: nothing committed
-// End: messages = exactly the good datagrams', sessions = 3, records = 1, ex_rx buffers empty.
+//   T6 a 1-beat bad frame right after a committed datagram, then a good one (review blocker 1)
+//   T7 a bad 33..40-byte frame to port 9000 ending on beat 4 (the header-slot beat), then a good one
+//      (review blocker 2)
+//   T8 a third ex_rx on lane 1's wires with a reader that does not pop: 3 count-40 datagrams fill
+//      123 of the 129 places (128 entries + the output register), then a count-6 datagram whose 6th
+//      message is refused on the frame's last beat: E_FIFO_FULL, nothing of it committed (review item 4)
+// End: messages = exactly the good datagrams', sessions = 5, records = 1 (+1 E_FIFO_FULL in T8's
+// ex_rx), ex_rx buffers empty.
 `timescale 1ns/1ps
 module tb_cut;
     `include "ex_defs.vh"
@@ -110,6 +117,17 @@ module tb_cut;
         end
     endtask
 
+    // T8: a third ex_rx on lane 1's wires, popped only by the TB
+    reg p3 = 1'b0;  wire ev3, lgp3;  wire [288:0] ed3;  wire [511:0] lgr3;
+    ex_rx #(.LANE(2'd1)) rx3 (.clk(clk), .rst(rst), .local_mac(MAC1), .local_ip(IP1),
+        .s_valid(sv[0]), .s_data(sd[0]), .s_keep(sk[0]), .s_last(sl[0]), .s_user(su[0]), .s_first(sf[0]), .s_ts(sts[0]),
+        .e_valid(ev3), .e_data(ed3), .e_pop(p3 & ev3),
+        .lg_push(lgp3), .lg_rec(lgr3), .lg_room(1'b1), .ev_frame(), .ev_dgram(), .ev_drop());
+    reg [288:0] got3 [0:1023];  integer ng3 = 0, nl3 = 0;  reg [15:0] code3 = 0;
+    always @(posedge clk) begin
+        if (p3 && ev3) begin got3[ng3] = ed3; ng3 = ng3 + 1; end
+        if (lgp3) begin nl3 = nl3 + 1; code3 = lgr3[111:96]; end
+    end
     reg [287:0] got [0:4095];  integer ng = 0;
     always @(posedge clk) if (mv && mrdy) begin got[ng] = md; ng = ng + 1; end
     integer nl = 0;
@@ -182,7 +200,41 @@ module tb_cut;
         build(MAC2, PM, IP2, PIP, 16'd5005, 16'd9000, 16'h454F, 2, 2, 2, 0, 8'h45, 0, 0, 8'h30);
         sendx(1, 9, 0, -1); settle;
         if (ng - n0 != 480) fail("T5: hanging truncated frame committed");
-        if (nsess != 4) begin $display("  sessions %0d", nsess); fail("sessions != 4 (T0, T2, T4 x2)"); end
+        // T6: good count-1, then a 1-beat bad frame, then a good count-2
+        n0 = ng;
+        build(MAC1, PM, IP1, PIP, 16'd5002, 16'd9000, 16'h454F, 2, 1, 1, 0, 8'h45, 0, 0, 8'h50);
+        sendx(0, -1, 0, -1);  sendx(0, -1, 1, 0);
+        build(MAC1, PM, IP1, PIP, 16'd5002, 16'd9000, 16'h454F, 2, 2, 2, 0, 8'h45, 0, 0, 8'h51);
+        sendx(0, -1, 0, -1); settle;
+        if (ng - n0 != 3) begin $display("  T6: %0d messages", ng - n0); fail("T6: 1-beat bad frame after a datagram"); end
+        else begin chk_msgs(n0, 1, 8'h50); chk_msgs(n0 + 1, 2, 8'h51); end
+        if (rx1.wp != rx1.cp) fail("T6: ex_rx write pointer off");
+        // T7: a bad frame to port 9000 that ends on beat 4, then a good count-1
+        n0 = ng;
+        build(MAC1, PM, IP1, PIP, 16'd5002, 16'd9000, 16'h454F, 2, 1, 1, 0, 8'h45, 0, 0, 8'h52);
+        sendx(0, -1, 1, 4);  sendx(0, -1, 0, -1); settle;
+        if (ng - n0 != 1) begin $display("  T7: %0d messages", ng - n0); fail("T7: runt ending on beat 4"); end
+        else chk_msgs(n0, 1, 8'h52);
+        if (rx1.wp != rx1.cp) fail("T7: ex_rx header slot leaked");
+        // T8 (rx3 has not been popped; lane 1 so far: rx3 holds T0..T7's committed lane-1 datagrams.
+        // Empty it first, then fill)
+        p3 = 1'b1;  repeat (300) @(negedge clk);  p3 = 1'b0;  ng3 = 0;  nl3 = 0;
+        n0 = ng;
+        for (k = 0; k < 3; k = k + 1) begin
+            build(MAC1, PM, IP1, PIP, 16'd5007, 16'd9000, 16'h454F, 2, 40, 40, 0, 8'h45, 0, 0, 8'h60 + k);
+            sendx(0, -1, 0, -1);
+        end
+        build(MAC1, PM, IP1, PIP, 16'd5007, 16'd9000, 16'h454F, 2, 6, 6, 0, 8'h45, 0, 0, 8'h63);
+        sendx(0, -1, 0, -1); settle;
+        if (nl3 != 1 || code3 != 16'h0116) begin $display("  T8: %0d records, code %h", nl3, code3); fail("T8: no E_FIFO_FULL for the overflowing datagram"); end
+        p3 = 1'b1;  repeat (300) @(negedge clk);  p3 = 1'b0;
+        if (ng3 != 123) begin $display("  T8: %0d entries read", ng3); fail("T8: entries"); end
+        for (k = 0; k < 3; k = k + 1) begin
+            if (got3[41*k][288] !== 1'b1) fail("T8: header expected");
+            for (q = 0; q < 40; q = q + 1) if (got3[41*k+1+q][255:0] !== mpat(8'h60 + k, q)) begin fail("T8: message"); q = 40; end
+        end
+        if (ng - n0 != 126) begin $display("  T8: merge got %0d", ng - n0); fail("T8: rx1 (drained by the merge) lost messages"); end
+        if (nsess != 5) begin $display("  sessions %0d", nsess); fail("sessions != 5 (T0, T2, T4 x2, T8)"); end
         if (nl != 1) fail("records != 1");
         if (rx1.cp != rx1.rp || rx2.cp != rx2.rp) fail("ex_rx committed entries left");
         if (err == 0) $display("PASS cut: %0d messages, %0d sessions, %0d record", ng, nsess, nl);

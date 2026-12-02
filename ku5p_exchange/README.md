@@ -283,15 +283,22 @@ header; needs the packaged HLS IP for tb_ex and tb_model):
   abandoned by the next frame's first beat, a good frame right after an abandoned one, /E/ mid-frame,
   a short datagram (E_LENGTH, one record), count-40 datagrams on both lanes with random 1-cycle valid
   gaps, and a frame left hanging. Only the good datagrams' messages reach the merge, with no extra
-  session or record, and the buffers end empty. PASS. Mutants that FAIL it: no rollback on abandon,
-  and s_first ignored.
+  session or record, and the buffers end empty. Since the 8b2a687 review, it also covers:
+  - a 1-beat bad frame right after a datagram;
+  - a bad frame to port 9000 that ends on beat 4 (the header-slot beat);
+  - an ex_rx with a reader that never pops, whose last message is refused on the frame's last beat
+    (E_FIFO_FULL, nothing committed).
+  PASS. Mutants that FAIL it: no rollback on abandon, s_first ignored, and each of the three review
+  fixes reverted. The reviewer's ex_rx bench (the new ex_rx on the full stream against the base one
+  on the stream without bad frames, cycle for cycle, 6 seeds x 4000 frames, and a slow-reader mode)
+  also passes.
 - `tb_mergeq`: verif A6. The 1-cycle ex_merge against the c29443f one (`sim/ex_merge_base.v`), in 5
   pairs on one random stream (18 peers for 16 sessions, count 0..40, CTRL with 3 CLEARs). The engine is
   always ready in one pair and stops for good after 300 / 377 / 451 / 523 words in the others. Every
   engine word, header entry and record, and the session count, are identical. The new merge finishes
   the stream in 50.6 us, against 99.0 us. PASS. Mutants that FAIL it: room check without the in-flight
-  write, round robin inverted, room check off by one. One survives: the header-FIFO full check without
-  its in-flight write, because the 512-entry input FIFO fills first in this stream.
+  write, round robin inverted, room check off by one, and the header-FIFO full check without its
+  in-flight write (FAILs the directed case: 70 count-0 headers with nothing popped must hold at 64).
 - `tb_front`: ex_rx x2 + ex_merge with frames at the MAC tap: every drop code (0x0110..0x0116) and its
   record, sessions (heartbeat creation, reuse, the 17th key), the whole-datagram FIFO-full drop, CTRL, the
   CLEAR hold and the renumbering at the epoch beat, the RX timestamp. PASS.

@@ -112,6 +112,10 @@ module ex_rx #(
     wire [AW:0] used = wp - rp;
     wire        mw_now = s_valid & cand & (b >= 11'd8) & (k <= 11'd161) & (k[1:0] == 2'b01) &
                          (nmsg < count) & (err == 16'd0) & (used != D) & ~ovf;
+    // a message that does not fit on this beat: ovf is only set at the next edge, too late when this
+    // is the frame's last beat (the datagram would commit without its last message)
+    wire        ovf_now = s_valid & cand & (b >= 11'd8) & (k <= 11'd161) & (k[1:0] == 2'b01) &
+                          (nmsg < count) & (err == 16'd0) & (used == D) & ~ovf;
 
     reg         cm = 1'b0;
     reg [AW:0]  cm_wp = 0;
@@ -166,7 +170,10 @@ module ex_rx #(
                     // UDP to our MAC and IP (IHL is checked below: with IHL != 5 the "UDP header"
                     // bytes are not the UDP header, but the datagram is dropped either way)
                     if (mac_ok & type_ok & udp_ok & ({dst_ip_hi, B(s_data,0), B(s_data,1)} == local_ip)) begin
-                        if (dp == OE_PORT) begin
+                        if (dp == OE_PORT && s_last) begin
+                            // a frame that ends on this beat (a bad runt: good frames are >= 60 B)
+                            // reserves nothing: the frame end below would not see this cand
+                        end else if (dp == OE_PORT) begin
                             cand <= 1'b1;
                             if (!ihl_ok || frag || ip_tlen != 16'd20 + ul) begin
                                 err <= E_LENGTH;  err_aux <= {16'd0, ul};
@@ -209,7 +216,8 @@ module ex_rx #(
                 end
             end
 
-            if (s_last && (cand || portdrop)) begin : fin
+            // b != 0: on a 1-beat frame cand / portdrop are still the previous frame's
+            if (s_last && (cand || portdrop) && b != 11'd0) begin : fin
                 reg [15:0] e;  reg [31:0] ea;  reg [127:0] h;
                 e = err;  ea = err_aux;
                 h = (cand && b == 11'd7) ? {aw, hdr[63:0]} : hdr;
@@ -217,7 +225,7 @@ module ex_rx #(
                 else if (portdrop)                               begin e = E_PORT; ea = {16'd0, dport}; end
                 else if (e == 16'd0 && b < 11'd7)                begin e = E_LENGTH; ea = {16'd0, ulen}; end
                 else if (e == 16'd0 && (~ulen_ok || {1'b0, nbytes} < need)) begin e = E_LENGTH; ea = {16'd0, ulen}; end
-                else if (e == 16'd0 && ovf)                      e = E_FIFO_FULL;
+                else if (e == 16'd0 && (ovf | ovf_now))          e = E_FIFO_FULL;   // incl. a message refused on this beat
                 if (e != 16'd0) begin
                     if (cand) wp <= hp;
                     if (e != 16'hFFFF) begin

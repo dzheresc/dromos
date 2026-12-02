@@ -24,6 +24,7 @@ module ex_core (
     output wire [3:0]   a_tvalid,
     input  wire [3:0]   a_tready,
     output wire [3:0]   a_tlast,
+    output wire [3:0]   a_tuser,          // bad frame: cut short by a core reset (the MAC drops it)
     input  wire [4*64-1:0] r_tdata,
     input  wire [4*8-1:0]  r_tkeep,
     input  wire [3:0]   r_beat, r_tlast, r_tuser, r_tfirst,
@@ -184,16 +185,17 @@ module ex_core (
 
     // TX FIFOs: core -> lane TX clock. Not frame FIFOs (cut-through): the MAC's own TX FIFO behind
     // link_port's aux port is a frame FIFO (TX_FRAME_FIFO), so a frame still leaves the MAC only
-    // once it is complete; a second store and forward here only added a frame time.
+    // once it is complete; a second store and forward here only added a frame time. A frame cut short by a
+    // core reset leaves this FIFO with tlast and tuser = 1 (USER_BAD_FRAME_VALUE), and the MAC drops it.
     generate for (g = 0; g < 4; g = g + 1) begin : tx
         axis_async_fifo #(.DEPTH(4096), .DATA_WIDTH(64), .KEEP_ENABLE(1), .KEEP_WIDTH(8), .LAST_ENABLE(1),
-                          .ID_ENABLE(0), .DEST_ENABLE(0), .USER_ENABLE(0), .FRAME_FIFO(0), .DROP_WHEN_FULL(0))
+                          .ID_ENABLE(0), .DEST_ENABLE(0), .USER_ENABLE(1), .USER_WIDTH(1), .FRAME_FIFO(0), .DROP_WHEN_FULL(0))
         f (.s_clk(clk), .s_rst(rst),
            .s_axis_tdata(txd), .s_axis_tkeep(txk), .s_axis_tvalid(txv[g]), .s_axis_tready(txr[g]),
            .s_axis_tlast(txl), .s_axis_tid(8'd0), .s_axis_tdest(8'd0), .s_axis_tuser(1'b0),
            .m_clk(lane_txclk[g]), .m_rst(lane_txrst[g]),
            .m_axis_tdata(a_tdata[64*g +: 64]), .m_axis_tkeep(a_tkeep[8*g +: 8]), .m_axis_tvalid(a_tvalid[g]),
-           .m_axis_tready(a_tready[g]), .m_axis_tlast(a_tlast[g]), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(),
+           .m_axis_tready(a_tready[g]), .m_axis_tlast(a_tlast[g]), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(a_tuser[g]),
            .s_status_overflow(), .s_status_bad_frame(), .s_status_good_frame(),
            .m_status_overflow(), .m_status_bad_frame(), .m_status_good_frame());
     end endgenerate

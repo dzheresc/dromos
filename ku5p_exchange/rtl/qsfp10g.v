@@ -40,6 +40,7 @@ module qsfp10g #(
     input  wire [3:0]   a_tvalid,
     output wire [3:0]   a_tready,
     input  wire [3:0]   a_tlast,
+    input  wire [3:0]   a_tuser,
     output wire [4*64-1:0] r_tdata,
     output wire [4*8-1:0]  r_tkeep,
     output wire [3:0]   r_beat,
@@ -208,7 +209,7 @@ module qsfp10g #(
             .xgmii_txd(xgmii_txd), .xgmii_txc(xgmii_txc), .xgmii_rxd(xgmii_rxd), .xgmii_rxc(xgmii_rxc),
             .st(st_raw[256*g +: 256]), .st_tgl(st_tgl[g]), .act(),
             .a_tdata(a_tdata[64*g +: 64]), .a_tkeep(a_tkeep[8*g +: 8]), .a_tvalid(a_tvalid[g]),
-            .a_tready(a_tready[g]), .a_tlast(a_tlast[g]),
+            .a_tready(a_tready[g]), .a_tlast(a_tlast[g]), .a_tuser(a_tuser[g]),
             .r_tdata(r_tdata[64*g +: 64]), .r_tkeep(r_tkeep[8*g +: 8]), .r_beat(r_beat[g]),
             .r_tlast(r_tlast[g]), .r_tuser(r_tuser[g]), .r_tfirst(r_tfirst[g]),
             .ts_clk(ts_clk), .ts_cyc(ts_cyc), .r_ts(r_ts[64*g +: 64])

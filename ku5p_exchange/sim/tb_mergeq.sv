@@ -9,6 +9,8 @@
 // timing differs (a stall that is released is not compared: the drain timing decides drops there).
 // Compared in order: every engine word with its RX cycle, every header-FIFO entry, every record,
 // the session count, and that both consumed the whole stream. Reports the cycles each design took.
+// Plus the review's directed case: the header FIFO full with a header write in flight (70 count-0
+// datagrams, nothing popped: holds at 64).
 `timescale 1ns/1ps
 module tb_mergeq;
     reg clk = 0; always #3.2 clk = ~clk;
@@ -90,6 +92,23 @@ module tb_mergeq;
         end
     end endgenerate
 
+    // review case: header FIFO full with a write in flight. 70 back-to-back count-0 datagrams (one
+    // peer), nothing popped from the header FIFO: it must hold at 64 entries, 6 E_FIFO_FULL records
+    integer hq = 0, hrec = 0, hmax = 0;
+    wire [288:0] he = {1'b1, 48'h02AA00000001, 16'd6001, 32'h0A000001, 64'd0 + hq, 104'd0, 2'd0, 6'd0, 16'h454F};
+    wire [1:0] hlpop;  wire hlgp;  wire [511:0] hlgr;
+    ex_merge mhf (.clk(clk), .rst(rst), .l_valid({1'b0, ~rst & (hq < 70)}), .l_data({289'd0, he}), .l_pop(hlpop),
+        .c_valid(1'b0), .c_msg(256'd0), .c_ready(), .m_valid(), .m_data(), .m_ts(), .m_ready(1'b0),
+        .h_valid(), .h_data(), .h_pop(1'b0), .lg_push(hlgp), .lg_rec(hlgr), .lg_room(1'b1),
+        .b_idx(4'd0), .b_addr(), .b2_idx(4'd0), .b2_addr(), .clr_done(1'b0), .clr_busy(),
+        .sessions(), .ev_in_drop(), .ev_sess_drop(), .ev_lane_drop(), .ev_msg());
+    wire [7:0] hused_tb = {1'b0, mhf.hwp} - {1'b0, mhf.hrp};
+    always @(posedge clk) begin
+        if (hlpop[0]) hq <= hq + 1;
+        if (hlgp && hlgr[111:96] == 16'h0116) hrec <= hrec + 1;
+        if (hused_tb > hmax) hmax = hused_tb;
+    end
+
     event go;
     integer perr [0:P-1];
     genvar pp;
@@ -128,6 +147,8 @@ module tb_mergeq;
         repeat (40000) @(posedge clk);
         -> go;  #1;
         for (p = 0; p < P; p = p + 1) err = err + perr[p];
+        $display("header-FIFO case: %0d of 70 taken, max %0d entries (depth 64), %0d E_FIFO_FULL", hq, hmax, hrec);
+        if (hq != 70 || hmax != 64 || hrec != 6) begin $display("FAIL header FIFO full with a write in flight"); err = err + 1; end
         if (err == 0) $display("PASS mergeq: %0d pairs identical", P);
         else $display("FAIL mergeq: %0d errors", err);
         $finish;
