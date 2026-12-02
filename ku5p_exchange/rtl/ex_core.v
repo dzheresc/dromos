@@ -83,25 +83,12 @@ module ex_core (
     genvar g;
     generate for (g = 0; g < 2; g = g + 1) begin : rx
         localparam integer L = g + 1;
-        wire        e, rb;  wire [138:0] q;
-        xpm_fifo_async #(
-            .FIFO_MEMORY_TYPE("distributed"), .FIFO_WRITE_DEPTH(64), .WRITE_DATA_WIDTH(139), .READ_DATA_WIDTH(139),
-            .READ_MODE("fwft"), .FIFO_READ_LATENCY(0), .USE_ADV_FEATURES("0000"), .CDC_SYNC_STAGES(2),
-            .ECC_MODE("no_ecc"), .RELATED_CLOCKS(0), .DOUT_RESET_VALUE("0"), .FULL_RESET_VALUE(0),
-            .PROG_EMPTY_THRESH(5), .PROG_FULL_THRESH(10), .RD_DATA_COUNT_WIDTH(7), .WR_DATA_COUNT_WIDTH(7),
-            .SIM_ASSERT_CHK(0), .WAKEUP_TIME(0)
-        ) f (
-            .wr_clk(lane_rxclk[L]), .rst(lane_rxrst[L]), .wr_en(r_beat[L]),
-            .din({r_tfirst[L], r_ts[64*L +: 64], r_tuser[L], r_tlast[L], r_tkeep[8*L +: 8], r_tdata[64*L +: 64]}),
-            .full(), .wr_rst_busy(),
-            .rd_clk(clk), .rd_en(~e & ~rb), .dout(q), .empty(e), .rd_rst_busy(rb),
-            .sleep(1'b0), .injectsbiterr(1'b0), .injectdbiterr(1'b0),
-            .overflow(), .prog_full(), .wr_data_count(), .almost_full(), .wr_ack(), .underflow(), .prog_empty(),
-            .almost_empty(), .data_valid(), .sbiterr(), .dbiterr(), .rd_data_count()
-        );
-        assign rv[g] = ~e & ~rb;
-        assign rd[64*g +: 64] = q[63:0];  assign rk[8*g +: 8] = q[71:64];
-        assign rl[g] = q[72];  assign ru[g] = q[73];  assign rts[64*g +: 64] = q[137:74];  assign rf[g] = q[138];
+        // lane RX clock -> core, whole frames only into the FIFO around a lane RX reset (ex_rxcdc.v)
+        ex_rxcdc u_cdc (.wr_clk(lane_rxclk[L]), .wr_rst(lane_rxrst[L]),
+            .r_beat(r_beat[L]), .r_tlast(r_tlast[L]), .r_tuser(r_tuser[L]), .r_tfirst(r_tfirst[L]),
+            .r_tdata(r_tdata[64*L +: 64]), .r_tkeep(r_tkeep[8*L +: 8]), .r_ts(r_ts[64*L +: 64]), .rd_clk(clk),
+            .s_valid(rv[g]), .s_data(rd[64*g +: 64]), .s_keep(rk[8*g +: 8]), .s_last(rl[g]), .s_user(ru[g]),
+            .s_first(rf[g]), .s_ts(rts[64*g +: 64]));
     end endgenerate
 
     // ---------------- front ends and merge ----------------
