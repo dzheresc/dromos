@@ -145,7 +145,7 @@ the same way.
 Built on ku5p_10g (`rtl/top.v`, `qsfp10g.v`, `link_port.v`): PCIe endpoint, flash SPI and REBOOT
 unchanged (pcie_cq_pio.v, spi_regs.v, fpga_reboot.v are byte-identical to ku5p_pcie's), the 4 QSFP lanes
 with their MAC + ARP/ping/UDP-7 responders, the BAR0 map below 0xE00. ku5p_10g's latency generator is
-removed; 0xE00..0xFFC is the trading map above. VERSION 0x00100004 (OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
+removed; 0xE00..0xFFC is the trading map above. VERSION 0x00100007 (RX reset-window fix; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
 0x00100000 before the log DMA),
 MAGIC "EXCH".
 
