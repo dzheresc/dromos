@@ -10,6 +10,10 @@
 //   frame (/E/), never as a short good one; exactly one abort; the frames after it are exact.
 // Phase 3: the FIFO's write side is reset inside a frame (a core reset): that frame must arrive bad (the
 //   FIFO's tlast + tuser goes out as /E/); the frames after it are exact.
+// Phase 4 (review-dromos): responder traffic (ARP, UDP echo up to 1400 B) from a peer mixed with 1500 aux
+//   frames: every aux frame and every reply exact, no aborts.
+// Phase 5 (review-dromos): 3000 frames with random writer stalls (1..60 cycles at any beat): every frame
+//   arrives exact or bad, bad = aborts, only stalled frames go bad.
 `timescale 1ns/1ps
 module tb_cttx;
     integer mode = 0, nfr = 1500;
@@ -49,9 +53,46 @@ module tb_cttx;
     always @(posedge lclk) if (ph1 && gate.act && gate.nlast == 0 && gate.cnt < mincnt) mincnt = gate.cnt;   // before its last beat is in
     always @(posedge lclk) if (abort) naborts = naborts + 1;
     wire [63:0] txd;  wire [7:0] txc;
+    wire [63:0] qxd;  wire [7:0] qxc;  reg [63:0] qd = 0;  reg [7:0] qk = 0;  reg qv = 0, ql = 0;  wire qr;
+    axis_xgmii_tx_64 ptx (.clk(lclk), .rst(lrst), .s_axis_tdata(qd), .s_axis_tkeep(qk), .s_axis_tvalid(qv), .s_axis_tready(qr),
+        .s_axis_tlast(ql), .s_axis_tuser(1'b0), .xgmii_txd(qxd), .xgmii_txc(qxc), .ptp_ts(96'd0), .m_axis_ptp_ts(),
+        .m_axis_ptp_ts_tag(), .m_axis_ptp_ts_valid(), .cfg_ifg(8'd12), .cfg_tx_enable(1'b1), .start_packet(), .error_underflow());
+    integer nreq = 0, nrep = 0, nrepbad = 0, resp_on = 0, novf = 0;
+    always @(posedge lclk) if (port.e_ovf) novf = novf + 1;
+    reg [7:0] rq [0:2047];
+    task send_req;   // an ARP request or a UDP echo datagram (port 7) of random size
+        integer i, j, len, pl;  reg [47:0] lm;  reg [31:0] li;
+        begin
+            lm = 48'h024B55000201;  li = 32'h0A140002;
+            for (i = 0; i < 2048; i = i + 1) rq[i] = (i * 5 + nreq) & 8'hFF;
+            if ($urandom_range(0, 2) == 0) begin
+                len = 60;
+                for (i = 0; i < 6; i = i + 1) begin rq[i] = 8'hFF; rq[6+i] = 8'h30 + i; rq[22+i] = 8'h30 + i; rq[32+i] = 0; end
+                rq[12] = 8'h08; rq[13] = 8'h06; rq[14] = 0; rq[15] = 1; rq[16] = 8; rq[17] = 0; rq[18] = 6; rq[19] = 4; rq[20] = 0; rq[21] = 1;
+                rq[28] = 10; rq[29] = 20; rq[30] = 0; rq[31] = 9;
+                for (i = 0; i < 4; i = i + 1) rq[38+i] = li[31-8*i -: 8];
+                for (i = 42; i < 60; i = i + 1) rq[i] = 0;
+            end else begin
+                pl = $urandom_range(0, 3) == 0 ? $urandom_range(1200, 1400) : $urandom_range(18, 300);  len = 42 + pl;
+                for (i = 0; i < 6; i = i + 1) begin rq[i] = lm[47-8*i -: 8]; rq[6+i] = 8'h30 + i; end
+                rq[12] = 8'h08; rq[13] = 8'h00; rq[14] = 8'h45; rq[15] = 0; rq[16] = (len - 14) >> 8; rq[17] = (len - 14) & 255;
+                rq[20] = 0; rq[21] = 0; rq[22] = 64; rq[23] = 17; rq[26] = 10; rq[27] = 20; rq[28] = 0; rq[29] = 9;
+                for (i = 0; i < 4; i = i + 1) rq[30+i] = li[31-8*i -: 8];
+                rq[34] = 8'h13; rq[35] = 8'h88; rq[36] = 0; rq[37] = 7; rq[38] = (pl + 8) >> 8; rq[39] = (pl + 8) & 255; rq[40] = 0; rq[41] = 0;
+            end
+            for (i = 0; i < len; i = i + 8) begin
+                qd = 0; qk = 0;
+                for (j = 0; j < 8; j = j + 1) if (i + j < len) begin qd[8*j +: 8] = rq[i+j]; qk[j] = 1'b1; end
+                qv <= 1'b1;  ql <= (i + 8 >= len);
+                @(posedge lclk);  while (!qr) @(posedge lclk);
+            end
+            qv <= 1'b0;  ql <= 1'b0;  nreq = nreq + 1;
+        end
+    endtask
+    initial forever begin @(posedge lclk); if (resp_on) begin send_req; repeat ($urandom_range(2, 300)) @(posedge lclk); end end
     link_port #(.SNAP_BITS(8)) port (.tx_clk(lclk), .tx_rst(lrst), .rx_clk(lclk), .rx_rst(lrst),
         .local_mac(48'h024B55000201), .local_ip(32'h0A140002),
-        .xgmii_txd(txd), .xgmii_txc(txc), .xgmii_rxd(64'h0707070707070707), .xgmii_rxc(8'hFF),
+        .xgmii_txd(txd), .xgmii_txc(txc), .xgmii_rxd(qxd), .xgmii_rxc(qxc),
         .st(), .st_tgl(), .act(),
         .a_tdata(ad), .a_tkeep(ak), .a_tvalid(av), .a_tready(ar), .a_tlast(al), .a_tuser(au),
         .r_tdata(), .r_tkeep(), .r_beat(), .r_tlast(), .r_tuser(), .r_tfirst(),
@@ -77,15 +118,18 @@ module tb_cttx;
             else fbyte = (k * 13 + i * 7 + 3) & 8'hFF;
         end
     endfunction
-    integer stall_k = -1, rst_k = -1;     // the frame the writer stalls in / is reset in
+    integer stall_k = -1, rst_k = -1, rstall = 0, nstalled = 0, st_at = 0, st_len = 0;     // the frame the writer stalls in / is reset in
     task write_frame(input integer k);
         integer i, j, len, b;  reg [63:0] w;  reg [7:0] kk;
         begin
             len = 58 + 32 * nmsg(k);
+            st_len = (rstall && $urandom_range(0, 3) == 0) ? ($urandom_range(0, 1) ? $urandom_range(1, 4) : $urandom_range(5, 60)) : 0;  st_at = $urandom_range(1, len / 8);
+            if (st_len > 0) nstalled = nstalled + 1;
             for (i = 0; i < len; i = i + 8) begin
                 w = 0;  kk = 0;
                 for (j = 0; j < 8; j = j + 1) if (i + j < len) begin w[8*j +: 8] = fbyte(k, i + j); kk[j] = 1'b1; end
                 if (k == stall_k && i == 64) begin wv <= 1'b0; repeat (40) @(posedge cclk); end
+                if (rstall && st_len > 0 && i == 8 * st_at) begin wv <= 1'b0; repeat (st_len) @(posedge cclk); end
                 if (k == rst_k && i == 64) begin
                     wv <= 1'b0;  crst <= 1'b1;  repeat (8) @(posedge cclk);  crst <= 1'b0;  repeat (8) @(posedge cclk);
                     i = len;                                     // the rest of this frame is gone
@@ -105,7 +149,8 @@ module tb_cttx;
         integer j, i, k, len, bad;
         for (j = 0; j < 8; j = j + 1) if (pk[j]) begin pb[plen] = pd[8*j +: 8]; plen = plen + 1; end
         if (pl) begin
-            if (pu) begin nbad = nbad + 1; end
+            if (pb[0] !== 8'h24) begin if (pu) nrepbad = nrepbad + 1; else nrep = nrep + 1; end
+            else if (pu) begin nbad = nbad + 1; end
             else begin
                 k = {pb[18], pb[19]};  len = 58 + 32 * nmsg(k);  bad = (plen != len);
                 for (i = 0; i < plen && !bad; i = i + 1) if (pb[i] !== fbyte(k, i)) bad = 1;
@@ -143,10 +188,22 @@ module tb_cttx;
         repeat (3000) @(posedge cclk);
         $display("mode %0d phase 3 (core reset in frame %0d): %0d good of 7 expected, %0d bad in total", mode, rst_k, ngood - n1, nbad);
         if (ngood - n1 != 7 || nbad != 2) begin err = err + 1; $display("FAIL phase 3"); end
+        // phase 4 (review): responder traffic (ARP, UDP echo up to 1400 B) mixed with aux frames
+        n1 = ngood;  a1 = naborts;  g = nbad;  resp_on = 1;
+        for (k = nfr + 16; k < nfr + 16 + 1500; k = k + 1) begin write_frame(k); if ($urandom_range(0, 9)) repeat ($urandom_range(20, 400)) @(posedge cclk); end
+        resp_on = 0;  repeat (4000) @(posedge cclk);
+        $display("mode %0d phase 4 (responder mix): aux %0d good of 1500, %0d bad, %0d aborts; requests %0d, replies good %0d bad %0d, RX FIFO overflows %0d", mode, ngood - n1, nbad - g, naborts - a1, nreq, nrep, nrepbad, novf);
+        if (ngood - n1 != 1500 || nbad != g || naborts != a1 || nrep != nreq || nrepbad != 0) begin err = err + 1; $display("FAIL phase 4"); end
+        // phase 5 (review): random writer stalls (1..60 cycles, any beat): good + bad = all, bad = aborts, good ones exact
+        n1 = ngood;  a1 = naborts;  g = nbad;  rstall = 1;
+        for (k = nfr + 1516; k < nfr + 1516 + 3000; k = k + 1) begin write_frame(k); if ($urandom_range(0, 2)) repeat ($urandom_range(1, 30)) @(posedge cclk); end
+        rstall = 0;  repeat (4000) @(posedge cclk);
+        $display("mode %0d phase 5 (random stalls): %0d frames, %0d stalled; %0d good, %0d bad, %0d aborts", mode, 3000, nstalled, ngood - n1, nbad - g, naborts - a1);
+        if ((ngood - n1) + (nbad - g) != 3000 || (nbad - g) != (naborts - a1) || (nbad - g) > nstalled) begin err = err + 1; $display("FAIL phase 5"); end
         if (err == 0) $display("PASS cttx mode %0d: %0d frames exact, stall and reset frames sent as bad frames", mode, ngood);
         else $display("FAIL cttx mode %0d: %0d errors", mode, err);
         $finish;
     end
     // a stuck path (e.g. a frame that never drains, so the writer waits for FIFO room) is a failure
-    initial begin #50_000_000; $display("FAIL cttx mode %0d: timeout (path stuck?)", mode); $finish; end
+    initial begin #400_000_000; $display("FAIL cttx mode %0d: timeout (path stuck?)", mode); $finish; end
 endmodule

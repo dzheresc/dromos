@@ -28,7 +28,8 @@ module ex_core (
     input  wire [4*64-1:0] r_tdata,
     input  wire [4*8-1:0]  r_tkeep,
     input  wire [3:0]   r_beat, r_tlast, r_tuser, r_tfirst,
-    input  wire [3:0]   lane_rxclk, lane_rxrst,  // the r_* tap's clock (cut-through: the MAC RX clock)
+    input  wire [3:0]   lane_rxclk, lane_rxrst,
+    input  wire [3:0]   lane_txufl,       // MAC TX underflow pulses (lane TX clock): counted with the gate aborts  // the r_* tap's clock (cut-through: the MAC RX clock)
     input  wire [4*64-1:0] r_ts,
     output wire [63:0]  ts_cyc,           // core cycle counter (to the MACs' RX timestamps)
     input  wire [4*80-1:0] addr_cfg,      // per lane {MAC, IP} (user clock, quasi-static)
@@ -194,7 +195,7 @@ module ex_core (
             .m_tdata(a_tdata[64*g +: 64]), .m_tkeep(a_tkeep[8*g +: 8]), .m_tvalid(a_tvalid[g]),
             .m_tready(a_tready[g]), .m_tlast(a_tlast[g]), .m_tuser(a_tuser[g]), .abort(ab));
         reg abt = 1'b0;
-        always @(posedge lane_txclk[g]) if (ab) abt <= ~abt;
+        always @(posedge lane_txclk[g]) if (ab | lane_txufl[g]) abt <= ~abt;   // one /E/ frame (gate or MAC)
         assign tx_abort_t[g] = abt;
     end endgenerate
     // gate aborts into the core clock (toggles: at most one per several lane cycles)

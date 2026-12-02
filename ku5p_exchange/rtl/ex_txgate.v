@@ -56,11 +56,11 @@ module ex_txgate #(
     wire [73:0] h2 = mem[rp[3:0] + 4'd2];
     // frame_beats / 32 + 1 <= IP total length[15:8] + 2 (= byte 16 + 2; frame bytes = total length + 14):
     // one add on 3 bits keeps the lane-clock logic shallow. Frames over 2 KB (byte 16 >= 8, never sent
-    // by ex_tx) simply wait for their last beat.
+    // by ex_tx) wait for their last beat or a full buffer (16 beats; so nothing can wait forever).
     wire [7:0]  len_hi = h2[7:0];                                 // frame byte 16
     wire [4:0]  need = PRE + 5'd2 + {2'b00, len_hi[2:0]};
     wire        go = ~act & ~fin & (cnt != 0) &
-                     ((nlast != 0) | ((cnt >= 5'd3) & (len_hi[7:3] == 5'd0) & (cnt >= need)));
+                     ((nlast != 0) | (cnt == 5'd16) | ((cnt >= 5'd3) & (len_hi[7:3] == 5'd0) & (cnt >= need)));
     wire        run = act | go;
     assign      dry = act & (cnt == 0);   // started and nothing to send: end it with an error beat
 

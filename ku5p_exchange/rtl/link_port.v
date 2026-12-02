@@ -34,6 +34,7 @@ module link_port #(
     output wire        r_tlast,
     output wire        r_tuser,
     output wire        r_tfirst,
+    output wire        tx_ufl,            // the MAC's TX ran dry mid-frame and sent it with /E/ (tx_clk pulse)
     // ku5p_exchange: RX timestamps. ts_clk/ts_cyc = the core clock and its cycle counter; r_ts
     // (with the r_* tap) = ts_cyc at the frame's first beat in the MAC RX (rx_clk)
     input  wire        ts_clk,
@@ -73,7 +74,7 @@ module link_port #(
         .rx_axis_tready(rxr), .rx_axis_tlast(rxl), .rx_axis_tuser(rxu_ts),
         .rx_raw_tdata(rwd), .rx_raw_tkeep(rwk), .rx_raw_tvalid(rwv), .rx_raw_tlast(rwl), .rx_raw_tuser(rwu),
         .xgmii_rxd(xgmii_rxd), .xgmii_rxc(xgmii_rxc), .xgmii_txd(xgmii_txd), .xgmii_txc(xgmii_txc),
-        .tx_error_underflow(), .tx_fifo_overflow(), .tx_fifo_bad_frame(), .tx_fifo_good_frame(),
+        .tx_error_underflow(tx_ufl), .tx_fifo_overflow(), .tx_fifo_bad_frame(), .tx_fifo_good_frame(),
         .rx_error_bad_frame(e_bad), .rx_error_bad_fcs(e_fcs), .rx_fifo_overflow(e_ovf),
         .rx_fifo_bad_frame(), .rx_fifo_good_frame(e_good),
         .ptp_ts_96(ts_cyc), .ptp_ts_step(1'b0),

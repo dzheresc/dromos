@@ -17,7 +17,7 @@ module tb_p90;
     localparam [79:0] ADDR2 = {48'h02_4B_55_00_03_01, 32'h0A1E0001};
     localparam [79:0] ADDR3 = {48'h02_4B_55_00_04_01, 32'h0A280001};
     wire [4*80-1:0] addr_cfg = {ADDR3, ADDR2, ADDR1, ADDR0};
-    wire [3:0]   av, ar, al, au, rb, rl, ru, rf;  wire [255:0] ad, rd, rts;  wire [31:0] ak, rk;  wire [63:0] ts_cyc;
+    wire [3:0]   av, ar, al, au, rb, rl, ru, rf, uf;  wire [255:0] ad, rd, rts;  wire [31:0] ak, rk;  wire [63:0] ts_cyc;
     wire [4*256-1:0] port_st;
     wire core_clk;
     // peer TX (TB -> our RX) and RX (our TX -> TB)
@@ -37,7 +37,7 @@ module tb_p90;
 `endif
             .r_tdata(rd[64*g +: 64]), .r_tkeep(rk[8*g +: 8]), .r_beat(rb[g]), .r_tlast(rl[g]), .r_tuser(ru[g]),
 `ifdef CT
-            .r_tfirst(rf[g]),
+            .r_tfirst(rf[g]), .tx_ufl(uf[g]),
 `endif
             .ts_clk(core_clk), .ts_cyc(ts_cyc), .r_ts(rts[64*g +: 64]));
         axis_xgmii_tx_64 ptx (.clk(lclk[g]), .rst(lrst),
@@ -57,7 +57,7 @@ module tb_p90;
     ex_core dut (.freerun(freerun), .por_async(urst), .core_clk(core_clk), .core_locked(),
         .lane_txclk(lclk), .lane_txrst({4{lrst}}),
 `ifdef CT
-        .lane_rxclk(lclk), .lane_rxrst({4{lrst}}), .r_tfirst(rf), .a_tuser(au),
+        .lane_rxclk(lclk), .lane_rxrst({4{lrst}}), .r_tfirst(rf), .lane_txufl(uf), .a_tuser(au),
 `endif
         .a_tdata(ad), .a_tkeep(ak), .a_tvalid(av), .a_tready(ar), .a_tlast(al),
         .r_tdata(rd), .r_tkeep(rk), .r_beat(rb), .r_tlast(rl), .r_tuser(ru), .r_ts(rts),
