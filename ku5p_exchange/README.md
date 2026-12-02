@@ -241,6 +241,10 @@ first beat of the OE frame into the lane's TX FIFO, core cycles; and XGMII /S/ o
   silently, as before: there is no record, and the MAC counts it (LANE_FCS). A frame cut off by an RX
   reset is rolled back when the next frame's first beat arrives (`r_tfirst`). The responder still uses
   the frame FIFO.
+- **RX reset window.** The lane->core FIFO (`rtl/ex_rxcdc.v`) writes whole frames only. A frame that starts
+  while the FIFO is in reset or reset-busy (just after a lane RX reset) is not written at all; before
+  this fix its head was lost and its tail could be glued onto a frame cut off by the same reset (in
+  7d1747f / 2636a16). tb_rxrst covers it; the ungated FIFO and a per-beat-only gate both FAIL it.
 - **1-cycle merge.** ex_merge pops combinationally and admits the next datagram's header right after the
   last message, so it takes one entry per cycle (it was 2). Its decisions are unchanged: tb_mergeq shows
   identical output streams.
