@@ -237,6 +237,24 @@ Not changed, and still the largest items:
 - the lane RX FIFO crossing, about 48 ns;
 - the MAC TX frame FIFO plus the TX MAC, about 145 ns from the TX FIFO first beat to /S/ out.
 
+**OE datagram close (tb_p90).** An OE datagram now also ends in the first cycle with no OE word (ex_tap
+`bo_close`). Before, it ended only at the engine's `last` or at the next word for another session.
+- **Why.** In the HW tail, the second of two back-to-back trader IOCs had its 'A' wait for the
+  engine's next OE word, about 15 cycles, and then for an MD copy that ex_tx started meanwhile. The p90
+  of 'A' to the trader is the second-of-double class: 8.8 % of trader orders on c29443f, 13.1 % on the
+  cut-through build.
+- **Effect** in tb_p90, aux in core cycles (before -> after):
+  - single IOC: 'A' 55 -> 53, 'E' to the trader 104 -> 83;
+  - double: A1 / E1 / A2 / E2 = 55 / 104 / 124 / 156 -> 53 / 83 / 84 / 114.
+  - tb_ex: fills 'E' 89 / 104 -> 68 / 83.
+- **Unchanged.** Words the engine streams back to back still share a datagram, the session seq stays
+  contiguous (it is assigned at send), and MD is untouched.
+- **Not done.** A TX path per lane would take the double's A2 to about 80, deferred. The engine's
+  serial processing (HLS) sets the floor.
+- **Running it.** `run_sim.sh tb_p90` (not in the default list), with `+RSTEP=`, `+RMAX=`, `+TWO`
+  (the double) and `+TRACE` (timeline) as XSIM_ARGS `-testplusarg`s. P90DEFS="" runs it on a c29443f
+  tree.
+
 The core clock and the lane TX clocks come from the same QSFP oscillator. So a cut-through TX FIFO,
 with no frame store, could save most of the frame time there, but only if ex_tx is shown to write
 frames without gaps. Outputs caused by a CTRL input (CLEAR's 'C' 'K') have aux 0.

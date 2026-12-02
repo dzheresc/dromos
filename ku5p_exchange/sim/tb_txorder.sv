@@ -27,7 +27,7 @@ module tb_txorder;
     localparam [96:0] D1 = {1'b1, 48'h024B3700006E, 32'h0A140001, 16'd9100};
     localparam [96:0] D2 = {1'b1, 48'h248A076E19B0, 32'h0A1E0002, 16'd9100};
     ex_tx dut (.clk(clk), .rst(rst), .now_cyc(now), .now_ns(now * 6),
-        .bo_valid(bo_valid), .bo_data(bo_data), .bo_dg(bo_dg), .bo_ready(bo_ready),
+        .bo_valid(bo_valid), .bo_data(bo_data), .bo_dg(bo_dg), .bo_close(1'b0), .bo_ready(bo_ready),
         .bm_valid(bm_valid), .bm_data(bm_data), .bm_dg(bm_dg), .bm_ready(bm_ready),
         .s_idx(s_idx), .s_addr(s_addr), .clr_done(), .t_idx(t_idx), .t_cyc(64'd0),
         .lane_addr({4{80'h024B55000001_0A000001}}), .md_dst({97'd0, D2, D1, 97'd0}),

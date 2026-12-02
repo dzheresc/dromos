@@ -30,6 +30,7 @@ module ex_tx (
     input  wire         bo_valid,
     input  wire [277:0] bo_data,
     input  wire [16:0]  bo_dg,
+    input  wire         bo_close,         // ex_tap: the open OE datagram ends now (no OE word this cycle)
     output wire         bo_ready,
     input  wire         bm_valid,
     input  wire [258:0] bm_data,
@@ -122,6 +123,12 @@ module ex_tx (
                 end
             end
         end
+        // the tap closes an open OE datagram in a cycle without an OE word (never together with one)
+        if (bo_close && o_open && !(bo_valid && bo_ready)) begin
+            o_full[o_wb] <= 1'b1;  o_cnt[o_wb] <= o_n;  o_ss[o_wb] <= o_sess;
+            o_did[o_wb] <= o_id;   o_e[o_wb] <= o_eid;  o_wb <= ~o_wb;
+            o_open <= 1'b0;  o_n <= 6'd0;
+        end
         // ---- MD word ----
         if (bm_valid && bm_ready) begin
             if (bm_data[258]) begin
@@ -162,7 +169,7 @@ module ex_tx (
         begin : ord
             reg c_old, c_new;  reg [5:0] nn;
             nn    = bo_dg[16] ? 6'd0 : o_n;
-            c_old = bo_valid & bo_ready & o_open & (bo_data[261] | bo_dg[16]);
+            c_old = o_open & ((bo_valid & bo_ready & (bo_data[261] | bo_dg[16])) | (bo_close & ~(bo_valid & bo_ready)));
             c_new = bo_valid & bo_ready & ~bo_data[261] & (bo_data[260] | nn == 6'd39);
             if (c_old & c_new) o_first <= o_wb;
             else if (c_old) o_first <= (o_full[~o_wb] & ~(f_done_o & f_buf == ~o_wb)) ? ~o_wb : o_wb;

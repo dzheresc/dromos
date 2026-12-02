@@ -32,6 +32,7 @@ R=../rtl; E=../rtl/verilog-ethernet; H=../hls/match_engine/work/hls/impl/ip/hdl/
 f=0
 for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut tb_mergeq tb_pcie tb_reboot tb_ex tb_model}; do
   echo "== $tb"
+  DEFS=""
   case $tb in
     tb_lfifo) SRC="tb_lfifo.sv $R/ex_lfifo.v" ;;
     tb_logdrop) SRC="tb_logdrop.sv $R/ex_rx.v $R/ex_log.v $R/ex_lfifo.v $V/../data/verilog/src/glbl.v" ;;
@@ -39,6 +40,14 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut 
     tb_rxwd) SRC="tb_rxwd.sv $R/rx_lock_wd.v" ;;
     tb_logdma) SRC="tb_logdma.sv $R/ex_log.v $R/ex_logdma.v $R/ex_lfifo.v $V/../data/verilog/src/glbl.v" ;;
     tb_front) SRC="tb_front.sv $R/ex_rx.v $R/ex_merge.v" ;;
+    tb_p90)   # not in the default list (long): the trader-order latency sweep, ex_tx OE vs MD
+      [ -d "$H" ] || { echo "run_sim: FAIL tb_p90 (no HLS IP in $H)"; f=1; continue; }
+      cp $H/*.dat . 2>/dev/null || true
+      DEFS="${P90DEFS--d CT}"
+      SRC="tb_p90.sv $R/ex_core.v $R/ex_rx.v $R/ex_merge.v $R/ex_tap.v $R/ex_tx.v $R/ex_log.v $R/ex_regs.v $R/ex_lfifo.v
+           $R/link_port.v $R/echo_core.v $E/eth_mac_10g_fifo.v $E/eth_mac_10g.v $E/axis_xgmii_rx_64.v $E/axis_xgmii_tx_64.v
+           $E/lfsr.v $E/axis_fifo.v $E/axis_async_fifo.v $E/axis_async_fifo_adapter.v $E/axis_adapter.v $E/ptp_clock_cdc.v
+           $H/*.v $V/../data/verilog/src/glbl.v" ;;
     tb_cut) SRC="tb_cut.sv $R/ex_rx.v $R/ex_merge.v" ;;
     tb_mergeq) SRC="tb_mergeq.sv ex_merge_base.v $R/ex_merge.v" ;;
     tb_ex)
@@ -63,9 +72,9 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut 
     *) echo "unknown $tb"; exit 2 ;;
   esac
   SV=-sv; [ $tb = tb_reboot ] && SV=""                      # as in ku5p_pcie: plain Verilog
-  $V/xvlog $SV -i $R $SRC > xvlog.out 2>&1 || { grep -E "ERROR" xvlog.out | head; exit 1; }
+  $V/xvlog $SV $DEFS -i $R $SRC > xvlog.out 2>&1 || { grep -E "ERROR" xvlog.out | head; exit 1; }
   top=$tb; [ $tb = tb_pcie ] && top=tb
-  G=""; [ $tb = tb_ex -o $tb = tb_pcie -o $tb = tb_model -o $tb = tb_logdrop -o $tb = tb_logdma ] && G=glbl
+  G=""; [ $tb = tb_p90 -o $tb = tb_ex -o $tb = tb_pcie -o $tb = tb_model -o $tb = tb_logdrop -o $tb = tb_logdma ] && G=glbl
   L="-L unisims_ver -L xpm"; [ $tb = tb_reboot ] && L=""     # tb_reboot has its own ICAPE3 stub
   $V/xelab -debug off $L $top $G -s $tb > xelab.out 2>&1 || { grep -E "ERROR" xelab.out | head; exit 1; }
   rc=0; $V/xsim $tb -R ${XSIM_ARGS:-} > xsim.out 2>&1 || rc=$?

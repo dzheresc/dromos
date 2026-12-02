@@ -16,8 +16,11 @@
 // id at its first message, an output datagram's id at its first word. The tap also decides the
 // output datagram boundaries, so copies carry the id of the datagram they will go out in, and
 // the back end follows the flags it gets with each word:
-//   OE: a datagram is a run of words for one session, ended by `last`, 40 messages, or the next
-//       word's session differing (the engine sends `last` at the end of every input's outputs)
+//   OE: a datagram is a run of words for one session, ended by `last`, 40 messages, the next
+//       word's session differing (the engine sends `last` at the end of every input's outputs), or
+//       a cycle with no OE word (bo_close): an OE word is not held waiting for one that may follow
+//       later (a second order's 'A' waited for the next OE word, ~15 cycles, tb_p90). Words the
+//       engine streams back to back still share a datagram.
 //   MD: a run ended by `last` or 40 messages; snapshot words form their own datagram.
 // The engine's own dgram_id tag (from the merge) is an internal key: the RX cycle of each input is
 // kept by it (256 entries) for the back end's latency (t_idx / t_cyc).
@@ -44,6 +47,7 @@ module ex_tap (
     output wire         bo_valid,
     output wire [277:0] bo_data,
     output wire [16:0]  bo_dg,        // [15:0] output dgram id [16] first word of an output datagram
+    output wire         bo_close,     // the open OE datagram ends in this cycle (no OE word in it)
     input  wire         bo_ready,
     // engine md_out -> tap -> back end
     input  wire         em_valid,
@@ -108,6 +112,7 @@ module ex_tap (
     reg         md_open = 1'b0;   reg md_snap = 1'b0;        reg [5:0] md_n = 6'd0;  reg [15:0] md_id = 16'd0;
     wire        eo_epoch = eo_data[261];
     wire        eo_new = ~oe_open | (eo_data[259:256] != oe_sess);
+    assign bo_close = oe_open & ~g_eo;
     wire        em_epoch = em_data[258];
     wire        em_new = ~md_open | (em_data[257] != md_snap);
     // ids: a new datagram (input or output) takes dgram_id + 1; at most one per cycle by the grants
@@ -196,6 +201,7 @@ module ex_tap (
             rec_data <= el_data;
         end
 
+        if (bo_close) oe_open <= 1'b0;
         if (rst) begin
             hdr_done <= 1'b0;  oe_open <= 1'b0;  md_open <= 1'b0;  dgram_id <= 16'd0;  rec_valid <= 1'b0;
         end

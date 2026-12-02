@@ -137,7 +137,7 @@ module ex_core (
     wire         eo_v, eo_r;  wire [279:0] eo_d;
     wire         em_v, em_r;  wire [263:0] em_d;
     wire         el_v, el_r;  wire [511:0] el_d;
-    wire         bo_v, bo_r;  wire [277:0] bo_d;  wire [16:0] bo_g;
+    wire         bo_v, bo_r, bo_c;  wire [277:0] bo_d;  wire [16:0] bo_g;
     wire         bm_v, bm_r;  wire [258:0] bm_d;  wire [16:0] bm_g;
     wire         tap_v;  wire [511:0] tap_d;  wire tap_room;
     wire [7:0]   t_idx;  wire [63:0] t_cyc;
@@ -147,7 +147,7 @@ module ex_core (
         .h_valid(hv), .h_data(hd), .h_pop(hpop),
         .e_valid(ei_v), .e_data(ei_d), .e_ready(ei_r),
         .eo_valid(eo_v), .eo_data(eo_d[277:0]), .eo_ready(eo_r),
-        .bo_valid(bo_v), .bo_data(bo_d), .bo_dg(bo_g), .bo_ready(bo_r),
+        .bo_valid(bo_v), .bo_data(bo_d), .bo_dg(bo_g), .bo_close(bo_c), .bo_ready(bo_r),
         .em_valid(em_v), .em_data(em_d[258:0]), .em_ready(em_r),
         .bm_valid(bm_v), .bm_data(bm_d), .bm_dg(bm_g), .bm_ready(bm_r),
         .el_valid(el_v), .el_data(el_d), .el_ready(el_r),
@@ -175,7 +175,7 @@ module ex_core (
     wire [7:0]   oe_epoch, md_epoch;  wire [31:0] md_seq;  wire [3:0] lane_tx;  wire dg_out;
     wire [4*97-1:0] md_dst;
     ex_tx u_tx (.clk(clk), .rst(rst), .now_cyc(now_cyc), .now_ns(now_ns),
-        .bo_valid(bo_v), .bo_data(bo_d), .bo_dg(bo_g), .bo_ready(bo_r),
+        .bo_valid(bo_v), .bo_data(bo_d), .bo_dg(bo_g), .bo_close(bo_c), .bo_ready(bo_r),
         .bm_valid(bm_v), .bm_data(bm_d), .bm_dg(bm_g), .bm_ready(bm_r),
         .s_idx(sidx_tx), .s_addr(saddr_tx), .clr_done(clr_done),
         .t_idx(t_idx), .t_cyc(t_cyc), .lane_addr(lane_addr), .md_dst(md_dst),
