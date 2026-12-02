@@ -224,6 +224,14 @@ module tb_spec #(parameter integer HLS = 0);
     endtask
 
     int t_dec0;
+    // dgram ids: an injected 'C' takes its id only in a cycle where tr_rx and tr_tx take none (its id is idc)
+    int n_inj_defer = 0, n_inj_forced = 0;  bit forcing = 0;
+    always @(posedge clk) if (!rst) begin
+        if (shell.inj_id_req & (shell.rx_id_req | shell.tx_id_req)) fail("an injected 'C' took a dgram id in the same cycle as RX / TX");
+        if (shell.inj_v & (shell.b_left == 0) & (shell.rx_id_may | shell.tx_id_may)) begin
+            if (forcing) n_inj_forced++; else n_inj_defer++;
+        end
+    end
     always @(posedge clk) if (!rst && 8'(shell.u_rx.wp - shell.u_rx.rp) > 128)
         fail($sformatf("RX buffer holds %0d entries (> 128)", 8'(shell.u_rx.wp - shell.u_rx.rp)));
 `ifdef DBG
@@ -454,6 +462,34 @@ module tb_spec #(parameter integer HLS = 0);
             end
         end
 
+        // ---- injection deferral: (a) tr_rx's id_may forced high for a while, so a 'C' waits while datagrams flow
+        //      past it, then goes in; (b) back-to-back bad / good datagrams, so the 'C' of each abort meets the
+        //      next frame's id cycles for real. Ids and the 'C' order are checked on the whole log at the end ----
+        begin
+            automatic bq_t m[$], m1[$];  int a0;
+            forcing = 1;  force shell.rx_id_may = 1'b1;
+            m.push_back(fire(0));
+            bad_dgram(md_f(m, md_seq), 0, 1, 0, 1, "deferred C: bad FCS", 1);
+            if (shell.inj_v !== 1'b1) fail("deferred C: no 'C' waiting");
+            good_fire(1, "deferred C: a datagram past the waiting 'C'");
+            release shell.rx_id_may;  forcing = 0;
+            #2000;
+            if (shell.inj_v !== 1'b0) fail("deferred C: the 'C' did not go in after the release");
+            good_fire(0, "after the deferred C");
+            for (int i = 0; i < 20; i++) begin
+                m = {};  m.push_back(fire(i % 2));  m1 = {};  m1.push_back(quiet(2 + i % 2));
+                a0 = shell.n_abort;
+                send(md_f(m, md_seq), 0, 1, i % 4);           // bad, then 0..3 idle cycles
+                send(md_f(m1, md_seq), 0, 0, 8);  md_seq += 1;
+                collect(g, k);
+                if (g != 0) fail("back-to-back deferral: an intact order from a failed datagram");
+                tok += shell.n_abort - a0;  n_aborts_exp += shell.n_abort - a0;  n_rb_exp++;
+            end
+            #5000;
+            good_fire(0, "after the back-to-back deferral stream");
+            good_fire(1, "after the back-to-back deferral stream");
+        end
+
         // ---- late verdict: the order started early (its datagram <= 6 beats from the end), then the frame
         //      stalls; on its last beat the verdict is still pending, so it is killed although the datagram
         //      then ends good (no rollback); the core gets its 'C' ----
@@ -528,6 +564,26 @@ module tb_spec #(parameter integer HLS = 0);
                     end
                 end
                 if (nbad) fail($sformatf("log: %0d datagram structure errors (interleaved input records)", nbad));
+            end
+            // every dgram id taken (header records 0x05 code 1 in / 2 out / 3 synthetic) exactly once, 1..N without
+            // a gap; the synthetic 'C's reach the core in the order of their 0x0122 records (same tokens)
+            begin
+                bit seen [int];  int mx = 0, ndup = 0;  int ab_tok[$], c_tok[$];
+                foreach (logq[i]) begin
+                    rec_t x = logq[i];
+                    if (x[79:72] == 8'h05) begin
+                        if (seen.exists(x[127:112])) ndup++;
+                        seen[x[127:112]] = 1;  if (x[127:112] > mx) mx = x[127:112];
+                    end
+                    if (x[79:72] == 8'h30 && x[111:96] == 16'h0122) ab_tok.push_back(x[351:320]);
+                    if (x[79:72] == 8'h01 && x[263:256] == "C" && x[271:264] == "V") c_tok.push_back(x[351:320]);
+                end
+                for (int d = 1; d <= mx; d++) if (!seen.exists(d)) $display("  dgram id %0d: no header record", d);
+                if (ndup || seen.size() != mx) fail($sformatf("dgram ids: %0d duplicates, %0d distinct, max %0d", ndup, seen.size(), mx));
+                if (ab_tok != c_tok) fail("synthetic 'C' tokens not in the order of the abort records");
+                $display("dgram ids: %0d, 1..%0d each once; %0d synthetic 'C's in abort order; injection deferred %0d cycles (+%0d forced)",
+                         seen.size(), mx, c_tok.size(), n_inj_defer, n_inj_forced);
+                if (n_inj_forced == 0) fail("the forced injection deferral never happened");
             end
         end
         repeat (2 * 4096 + 200) @(posedge clk);

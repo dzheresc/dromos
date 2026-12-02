@@ -20,7 +20,7 @@ for mode in ${1:-stub hls}; do
     /opt/Xilinx/Vivado/2024.2/data/verilog/src/glbl.v > xvlog_spec.out 2>&1 || { cat xvlog_spec.out; echo "run_spec: FAIL $mode (xvlog)"; f=1; continue; }
   $V/xelab -debug off -L xpm -generic_top "HLS=$G" tb_spec glbl -s tb_spec > xelab_spec.out 2>&1 || { cat xelab_spec.out; echo "run_spec: FAIL $mode (xelab)"; f=1; continue; }
   rc=0; $V/xsim tb_spec -R > xsim_spec_$mode.out 2>&1 || rc=$?
-  grep -E "^(log:|orders:|FAIL|TEST)" xsim_spec_$mode.out
+  grep -E "^(log:|orders:|dgram ids:|FAIL|TEST)" xsim_spec_$mode.out
   if [ $rc -eq 0 ] && grep -q "TEST PASSED" xsim_spec_$mode.out && ! grep -Eq "^(ERROR|FATAL|Fatal|Error|FAIL)" xsim_spec_$mode.out; then
     echo "run_spec: PASS $mode"
   else

@@ -57,6 +57,7 @@ module tr_rx #(
     input  wire         e_pop,
     // datagram id: one is taken in the cycle id_req is high
     output wire         id_req,
+    output wire         id_may,          // id_req may be high this cycle (registered terms only; a superset)
     input  wire [15:0]  id_in,
     // error / state log records (kind 0x30 / 0x20): at most one per frame, two for a failed speculative
     // datagram (its drop record, then 0x0121)
@@ -459,6 +460,7 @@ module tr_rx #(
 
     // a dgram id for: a held datagram's commit, a speculative header (beat 8), a rollback marker
     assign id_req = (cm & ~cm_spec & ~o_dup) | spec_go | (mk == 2'd1);
+    assign id_may = cm | (mk == 2'd1) | (s_valid & (b == 11'd8));
 
     function [15:0] cm_ep_flags(input [7:0] ep, input snap, input gap, input ech);
         cm_ep_flags = {ep, 2'b00, snap, ech, gap, 2'b00, 1'b1};

@@ -189,6 +189,12 @@ held until the FCS (they carry fills; nothing to gain for t2t).
   T2T stats or histogram (t2t is reported on the frame's last beat), but ORDERS counts it (frames started).
   Counters: 0xFD4 SPEC_ROLLBACKS, 0xFD8 SPEC_ABORTS. simcheck counts both (trader.spec_rollbacks / spec_aborts),
   keeps killed orders out of tick-to-trade and takes the 'V' cancel out of the RTT.
+- **Dgram ids.** An injected 'C' takes its id only in a cycle where neither tr_rx nor tr_tx can take one (their
+  `id_may`, from registers), so its id is the counter itself (no adder behind the OE seq compare: that was the
+  txclk2 worst path at a56f182, +0.004 ns). A speculative datagram that failed before any message reached the core
+  still gets its header record (logged when its marker pops), so every id taken has exactly one header record.
+  tb_spec checks both on the whole log (ids 1..N once each, the 'C's in the order of their 0x0122 records), with
+  the injection forced to wait and in a back-to-back bad / good stream.
 - **On the wire.** A killed frame ends in an error block (/E/): the exchange's MAC drops it as a bad frame, and
   its PCS counts one bad block / sequence error per kill (`sim/tb_wire.sv`, run from run_spec.sh). Far below the
   RX watchdog's threshold (1023 bad blocks in 125 us).

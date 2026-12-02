@@ -94,11 +94,13 @@ module tr_shell #(
         .valid(pf_valid), .q(pf_q), .pop(pf_ready));
 
     // ---------------- dgram ids ----------------
-    wire        rx_id_req, tx_id_req, inj_id_req;
+    wire        rx_id_req, tx_id_req, inj_id_req, rx_id_may, tx_id_may;
     reg  [15:0] idc = 16'd1;
     wire [15:0] rx_id = idc;
     wire [15:0] tx_id = idc + rx_id_req;
-    wire [15:0] inj_id = idc + rx_id_req + tx_id_req;
+    // an injected 'C' takes its id only in a cycle where neither tr_rx nor tr_tx can take one (their id_may,
+    // from registers), so its id is idc itself: no adder on the OE seq compare -> rx_id_req path into the log
+    wire [15:0] inj_id = idc;
     always @(posedge clk) begin
         idc <= idc + rx_id_req + tx_id_req + inj_id_req;
         if (rst) idc <= 16'd1;
@@ -121,7 +123,7 @@ module tr_shell #(
         .clk(clk), .rst(rst), .now_cyc(now_cyc), .now_ns(now_ns),
         .s_valid(rb_valid), .s_data(rb_data), .s_keep(rb_keep), .s_last(rb_last), .s_user(rb_user),
         .e_valid(e_valid), .e_data(e_data), .e_pop(e_pop),
-        .id_req(rx_id_req), .id_in(rx_id),
+        .id_req(rx_id_req), .id_may(rx_id_may), .id_in(rx_id),
         .lg_push(rx_lg_push), .lg_rec(rx_lg_rec), .lg_room(lp_room[4]),
         .ev_md(ev_md), .ev_oe(ev_oe), .ev_drop(ev_drop), .ev_gap(ev_gap), .ev_epoch(ev_epoch),
         .ev_nmsg(ev_nmsg),
@@ -147,7 +149,7 @@ module tr_shell #(
     wire         inj_v, inj_room;  wire [255:0] inj_q;
     tr_lfifo #(.W(256), .AW(2)) u_inj (.clk(clk), .rst(rst), .push(sc_v), .d(sc_msg), .room(), .room2(inj_room),
         .valid(inj_v), .q(inj_q), .pop(inj_id_req));
-    wire         inj_sel = inj_v & (b_left == 6'd0);
+    wire         inj_sel = inj_v & (b_left == 6'd0) & ~rx_id_may & ~tx_id_may;
     wire [15:0]  c_flags = inj_sel ? 16'h0006 :          // OE, first and last
                            b_flags & ~(b_first ? 16'h0000 : 16'h0018) | {13'd0, b_left == 6'd1, b_first, 1'b0};
     wire         b_md = b_flags[0];
@@ -160,15 +162,20 @@ module tr_shell #(
     wire [127:0] c_tag = inj_sel ? {now_cyc, 32'd0, 16'd0, inj_id} : b_tag;
     wire [8:0]   c_dep = inj_sel ? 9'd0 : b_dep;
     wire         h_room = lp_room[0];       // header of an empty datagram
-    assign e_pop = (c_acc & ~inj_sel) | (e_valid & e_hdr & ~inj_sel & (e_data[21:16] != 6'd0 || h_room));
+    // orphan: a speculative datagram that failed before any of its messages reached the core (its header
+    // record goes with its first message, so none was written): logged when the next header (its rollback
+    // marker) pops, so every dgram id taken has its header record
+    wire         orph = b_first & (b_left != 6'd0);
+    wire         hsel = e_hdr & ~orph;      // header record fields: the entry at the head, else the current datagram
+    assign e_pop = (c_acc & ~inj_sel) | (e_valid & e_hdr & ~inj_sel & ((e_data[21:16] != 6'd0 & ~orph) || h_room));
     // header record: code 1 (in), 3 for a synthetic datagram (the rollback marker, an injected 'C')
-    wire         hr_synth = inj_sel | (e_hdr ? e_data[262] : b_flags[6]);
+    wire         hr_synth = inj_sel | (hsel ? e_data[262] : b_flags[6]);
     wire [127:0] inj_hdr = {now_ns[47:0], 8'd0, 8'd0, 32'd0, 8'd2, 8'd1, 16'h454F};
     wire [511:0] hdr_rec = lrec(64'd0, K_HDR, hr_synth ? H_SYNTH : H_IN,
-                                inj_sel ? inj_id : e_hdr ? e_data[255:240] : b_tag[15:0],
-                                inj_sel ? 32'd0 : e_hdr ? e_data[223:192] : b_tag[63:32],
-                                inj_sel ? 16'd0 : e_hdr ? e_data[239:224] : b_tag[31:16], 32'd0,
-                                {128'd0, inj_sel ? inj_hdr : e_hdr ? e_data[127:0] : b_hdr});
+                                inj_sel ? inj_id : hsel ? e_data[255:240] : b_tag[15:0],
+                                inj_sel ? 32'd0 : hsel ? e_data[223:192] : b_tag[63:32],
+                                inj_sel ? 16'd0 : hsel ? e_data[239:224] : b_tag[31:16], 32'd0,
+                                {128'd0, inj_sel ? inj_hdr : hsel ? e_data[127:0] : b_hdr});
     wire [511:0] msg_rec = lrec(64'd0, (b_md & ~inj_sel) ? K_MD_IN : K_OE_IN, 16'd0, c_tag[15:0], c_tag[63:32],
                                 c_tag[31:16], 32'd0, c_msg);
     reg  [31:0]  n_fills = 0, n_rejects = 0, n_fillqty = 0;
@@ -238,7 +245,7 @@ module tr_shell #(
         .o_valid(o_valid & ~p_kill), .o_ready(t_ready), .o_msg(o_msg), .o_aux(o_aux), .o_auxv(o_auxv), .o_dep(o_dep),
         .q_dep(q_dep), .q_go(q_go), .q_bad(q_bad), .q_good(q_good), .kill(p_kill),
         .m_valid(ot_valid), .m_data(ot_data), .m_keep(ot_keep), .m_last(ot_last), .m_user(ot_user), .m_ready(ot_ready),
-        .id_req(tx_id_req), .id_in(tx_id),
+        .id_req(tx_id_req), .id_may(tx_id_may), .id_in(tx_id),
         .lg_push(tx_lg_push), .lg_rec(tx_lg_rec), .lg_room(lp_room[3]),
         .t2t_v(t2t_v), .t2t(t2t), .ev_tx(ev_tx),
         .sc_v(sc_v), .sc_msg(sc_msg), .sc_room(inj_room), .ev_abort(ev_abort)
@@ -425,7 +432,7 @@ module tr_shell #(
 
     // log ports 0..4
     always @* begin
-        lp_push[0] = c_acc | (e_valid & e_hdr & e_pop & (e_data[21:16] == 6'd0));
+        lp_push[0] = c_acc | (e_valid & e_hdr & e_pop & ~inj_sel & (e_data[21:16] == 6'd0 || orph));
         lp_rec[0 +: 513] = c_acc ? ((b_first | inj_sel) ? {1'b1, hdr_rec} : {1'b0, msg_rec}) : {1'b0, hdr_rec};
         lp_push[1] = c_acc & (b_first | inj_sel);
         lp_rec[513 +: 513] = {1'b0, msg_rec};

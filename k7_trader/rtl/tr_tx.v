@@ -50,6 +50,7 @@ module tr_tx #(
     input  wire         m_ready,
     // dgram id, taken while id_req is high
     output wire         id_req,
+    output wire         id_may,          // id_req may be high this cycle (a superset, from registers)
     input  wire [15:0]  id_in,
     // log records
     output reg          lg_push = 1'b0,
@@ -103,6 +104,7 @@ module tr_tx #(
     assign m_user  = (w == 4'd11) & kill_q;
     wire   go      = busy & m_ready;
     assign id_req  = go & (w == 4'd0);
+    assign id_may  = busy & (w == 4'd0);
     wire   take    = o_valid & o_ready;
     wire   drop    = pend & (q_bad | (pcnt == TMO) | kill);   // datagram failed, no verdict in time, KILL
     reg         t2t_p = 1'b0;           // t2t of the frame on the wire, reported at its last beat if not killed
