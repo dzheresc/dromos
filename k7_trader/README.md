@@ -6,8 +6,8 @@ Status: phase 4, the RTL shell with the HLS `strategy` core (`rtl/tr_strat_hls.v
 default); `rtl/tr_strat_stub.v` stays as the `HLS_CORE=0` alternative. Simulation PASS in both modes
 (`sim/run_sim.sh`). Accepted on hardware 2026-12-01 with ku5p_exchange 8fe46a0 (TRADER_PORT=A, the K7 on
 KU5P lane 1): tick-to-trade 230 / 243 / 346 / 352 ns min / p50 / p99 / max in the 10-minute 20k msg/s soak. **In
-the K7 flash since 2026-12-01** (8b68e01, VERSION 0x00110001), so `fpgaflash -b k7 reboot` brings back a freshly
-reset trader. The previous flash (k7_link heartbeat, 0x00050001) is backed up on oldgamer in `~/flash_backups/`.
+the K7 flash since 2026-12-02: 80a56fc, VERSION 0x00110002, with FCS speculation** (before: 8b68e01, 0x00110001,
+2026-12-01), so `fpgaflash -b k7 reboot` brings back a freshly reset trader; hardware results in "FCS speculation". The previous flash (k7_link heartbeat, 0x00050001) is backed up on oldgamer in `~/flash_backups/`.
 The build notes below are history from the bring-up.
 
 Build 2026-11-30 of main 99323a3 + this branch, core 241e503 (Vivado 2024.2, agentic VM, node 0, 36 min):
@@ -28,7 +28,7 @@ HLS strategy core (bit-exact against the model); see its README.
 
 ## Design
 
-Built on `k7_link`, VERSION 0x00110001 (ID "K7PC"; 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
+Built on `k7_link`, VERSION 0x00110002 (ID "K7PC"; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
 programmer and REBOOT, JTAG-to-AXI, both 10GBASE-R cages, and the k7_link BAR0 map, all
 unchanged. Port B is the k7_link responder (10.10.0.1). Port A (10.20.0.1, KU5P lane 1) carries the trader
 and keeps k7_link's SFP A MAC, 02:4B:37:00:00:6E: the exchange's reset MD destination for
@@ -136,8 +136,9 @@ SFP A TX <- MAC <- TX mux (orders first, whole frames) <- tr_tx <- kill gate <- 
 **RX.** Accepted: UDP/IPv4 to our MAC and 10.20.0.1, IHL 5, IP total length = 20 + UDP length, not fragmented, to port 9100 with
 magic MD or to port 9200 with magic OE, version 2, count <= 40, UDP length field = 8 + 16 + 32 × count,
 the frame at least that long (Ethernet padding ignored), good FCS. Anything else to 9100/9200
-is dropped with one kind 0x30 record and counted; other frames only go to the responder. A
-datagram's messages are released to the core only after its FCS is checked. MD `seq`/`epoch`:
+is dropped with one kind 0x30 record and counted; other frames only go to the responder. OE
+responses are released to the core only after their FCS is checked; MD datagrams are released
+before it (see "FCS speculation"). MD `seq`/`epoch`:
 an epoch change (or the first datagram) expects seq 1 and is logged as kind 0x20 code 0x0101. A
 `seq` other than the expected one is a gap (kind 0x30 code 0x0118). `SNAPSHOT` datagrams don't
 advance seq. The datagram's first message carries the gap / epoch flags; the core then treats
@@ -158,7 +159,85 @@ progress.
 **Tick-to-trade** is counted in cycles. It runs from the cycle the MD frame's first beat leaves
 the RX clock crossing to the cycle the order frame's first beat is handed to the TX MAC. MAC and
 PCS are not included (k7_echo measured those). In simulation, with the stub: 21 cycles (134 ns)
-for a 1-message `'Q'` datagram, 33 for a 4-message snapshot. Most of it is the hold until the FCS.
+for a 1-message `'Q'` datagram, 33 for a 4-message snapshot (before FCS speculation; after it 19 and 19, see below).
+
+## FCS speculation
+
+MD messages reach the core before their frame's FCS (`rtl/tr_rx.v`, `rtl/tr_spec.v`, `rtl/tr_tx.v`); OE responses stay
+held until the FCS (they carry fills; nothing to gain for t2t).
+- **Release.** An MD datagram whose header passes every check the header alone decides (MAC, IP, IHL, no fragment,
+  port, magic, version, count 1..40, UDP and IP lengths) is speculative: its header entry is released on beat 8
+  (flags bit 7), each message the cycle its last word lands. It gets an 8-bit number sq; the core copies
+  `dep = {1, sq}` of the last MD input it took into every order (`in` bits 408:400, `orders` bits 297:289; a
+  parameter write fires with the dep of the last MD input, whose tops it uses).
+- **Gate (tr_tx + tr_spec).** An order goes out at once if its dep is clean or its datagram is good. If the
+  datagram is still arriving, it starts once that frame has <= 6 beats left (`EARLY`), so the verdict comes before
+  the order's 12th beat; otherwise it waits. An order whose datagram failed is dropped; one started early whose
+  datagram is not good on its last beat is **killed on the wire**: tuser on the last beat, the MAC ends the frame
+  with an error character and the exchange drops it (no OE seq or ip_id used). An order with no verdict after
+  4096 cycles is dropped, and so is an order still pending when KILL engages.
+- **Rollback.** A speculative datagram that fails (bad FCS, cut short, buffer overflow) keeps its usual drop record
+  (0x011B / 0x0112 / 0x011D) plus 0x30 code 0x0121 (aux = reason << 16 | messages released), and a **rollback
+  marker** follows its released messages: a synthetic 1-message MD datagram (flags gap + bit 6 synthetic, an
+  all-zero message), so the core marks every top unknown before anything later; no order fires until a fresh 'Q'.
+  MD seq state is not advanced, so the next datagram shows a gap exactly as for a lost one.
+- **Aborted orders.** Each dropped or killed order logs 0x30 code 0x0122 (aux [15:0] 1 dropped, 2 killed on the
+  wire, 3 no verdict, 4 KILL while pending; [31:24] sq; msg = the order) and the shell gives the core a synthetic `'C'` (reason `'V'`,
+  the order's symbol / token, a header record of kind 0x05 code 3), so the outstanding order ends cleanly: no
+  timeout, position untouched (the exchange never saw it). The order's own 0x02 copy stays in the log (it was
+  decided and counted against the rate limit; the core's rate window keeps it). A killed frame is not in the
+  T2T stats or histogram (t2t is reported on the frame's last beat), but ORDERS counts it (frames started).
+  Counters: 0xFD4 SPEC_ROLLBACKS, 0xFD8 SPEC_ABORTS. simcheck counts both (trader.spec_rollbacks / spec_aborts),
+  keeps killed orders out of tick-to-trade and takes the 'V' cancel out of the RTT.
+- **Dgram ids.** An injected 'C' takes its id only in a cycle where neither tr_rx nor tr_tx can take one (their
+  `id_may`, from registers), so its id is the counter itself (no adder behind the OE seq compare: that was the
+  txclk2 worst path at a56f182, +0.004 ns). A speculative datagram that failed before any message reached the core
+  still gets its header record (logged when its marker pops), so every id taken has exactly one header record.
+  tb_spec checks both on the whole log (ids 1..N once each, the 'C's in the order of their 0x0122 records), with
+  the injection forced to wait, in a back-to-back bad / good stream, and with a 'C' at the head, core ready, in a
+  marker's id cycle and in an order's first-beat id cycle (MAC ready low); those two kill id_may without the
+  marker term and tr_tx's id_may tied low.
+- **Known theoretical case (deferred).** A waiting 'C' has no hard bound: it goes in at the first cycle with the
+  head between datagrams and no RX / TX id cycle. A stream that kept one of those busy in every such cycle would
+  starve it (none seen in sim; id cycles are single cycles per frame / order). The review's option, not taken: do
+  not pop a header while a 'C' waits at a datagram boundary.
+- **On the wire.** A killed frame ends in an error block (/E/): the exchange's MAC drops it as a bad frame, and
+  its PCS counts one bad block / sequence error per kill (`sim/tb_wire.sv`, run from run_spec.sh). Far below the
+  RX watchdog's threshold (1023 bad blocks in 125 us).
+- **KILL.** An order still pending is dropped (aux 4); an order frame already on the wire when KILL engages is
+  completed, as on main (the kill gate sits before tr_tx).
+- **RX buffer.** A datagram is speculative only if the buffer has room for its rollback marker at beat 8 (<= 126
+  of 128 used); its messages stop 2 entries short of full. Otherwise it is held until the FCS as before.
+- **Portability.** tr_spec is the whole bookkeeping (verdict per sq, early gate) behind a small port list;
+  a KU5P trader needs the same three hooks: the RX release with sq, the dep field through the core, the TX gate.
+
+**Hardware (2026-12-02, verif; logs in `~/work/e2e_results/verif_hw_ct_spec_1212/` on the VM).** 80a56fc on the K7
+(port A) against ku5p_exchange, 20k msg/s flow, an A/B against 8b68e01 and a soak from flash; simcheck PASS in all
+runs. Tick-to-trade min / p50 / p99: 230 / 243 / 346 ns before, 147 / 198-205 / 256 ns with speculation.
+Bad-FCS injection (TX-polarity pulses on the KU5P's lane): 473 rollbacks (0x0121) and 27 aborted orders (0x0122),
+all aux 1 (dropped before the wire); simcheck PASS with them. Aux 2 (killed on the wire) needs an order that
+started early, i.e. taken by tr_tx while its datagram still had 1..6 beats to come. With the exchange's 2- and
+4-message MD datagrams that is rare: the HLS core fires 6-10 cycles after it takes the 'Q', so only a 'Q' at
+message 0 of a 4-message datagram (12 beats before the end) or of a 2-message one (4 beats) can give an order
+before the frame ends, and with the 'Q' later the verdict is always in before the order is taken (aux 1). No aux 2
+in this run; kills on the wire are covered in sim (`sim/tb_spec.sv`: 4-message 'Q' first, long and stalled
+datagrams; `sim/tb_wire.sv` through the PCS).
+
+Tick-to-trade in simulation (`sim/run_t2t.sh`, cycles, HLS core; stub in brackets), before -> after:
+
+| MD datagram | before | after |
+|---|---|---|
+| 1 msg, the firing 'Q' | 26 (21) | 24 (19) |
+| 4 msg, 'Q' first | 37.5 (33) | 23.5 (19) |
+| 4 msg, 'Q' second | 50.5 (38) | 36.5 (24) |
+| 4 msg, 'Q' last | 76.5 (48) | 62.5 (34) |
+| 'A', 'Q' | 36.5 (27) | 30.5 (23) |
+| 3 'A', 'Q' | 58.5 (39) | 44.5 (31) |
+| 7 'A', 'Q' | 102.5 (63) | 72.5 (47) |
+| 'Q', 15 'A' | 85.5 (81) | 67 (67) |
+
+What is left in multi-message datagrams is the wire (4 cycles per message) and the core's time per earlier
+message (HLS backlog), and for a long datagram the 6-beat early gate.
 
 ## Strategy core interface
 
@@ -228,6 +307,8 @@ header record (0x05 code 2).
 | 0x30 | 0x011F | shell | OE response seq restart (more than 1024 behind), resynced and delivered | `peer_ip` = seq received, `peer_port` = expected (low 16), `aux` = expected |
 | 0x30 | 0x0120 | shell | register write lost (write queue full) | `peer_ip` / `aux` = offset / value of a recent lost write (several losses in quick succession give one record), `msg` word 0 = a recent WR_LOST total (the register is exact) |
 | 0x30 | 0x011E | shell | order dropped by the kill gate | `aux` = `aux` of the order, `msg` = the order |
+| 0x30 | 0x0121 | shell | speculative MD datagram failed after release (FCS speculation), rollback marker follows | `peer_ip` / `peer_port` = source, `aux` = reason code << 16 \| messages released, `msg[0..15]` = header |
+| 0x30 | 0x0122 | shell | order aborted: its speculative datagram failed (or KILL while it waited) | `aux` [15:0] 1 dropped, 2 killed on the wire, 3 no verdict in time, 4 KILL; [31:24] sq; `dgram_id` = its TX id if killed; `msg` = the order |
 | 0x40 | 1 | shell | stats every 100 ms (layout as trsim) | `peer_ip` = OE datagrams in, `peer_port` = RX drops, `aux` = order datagrams out; `msg` u32 0..7 = orders, fills, filled qty, rejects, MD gaps, epoch changes, timeouts (from the core), MD datagrams |
 | 0x40 | 2 | shell | right after code 1 | `peer_ip` = late responses, `aux` = unmatched (both from the core); `msg` u32 0..7 = evaluations per decision code 1..8 (all of them, logged or not) |
 
@@ -284,6 +365,8 @@ LOG_DATA takes 32-bit reads only.
 | 0xEE8 | REJECTS | R | OE `'J'` received |
 | 0xEEC | FILLED_QTY | R | |
 | 0xFD0 | WR_LOST | R | register writes lost because the write queue (64 deep) was full; each loss also logs 0x30 code 0x0120 |
+| 0xFD4 | SPEC_ROLLBACKS | R | speculative MD datagrams that failed after release (0x30 code 0x0121 each) |
+| 0xFD8 | SPEC_ABORTS | R | orders dropped or killed on the wire because their speculative datagram failed (0x30 code 0x0122 each) |
 | 0xEF0 / 0xEF4 / 0xEF8 / 0xEFC | T2T_MIN / MAX / COUNT / SUM_LO | R | cycles (min 0xFFFFFFFF while COUNT = 0) |
 | 0xF00 + 4 b | T2T_HIST | R | b = 0..31: orders with tick-to-trade in 4b..4b+3 cycles (31: >= 124) |
 | 0xF80 + 4 s | POS | R | symbol s: position (s32), from the core |
@@ -297,6 +380,9 @@ LOG_DATA takes 32-bit reads only.
     sh sim/run_regbus.sh                                           # PASS (register bus, in Docker)
     sh sim/run_rx.sh                                               # PASS (tr_rx alone, in Docker)
     sh sim/run_rxdif.sh                                            # PASS (tr_rx differential: cut frames vs idle)
+    numactl --cpunodebind=1 --membind=1 sh sim/run_spec.sh         # PASS (FCS speculation, directed; stub and HLS)
+    numactl --cpunodebind=1 --membind=1 sh sim/run_t2t.sh          # PASS + the t2t table above
+    numactl --cpunodebind=1 --membind=1 sh sim/run_rxrand.sh       # PASS (tr_rx random, slow reader)
     ./timed_build.sh k7_trader 2024.2 1 upgrade_ip build           # from the repo root: build/top.bit, top.bin
     TRADER_PORT=B ./timed_build.sh k7_trader 2024.2 1 build        # the trader on SFP B (zlab ens6d1)
     numactl --cpunodebind=1 --membind=1 sh sim/run_rxwd.sh         # PASS (GT RX lock recovery, see Design)
@@ -316,6 +402,28 @@ one gets random 1-5 beat cut frames between the datagrams, the other idle cycles
 match every cycle, and the only extra output allowed is one drop and one zero-header record per 5-beat cut
 frame addressed to us.
 
+`sim/tb_spec.sv` (run_spec.sh) runs tr_shell with a beat-level RX driver: bad FCS on 1- and 4-message datagrams
+with the firing 'Q' first and second (dropped / killed on the wire), a cut after every beat 1..23 with a good and
+a bad FCS, back-to-back failed / good frames, a late verdict (killed although the frame then ends good), a stalled
+frame (dropped after 4096 cycles), a parameter write after a rollback (must not fire on the dead top); after each
+a fresh 'Q' fires (the core's order ended), no MD gap, no timeout; record and counter totals. Also (verif's B1-B9)
+a sweep over message count 1, 2, 3, 4, 8, 16, 40 x the firing 'Q' first / second / middle / last with a bad and a
+good FCS (a bad one never lets an intact order out, a good one is never killed), two symbols firing from one
+datagram, every frame's OE seq / ip_id contiguous (a killed frame uses neither), an OE fill with a bad FCS (held:
+nothing moves), KILL engaged while an order is pending, T2T_COUNT without killed frames. 14 mutants of the
+speculation logic (no kill, no bad verdict, gate open, EARLY 12, no synthetic 'C', marker without gap, no dep in
+stub / core, pending = good, every close good, no marker, seq advanced on failure, no pend timeout) all fail it or
+run_t2t.sh (which fails on any killed good order).
+Review additions to tb_spec: MAC backpressure throughout (ot_ready low on 30 % of cycles) with every frame's IP
+checksum checked, a parameter-write order on a top whose datagram is still pending after a synthetic 'C' (must carry
+that datagram's dep), the RX buffer full with the core stalled (two phases: spec start with marker room only, and
+no room; at most 128 entries every cycle), and the log's datagram structure (no input record inside another
+datagram). `sim/tb_rxrand.sv` (run_rxrand.sh [seeds]) runs tr_rx with random traffic (0..40 messages, bad FCS,
+cuts, bad lengths, trailing bytes, bubbles) and a slow bursty reader, checking the entry stream's invariants
+(complete datagram or failed speculative + marker, no header before the verdict, <= 128 entries). Mutants killed:
+no marker room check, full = (used == D), a message lost on the last beat committed good, the stub's dep taken from
+every input, a 'C' injected mid-datagram. Survivor: id_step without ~kill_q is equivalent (tr_tx takes no order
+for 2 cycles after a kill, ab_pend, so the checksum register has the right ip_id again).
 `sim/tb_trader.sv` runs trader_port + tr_shell against a peer MAC. It covers an ARP reply; `'Q'`
 -> order with every byte and the IP checksum checked; position from a fill; buy and sell;
 no-edge; an OE duplicate dropped; gap -> unknown top (a parameter write must not fire); snapshot refresh; bad FCS, bad
@@ -388,4 +496,4 @@ extra 32-byte message) while the core works through the earlier messages first:
 | 10 | 'A' add, then the firing 'Q' | 29 + 4 (hold) + ~13 (the 'A' first) = 46-47 |
 | 2 | 4-message snapshot, the firing Q second | 29 + 12 + ~17 (one Q evaluation) = 58-60 |
 
-Hold-until-FCS stays (a safety property); a faster skip of 'A' / 'X' / 'E' in the core is on the HLS backlog.
+Hold-until-FCS was replaced on 2026-12-01 by FCS speculation (section above); a faster skip of 'A' / 'X' / 'E' in the core is on the HLS backlog.

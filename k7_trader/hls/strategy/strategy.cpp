@@ -49,6 +49,8 @@ static ap_uint<64> window;
 static ap_uint<32> in_window;
 static ap_uint<32> next_token = 1;
 static ap_uint<32> cnt_timeouts, cnt_late, cnt_unmatched;
+// FCS speculation: the dep tag of the last MD input taken (in_word [408:400]); every order carries it
+static ap_uint<9> last_dep;
 
 
 struct Glob { bool kill; ap_uint<16> user; ap_uint<32> rate; ap_uint<64> ack_ns; };
@@ -87,7 +89,7 @@ static void check_timeouts(const Glob& g, hls::stream<log_word>& lg, ap_uint<64>
 // reason changed since the last record for s, and maybe one order.
 // For a 'Q' (auxv), tq is its new top: stored here, in the evaluation, and used directly.
 static void evaluate(const Glob& g, int s, ap_uint<64> now, ap_uint<64> now_ms, ap_uint<32> aux, bool auxv,
-                     ap_uint<200> tq, hls::stream<ord_word>& orders, hls::stream<log_word>& lg,
+                     ap_uint<200> tq, ap_uint<9> dep, hls::stream<ord_word>& orders, hls::stream<log_word>& lg,
                      hls::stream<ev_word>& ev) {
 #pragma HLS INLINE
   ap_uint<32> fv = p_fv[s];
@@ -137,7 +139,7 @@ static void evaluate(const Glob& g, int s, ap_uint<64> now, ap_uint<64> now_ms, 
     next_token = next_token + 1 == 0 ? ap_uint<32>(1) : ap_uint<32>(next_token + 1);
     o_act[s] = true; o_tok[s] = tok; o_filled[s] = 0; o_sell[s] = !buy; o_sent[s] = now; o_fv[s] = fv;
     ord_word ow = 0;
-    ow(255, 0) = o; ow(287, 256) = aux; ow[288] = auxv;
+    ow(255, 0) = o; ow(287, 256) = aux; ow[288] = auxv; ow(297, 289) = dep;
     orders.write(ow);  // the order first: the log record does not hold it up
   }
   if (code == D_FIRED || code != last_dec[s]) {
@@ -271,6 +273,7 @@ void strategy(hls::stream<in_word>& in, hls::stream<prm_word>& prm, hls::stream<
   ap_uint<16> sym = 0;
   ap_uint<2> s = 0;
   ap_uint<200> tq = 0;
+  ap_uint<9> dep = last_dep;  // a parameter write fires on the tops of the last MD input: its dep
   if (take_prm) {
     // ---- parameter write ----
     prm_word pw = prm.read();
@@ -325,6 +328,8 @@ void strategy(hls::stream<in_word>& in, hls::stream<prm_word>& prm, hls::stream<
     check_timeouts(g, log, now);
     if (flags & IN_MD) {
       // ---- market data ----
+      dep = iw(408, 400);
+      last_dep = dep;
       bool gap = flags & IN_GAP, ep = flags & IN_EPOCH;
       if (gap || ep) log_put(log, K_STATE, S_TOPS_UNKNOWN, 0, 0, (gap ? 1 : 0) | (ep ? 2 : 0), 0);
       // straight-line (no per-symbol branches: HLS gave each branch its own FSM state, all on the 'Q' path)
@@ -345,7 +350,7 @@ void strategy(hls::stream<in_word>& in, hls::stream<prm_word>& prm, hls::stream<
   if (evmask != 0) {  // one check for an event without evaluations (an OE response), not one per symbol
     for (int k = 0; k < NSYM; k++) {
 #pragma HLS UNROLL
-      if (evmask[k]) evaluate(g, k, now, ms, eaux, eauxv, tq, orders, log, ev);
+      if (evmask[k]) evaluate(g, k, now, ms, eaux, eauxv, tq, dep, orders, log, ev);
     }
   }
   if (is_oe) {

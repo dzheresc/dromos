@@ -292,6 +292,12 @@ int main(int argc, char** argv) {
   int64_t edge_b[tp::kNumSymbols] = {}, edge_s[tp::kNumSymbols] = {};
   uint64_t tr_orders = 0, tr_fills = 0, tr_fill_qty = 0, tr_md_gap = 0, tr_oe_dup = 0, tr_oe_gap = 0, tr_late = 0, tr_unm = 0,
            tr_timeouts = 0, tr_crossed = 0, tr_dec_records = 0, tr_rejects = 0;
+  // K7 FCS speculation (k7_trader README "FCS speculation"): 0x30/0x0121 a speculative MD datagram rolled back,
+  // 0x30/0x0122 an order that depended on one, dropped or killed on the wire (never seen by the exchange; the
+  // shell gives the core a synthetic 'C', reason 'V', logged as OE in under a header record of code 3; a killed
+// order's 0x02 copy stays: it counts as an order and for the rate check, not for tick-to-trade). Counted,
+  // not violations: the failed datagram itself is (its 0x011B / 0x0112 / 0x011D record, "trader transport drop").
+  uint64_t tr_spec_rb = 0, tr_spec_ab = 0;
   uint64_t tr_ack_ns = 1000000;
   struct Timeout { uint64_t ts, ack, sent; uint32_t token; };  // sent = order send ts, 0 if not seen
   std::vector<Timeout> tr_timeout_at;
@@ -329,8 +335,10 @@ int main(int argc, char** argv) {
       return ~0u;
     };
     uint32_t last_param = ~0u;
+    std::set<uint32_t> killed;  // tokens of orders killed on the wire (0x30/0x0122 aux 2): no t2t sample
     for (size_t i = 0; i < f.recs.size(); i++) {
       const Rec& r = f.recs[i];
+      if (r.kind == tp::kLogError && r.code == 0x0122 && (r.aux & 0xFFFF) == 2) killed.insert(msg_of(r).enter.token);
       if (r.kind == tp::kLogHdr && r.code == 2) hdr_out_at[r.dgram_id].push_back(i);
       if (r.kind == tp::kLogState && r.code == 0x0100 && reg_key(r.peer_ip) != ~0u) reg_wr[reg_key(r.peer_ip)].push_back(r.ts);
       if ((r.kind == tp::kLogState && r.code == 1) || (r.kind == tp::kLogError && r.code == 2))
@@ -415,7 +423,7 @@ int main(int argc, char** argv) {
           if (trig >= lo && trig <= hi) lo = std::max(lo, trig - std::min(trig, kLatchSlack));  // whatever fired it
         }
         ords.push_back({lo, hi, rate, o.enter.token});
-        if (r.aux) t2t.add(double(r.aux) * t2t_scale);
+        if (r.aux && !killed.count(o.enter.token)) t2t.add(double(r.aux) * t2t_scale);
         tok_sent[o.enter.token] = send_ts(ri);
         continue;
       }
@@ -424,7 +432,8 @@ int main(int argc, char** argv) {
         uint32_t token;
         std::memcpy(&token, m.raw + 8, 4);
         auto ts = tok_sent.find(token);
-        if (ts != tok_sent.end()) { rtt.add(double(r.ts - ts->second)); tok_sent.erase(ts); }
+        const bool synth = m.type == tp::kCanceled && m.canceled.reason == 'V';  // the shell's, not the exchange's
+        if (ts != tok_sent.end()) { if (!synth) rtt.add(double(r.ts - ts->second)); tok_sent.erase(ts); }
         if (m.type == tp::kRejected) tr_rejects++;
         if (m.type == tp::kExecuted) {
           const auto& e = m.executed;
@@ -467,6 +476,8 @@ int main(int argc, char** argv) {
         if ((r.code == 4 || r.code == 5) && r.peer_port < tp::kNumSymbols) { slack[r.peer_port] += r.aux; (r.code == 4 ? tr_late : tr_unm)++; }
         if (r.code == 0x0118) { tr_md_gap++; V.add("MD gaps = 0", "trader: MD seq gap, seq %u expected %u", r.peer_ip, r.peer_port); }
         if (r.code == 0x0119) tr_oe_dup++;
+        if (r.code == 0x0121) tr_spec_rb++;
+        if (r.code == 0x0122) tr_spec_ab++;
         if (r.code == 0x011A) { tr_oe_gap++; V.add("OE responses complete", "trader: OE response seq gap at %u", r.peer_ip); }
         if (r.code == 0x011F) V.add("OE responses complete", "trader: OE response seq restart at %u (exchange restarted?)", r.peer_ip);
         if (r.code >= 0x011B && r.code <= 0x011E)
@@ -553,6 +564,9 @@ int main(int argc, char** argv) {
   if (have_tr) {
     std::printf("  trader:   %" PRIu64 " orders, %" PRIu64 " fills, qty %" PRIu64 ", timeouts %" PRIu64 ", late %" PRIu64 ", unmatched fills %" PRIu64 ", OE dups dropped %" PRIu64 "\n",
                 tr_orders, tr_fills, tr_fill_qty, tr_timeouts, tr_late, tr_unm, tr_oe_dup);
+    if (tr_spec_rb || tr_spec_ab)
+      std::printf("            FCS speculation: %" PRIu64 " datagrams rolled back, %" PRIu64 " orders aborted (dropped / killed on the wire)\n",
+                  tr_spec_rb, tr_spec_ab);
     for (int s = 0; s < tp::kNumSymbols; s++)
       if (tr_pos[s] || tr_maxabs[s] || edge_b[s] || edge_s[s])
         std::printf("            sym %d: pos %lld (max |pos| %lld, max_pos %u), realised edge buy %lld sell %lld\n", s,
@@ -634,6 +648,7 @@ int main(int argc, char** argv) {
     M["sim.stalls"] = double(stalls.size()); M["sim.stall_max_ms"] = double(mx) / 1e6; } M["trader.late"] = double(tr_late);
   M["trader.unmatched_fills"] = double(tr_unm); M["trader.oe_dups"] = double(tr_oe_dup); M["trader.oe_gaps"] = double(tr_oe_gap);
   M["trader.md_gaps"] = double(tr_md_gap);
+  M["trader.spec_rollbacks"] = double(tr_spec_rb); M["trader.spec_aborts"] = double(tr_spec_ab);
   static const char* rn[8] = {"fired", "edge", "poslim", "rate", "outstanding", "kill", "disabled", "unknown"};
   for (int i = 0; i < 8; i++) M[std::string("trader.eval.") + rn[i]] = tr_dec[i];
   for (int s = 0; s < tp::kNumSymbols; s++) {

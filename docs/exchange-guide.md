@@ -5,7 +5,7 @@ Ethernet. A Linux client provides the other market participants. Every message i
 afterwards that nothing went wrong.
 
 State of 2026-12-01: both cards boot these images from flash (KU5P ku5p_exchange 8fe46a0, VERSION 0x00100001;
-K7 k7_trader 8b68e01, VERSION 0x00110001).
+K7 k7_trader 80a56fc, VERSION 0x00110002, with FCS speculation, since 2026-12-02).
 
 | | |
 |---|---|

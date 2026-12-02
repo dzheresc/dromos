@@ -32,11 +32,13 @@ module tr_strat_stub (
     input  wire [255:0] s_msg,
     input  wire [127:0] s_tag,
     input  wire [15:0]  s_flags,
+    input  wire [8:0]   s_dep,           // FCS speculation dependency of the input (tr_spec)
     output reg          o_valid = 1'b0,
     input  wire         o_ready,
     output reg  [255:0] o_msg,
     output reg  [31:0]  o_aux,
     output reg          o_auxv,
+    output reg  [8:0]   o_dep = 9'd0,     // the dep of the last MD input taken (as the HLS core)
     output reg          l_valid = 1'b0,
     input  wire         l_ready,
     output reg  [511:0] l_rec,
@@ -76,6 +78,7 @@ module tr_strat_stub (
     reg [127:0] tg;
     reg [15:0]  fl;
     reg         from_pw = 1'b0;
+    reg  [8:0]  last_dep = 9'd0;
     reg [1:0]   pw_sym = 2'd0;
     reg         pw_all = 1'b0;       // a global write: evaluate symbols 0..3 in turn (as the model)
 
@@ -174,6 +177,7 @@ module tr_strat_stub (
                 end else if (s_valid) begin
                     from_pw <= 1'b0;
                     m <= s_msg;  tg <= s_tag;  fl <= s_flags;
+                    if (s_flags[0]) last_dep <= s_dep;
                     st <= ST_EVAL;
                 end
             ST_EVAL: begin
@@ -221,7 +225,7 @@ module tr_strat_stub (
                                   qty, code == D_FIRED ? order : code == D_UNKNOWN ? 256'd0 : q_used);
                     if (code == D_FIRED) begin
                         o_valid <= 1'b1;  o_msg <= order;
-                        o_aux <= tg[95:64];  o_auxv <= ~from_pw;
+                        o_aux <= tg[95:64];  o_auxv <= ~from_pw;  o_dep <= last_dep;
                         token <= token + 1'b1;
                     end
                     st <= ST_OUT;
@@ -235,7 +239,7 @@ module tr_strat_stub (
         endcase
         if (rst) begin
             st <= ST_IDLE;  o_valid <= 1'b0;  l_valid <= 1'b0;  known <= 4'd0;  pw_all <= 1'b0;  f1 <= 1'b0;  f2 <= 1'b0;
-            token <= 32'd1;
+            token <= 32'd1;  last_dep <= 9'd0;
             for (i = 0; i < 4; i = i + 1) begin pos[i] <= 0; eb[i] <= 0; es[i] <= 0; end
         end
     end

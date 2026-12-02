@@ -11,7 +11,7 @@ module tb_rxdif;
     reg rst = 1;
     reg [63:0] cyc = 0; always @(posedge clk) cyc <= cyc + 1;
     reg xv = 0, xl = 0, xu = 0, yv = 0, yl = 0, yu = 0; reg [63:0] xd = 0, yd = 0; reg [7:0] xk = 0, yk = 0;
-    wire ev0, ev1; wire [272:0] ed0, ed1; wire iq0, iq1; reg [15:0] id0 = 1, id1 = 1;
+    wire ev0, ev1; wire [281:0] ed0, ed1; wire iq0, iq1; reg [15:0] id0 = 1, id1 = 1;
     wire lp0, lp1; wire [511:0] lr0, lr1; wire [4:0] e0, e1; wire [5:0] n0, n1;
     always @(posedge clk) begin if (iq0) id0 <= id0 + 1; if (iq1) id1 <= id1 + 1; end
     tr_rx x (.clk(clk), .rst(rst), .now_cyc(cyc), .now_ns(cyc * 4), .s_valid(xv), .s_data(xd), .s_keep(xk), .s_last(xl), .s_user(xu),

@@ -133,7 +133,7 @@ every copy). ARP/ping/UDP-echo port 7 keep working on all ports as in ku5p_10g /
 | off | size | field |
 |---|---|---|
 | 0 | 1 | `'C'` |
-| 1 | 1 | reason: `'U'` user cancel, `'I'` IOC remainder, `'K'` killed by operator (CLEAR) |
+| 1 | 1 | reason: `'U'` user cancel, `'I'` IOC remainder, `'K'` killed by operator (CLEAR); `'V'` is never on the wire: the K7 trader's shell makes it for its own core when an order was dropped or killed by FCS speculation (k7_trader/README.md), logged as OE in under a header record of kind 0x05 code 3 |
 | 2 | 2 | reserved |
 | 4 | 2 | symbol |
 | 6 | 2 | user |

@@ -8,13 +8,16 @@
 typedef ap_uint<256> msg_t;
 // in:     [255:0] msg, [383:256] tag = {rx_ts_cycles[63:0], peer_ip[31:0], peer_port[15:0], dgram_id[15:0]} MSB
 //         first, i.e. [383:320] rx_ts_cycles, [319:288] peer_ip, [287:272] peer_port, [271:256] dgram_id; [399:384] flags ([0] MD, [1] first, [2] last, [3] gap, [4] epoch change,
-//         [5] snapshot, [15:8] epoch)
-typedef ap_uint<400> in_word;
+//         [5] snapshot, [15:8] epoch); [408:400] dep, the input's FCS-speculation dependency ({1, sq} for a market
+//         input released before its FCS, else 0; k7_trader/rtl/tr_spec.v), copied into the orders (see orders)
+typedef ap_uint<409> in_word;
 // prm:    [7:0] id, [15:8] sym, [47:16] value (raw register value; the core clamps), one beat per register write
 typedef ap_uint<48> prm_word;
 // orders: [255:0] IOC 'O' message, [287:256] aux = rx_ts_cycles[31:0] of the triggering 'Q', [288] auxv
-//         (0 for an order fired by a parameter write, aux 0)
-typedef ap_uint<289> ord_word;
+//         (0 for an order fired by a parameter write, aux 0), [297:289] dep: the dep of the last MD input the core took
+//         before this order (a parameter write fires on tops from that input); the shell holds or kills the order
+//         until that input's frame is known good. Not part of the model: the model's orders have dep 0.
+typedef ap_uint<298> ord_word;
 // log:    LogRecord without ts / component / log_seq (0; the shell fills them)
 typedef ap_uint<512> log_word;
 // ev:     one beat per evaluation = its decision code 1..8 (axis, registered: ev_TVALID is the shell's ev_v,

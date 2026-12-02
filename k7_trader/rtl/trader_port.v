@@ -32,17 +32,18 @@ module trader_port #(
     input  wire [63:0] ot_data,
     input  wire [7:0]  ot_keep,
     input  wire        ot_last,
+    input  wire        ot_user,           // last beat: the MAC ends the frame with an error (FCS speculation)
     output reg  [255:0] st = 256'd0,
     output reg          st_tgl = 1'b0,
     output reg          act = 1'b0
 );
     // ---------------- MAC ----------------
     wire [63:0] mrd;  wire [7:0] mrk;  wire mrv, mrl, mru;
-    wire [63:0] mtd;  wire [7:0] mtk;  wire mtv, mtr, mtl;
+    wire [63:0] mtd;  wire [7:0] mtk;  wire mtv, mtr, mtl, mtu;
     eth_mac_10g #(.ENABLE_PADDING(1), .ENABLE_DIC(1), .MIN_FRAME_LENGTH(64)) u_mac (
         .rx_clk(rx_clk), .rx_rst(rx_rst), .tx_clk(tx_clk), .tx_rst(tx_rst),
         .tx_axis_tdata(mtd), .tx_axis_tkeep(mtk), .tx_axis_tvalid(mtv), .tx_axis_tready(mtr),
-        .tx_axis_tlast(mtl), .tx_axis_tuser(1'b0),
+        .tx_axis_tlast(mtl), .tx_axis_tuser(mtu),
         .rx_axis_tdata(mrd), .rx_axis_tkeep(mrk), .rx_axis_tvalid(mrv), .rx_axis_tlast(mrl),
         .rx_axis_tuser(mru),
         .xgmii_rxd(xgmii_rxd), .xgmii_rxc(xgmii_rxc), .xgmii_txd(xgmii_txd), .xgmii_txc(xgmii_txc),
@@ -162,6 +163,7 @@ module trader_port #(
     assign mtk = pick_o ? ot_keep : qk;
     assign mtl = pick_o ? ot_last : ql;
     assign mtv = pick_o ? ot_valid : qv;
+    assign mtu = pick_o & ot_user;
     assign ot_ready = pick_o & mtr;
     assign qr       = ~pick_o & mtr;
     always @(posedge tx_clk) begin

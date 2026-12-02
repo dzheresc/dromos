@@ -30,7 +30,7 @@ This is the k7_trader fair-value strategy core, in Vitis HLS 2024.2 C++ and free
 
 | port | dir | type | content |
 |---|---|---|---|
-| `in` | in | `hls::stream<ap_uint<400>>` | `[255:0]` msg, `[383:256]` tag `{rx_ts_cycles[63:0], peer_ip, peer_port, dgram_id}`, `[399:384]` flags (`[0]` MD, `[1]` first, `[2]` last, `[3]` gap, `[4]` epoch change, `[5]` snapshot, `[15:8]` epoch) |
+| `in` | in | `hls::stream<ap_uint<409>>` | `[255:0]` msg, `[383:256]` tag `{rx_ts_cycles[63:0], peer_ip, peer_port, dgram_id}`, `[399:384]` flags (`[0]` MD, `[1]` first, `[2]` last, `[3]` gap, `[4]` epoch change, `[5]` snapshot, `[15:8]` epoch), `[408:400]` dep (FCS speculation, k7_trader/README.md; copied into the orders, not in the model) |
 | `prm` | in | `hls::stream<ap_uint<64>>` | parameter write `{value[31:0], sym[15:0], id[7:0]}`, one beat per BAR0 write (**see the proposal below**) |
 | `orders` | out | `hls::stream<ap_uint<288>>` | `[255:0]` IOC `'O'` message, `[287:256]` aux = t2t start (low 32 bits of the triggering input's `rx_ts_cycles`, 0 for a parameter write) |
 | `log` | out | `hls::stream<ap_uint<512>>` | 64-byte record with kind, code, byte 11 and words set. `ts`, `component`, `log_seq` and `dgram_id` are 0, for the shell to fill |
@@ -134,7 +134,7 @@ Interface, as R3's shell expects it (`k7_trader/README.md` "Strategy core interf
 |---|---|---|
 | `in` | **ap_fifo** 400 (v0.2) | msg `[255:0]`, tag `[383:256]` = `{rx_ts_cycles, peer_ip, peer_port, dgram_id}` MSB first (rx_ts at `[383:320]`), flags `[399:384]`. Wiring to the shell: `in_r_dout` = TDATA, `in_r_empty_n` = TVALID, `in_r_read` = TREADY (asserted only while empty_n). No register slice: the shell's FIFO output flop drives the core directly |
 | `prm` | axis 48 | `[7:0]` id, `[15:8]` sym, `[47:16]` raw value (the core clamps). The shell's FIFO is 8 deep. A parameter write goes before a waiting input |
-| `orders` | axis 289 | `'O'` message, `[287:256]` aux, `[288]` auxv (1 when a market input fired it) |
+| `orders` | axis 298 | `'O'` message, `[287:256]` aux, `[288]` auxv (1 when a market input fired it), `[297:289]` dep of the last MD input taken (2026-12-01, FCS speculation) |
 | `log` | axis 512 | record with ts, component and log_seq left 0 |
 | `ev` | **axis** 8 (registered) | one beat per evaluation. The shell's `ev_v` is `ev_TVALID` and `ev_code` is `ev_TDATA[3:0]`; tie `ev_TREADY` high (changed from ap_fifo in v0.1: its full_n → din path was combinational) |
 | `now_ns`, `now_ms` | ap_none 64, **registered in the core** (v0.1) | levels, latched once per event. `now_ms` is the shell's exact counter, so no divider is needed. The core samples them through an input register, one cycle late; C-sim and the model see the same value |

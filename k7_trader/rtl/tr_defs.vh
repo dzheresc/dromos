@@ -11,7 +11,13 @@ localparam [7:0] K_OE_IN = 8'h01, K_OE_OUT = 8'h02, K_MD_OUT = 8'h03, K_MD_IN = 
 localparam [15:0] E_MAGIC = 16'h0110, E_VERSION = 16'h0111, E_LENGTH = 16'h0112, E_COUNT = 16'h0113,
                   E_SEQ_GAP = 16'h0118, E_OE_DUP = 16'h0119, E_OE_GAP = 16'h011A,
                   E_BAD_FCS = 16'h011B, E_IP_HDR = 16'h011C, E_RX_OVF = 16'h011D, E_KILL_GATE = 16'h011E,
-                  E_OE_RESTART = 16'h011F, E_WR_LOST = 16'h0120;
+                  E_OE_RESTART = 16'h011F, E_WR_LOST = 16'h0120,
+                  // FCS speculation (tr_rx, tr_spec, tr_tx): a speculative MD datagram failed after messages
+                  // had reached the core (rolled back); an order that depended on one was not sent / killed
+                  E_SPEC_ROLLBACK = 16'h0121, E_SPEC_ORDER = 16'h0122;
+// kind 0x05 codes: 1 datagram in, 2 out, 3 synthetic in (made by the shell, never on the wire: the
+// speculation rollback marker, a cancel for an aborted order)
+localparam [15:0] H_IN = 16'd1, H_OUT = 16'd2, H_SYNTH = 16'd3;
 // kind 0x20 codes: shell 0x0100.., core 1..0xFF
 localparam [15:0] S_PCIE_WRITE = 16'h0100, S_EPOCH = 16'h0101, S_POSITION = 16'd3;
 // kind 0x10 codes (strategy core)

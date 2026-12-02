@@ -344,8 +344,8 @@ int main() {
     if (is_prm) gold.param(pw, tb.now, ro); else gold.word(iw, tb.now, ro);
     if (vec) {  // ST_VEC: the event and the model's expected outputs, for the ap_ctrl_none RTL check (rtl/)
       if (is_prm) fprintf(vec, "P %s %s %s\n", hexw<64>(tb.now, 64).c_str(), hexw<64>(ms, 64).c_str(), hexw<48>(pw, 48).c_str());
-      else fprintf(vec, "I %s %s %s\n", hexw<64>(tb.now, 64).c_str(), hexw<64>(ms, 64).c_str(), hexw<400>(iw, 400).c_str());
-      for (auto& o : ro.orders) fprintf(vec, "O %s\n", hexw<289>(o, 289).c_str());
+      else fprintf(vec, "I %s %s %s\n", hexw<64>(tb.now, 64).c_str(), hexw<64>(ms, 64).c_str(), hexw<409>(iw, 400).c_str());
+      for (auto& o : ro.orders) fprintf(vec, "O %s\n", hexw<298>(o, 289).c_str());
       for (auto& l : ro.log) fprintf(vec, "L %s\n", hexw<512>(l, 512).c_str());
       fprintf(vec, "V");
       for (int c = 1; c < 9; c++) fprintf(vec, " %x", ro.ev_count[c]);
@@ -358,7 +358,7 @@ int main() {
       fprintf(vec, "\nS %s %s %s %08x %08x %08x\nX\n", hexw<128>(po, 128).c_str(), hexw<256>(b, 256).c_str(),
               hexw<256>(e, 256).c_str(), M0.stats().timeouts, M0.stats().late, M0.stats().unmatched);
     }
-    bool ok = cmp<289>("orders", n, dor, ro.orders) & cmp<512>("log", n, dlg, ro.log);
+    bool ok = cmp<298>("orders", n, dor, ro.orders) & cmp<512>("log", n, dlg, ro.log);
     for (int c = 0; c < 9; c++)
       if (dev[c] != ro.ev_count[c]) { printf("MISMATCH at event %ld: ev code %d x%u, model x%u\n", n, c, dev[c], ro.ev_count[c]); ok = false; }
     // aux = the triggering input's rx_ts_cycles[31:0] (auxv 1) for an order from a market input, 0 / auxv 0 for one
