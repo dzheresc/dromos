@@ -20,11 +20,11 @@ module tb_front;
     wire [1:0]  ev;  wire [577:0] ed;  wire [1:0] epop;
     wire [1:0]  lgp_r;  wire [1023:0] lgr_r;
     ex_rx #(.LANE(2'd1)) rx1 (.clk(clk), .rst(rst), .local_mac(MAC1), .local_ip(IP1),
-        .s_valid(sv[0]), .s_data(sd[0]), .s_keep(sk[0]), .s_last(sl[0]), .s_user(su[0]), .s_ts(sts[0]),
+        .s_valid(sv[0]), .s_data(sd[0]), .s_keep(sk[0]), .s_last(sl[0]), .s_user(su[0]), .s_first(1'b0), .s_ts(sts[0]),
         .e_valid(ev[0]), .e_data(ed[288:0]), .e_pop(epop[0]),
         .lg_push(lgp_r[0]), .lg_rec(lgr_r[511:0]), .lg_room(1'b1), .ev_frame(), .ev_dgram(), .ev_drop());
     ex_rx #(.LANE(2'd2)) rx2 (.clk(clk), .rst(rst), .local_mac(MAC2), .local_ip(IP2),
-        .s_valid(sv[1]), .s_data(sd[1]), .s_keep(sk[1]), .s_last(sl[1]), .s_user(su[1]), .s_ts(sts[1]),
+        .s_valid(sv[1]), .s_data(sd[1]), .s_keep(sk[1]), .s_last(sl[1]), .s_user(su[1]), .s_first(1'b0), .s_ts(sts[1]),
         .e_valid(ev[1]), .e_data(ed[577:289]), .e_pop(epop[1]),
         .lg_push(lgp_r[1]), .lg_rec(lgr_r[1023:512]), .lg_room(1'b1), .ev_frame(), .ev_dgram(), .ev_drop());
     reg         cv = 0;  reg [255:0] cmsg = 0;  wire crdy;

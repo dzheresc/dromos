@@ -23,27 +23,36 @@ module link_port #(
     input  wire        a_tvalid,
     output wire        a_tready,
     input  wire        a_tlast,
-    // MAC RX stream tap (tx_clk domain): r_beat = one accepted beat
+    input  wire        a_tuser,           // bad frame (the MAC's TX frame FIFO drops it)
+    // ku5p_exchange cut-through MAC RX tap (rx_clk domain, BEFORE the RX frame FIFO, no
+    // backpressure): every frame as the MAC decodes it, bad ones included (r_tuser on the last beat =
+    // bad FCS / framing error). r_tfirst marks a frame's first beat; a frame cut off by an RX reset
+    // has no last beat, the next r_tfirst tells the consumer it was abandoned.
     output wire [63:0] r_tdata,
     output wire [7:0]  r_tkeep,
     output wire        r_beat,
     output wire        r_tlast,
     output wire        r_tuser,
+    output wire        r_tfirst,
     // ku5p_exchange: RX timestamps. ts_clk/ts_cyc = the core clock and its cycle counter; r_ts
-    // (with the r_* tap, tx_clk domain) = ts_cyc at the frame's first beat in the MAC RX (rx_clk),
-    // carried through the RX frame FIFO in tuser
+    // (with the r_* tap) = ts_cyc at the frame's first beat in the MAC RX (rx_clk)
     input  wire        ts_clk,
     input  wire [63:0] ts_cyc,
     output wire [63:0] r_ts
 );
     wire [63:0] rxd, txd;  wire [7:0] rxk, txk;
     wire rxv, rxr, rxl, txv, txr, txl, txu;
-    wire [64:0] rxu_ts;                   // {rx timestamp, bad frame}
+    wire [64:0] rxu_ts;                   // {rx timestamp, bad frame}, after the RX frame FIFO
     wire rxu = rxu_ts[0];
-    assign r_ts = rxu_ts[64:1];
     wire [63:0] etd;  wire [7:0] etk;  wire etv, etr, etl, etu;   // echo_core output
-    assign r_tdata = rxd;  assign r_tkeep = rxk;  assign r_beat = rxv & rxr;
-    assign r_tlast = rxl;  assign r_tuser = rxu;
+    // cut-through tap: the MAC's own RX output (rx_clk)
+    wire [63:0] rwd;  wire [7:0] rwk;  wire rwv, rwl;  wire [64:0] rwu;
+    reg  r_in = 1'b0;
+    always @(posedge rx_clk)
+        if (rx_rst) r_in <= 1'b0; else if (rwv) r_in <= ~rwl;
+    assign r_tdata = rwd;  assign r_tkeep = rwk;  assign r_beat = rwv;
+    assign r_tlast = rwl;  assign r_tuser = rwu[0];  assign r_tfirst = rwv & ~r_in;
+    assign r_ts = rwu[64:1];
     wire e_good, e_fcs, e_bad, e_ovf, e_tx, e_arp, e_icmp, e_udp;
 
     eth_mac_10g_fifo #(
@@ -59,6 +68,7 @@ module link_port #(
         .m_axis_tx_ptp_ts_96(), .m_axis_tx_ptp_ts_tag(), .m_axis_tx_ptp_ts_valid(), .m_axis_tx_ptp_ts_ready(1'b1),
         .rx_axis_tdata(rxd), .rx_axis_tkeep(rxk), .rx_axis_tvalid(rxv),
         .rx_axis_tready(rxr), .rx_axis_tlast(rxl), .rx_axis_tuser(rxu_ts),
+        .rx_raw_tdata(rwd), .rx_raw_tkeep(rwk), .rx_raw_tvalid(rwv), .rx_raw_tlast(rwl), .rx_raw_tuser(rwu),
         .xgmii_rxd(xgmii_rxd), .xgmii_rxc(xgmii_rxc), .xgmii_txd(xgmii_txd), .xgmii_txc(xgmii_txc),
         .tx_error_underflow(), .tx_fifo_overflow(), .tx_fifo_bad_frame(), .tx_fifo_good_frame(e_tx),
         .rx_error_bad_frame(e_bad), .rx_error_bad_fcs(e_fcs), .rx_fifo_overflow(e_ovf),
@@ -82,7 +92,7 @@ module link_port #(
     assign txk = sel_a ? a_tkeep : etk;
     assign txv = sel_a ? a_tvalid : etv;
     assign txl = sel_a ? a_tlast : etl;
-    assign txu = sel_a ? 1'b0 : etu;
+    assign txu = sel_a ? a_tuser : etu;
     assign etr = ~sel_a & txr;
     assign a_tready = sel_a & txr;
     always @(posedge tx_clk) begin

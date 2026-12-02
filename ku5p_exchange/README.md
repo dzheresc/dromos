@@ -5,9 +5,37 @@ Exchange on the KU5P card: order ingestion, order books, matching engine, market
 Status: phase 4, the RTL shell. `model/` holds the C++ reference model and `exsim` (see `model/README.md`),
 `hls/match_engine` the HLS core. The FPGA design (`rtl/`, `build.tcl`) wraps the core; simulations pass
 (see "RTL shell" below). Accepted on hardware 2026-12-01 with k7_trader 8b68e01: 10-minute soak at 20k msg/s,
-simcheck 0 violations, 138 M log records from both cards with 0 lost. **In the KU5P flash since 2026-12-01** (8fe46a0, VERSION
-0x00100001, single image at 0; MultiBoot was shelved once the KU5P got a JTAG cable). The previous flash
-(ku5p_10g v3, 0x000A0003) is backed up on oldgamer in `~/flash_backups/`.
+simcheck 0 violations, 138 M log records from both cards with 0 lost.
+
+**In the KU5P flash since 2026-12-02: 7d1747f, VERSION 0x00100003 (cut-through).** It is a single image at 0; MultiBoot was shelved once the KU5P got a JTAG cable. The previous images are backed up on oldgamer in `~/flash_backups/`, with copies in the VM's `~/work/lab-import/flash_backups/`:
+- 8fe46a0, 0x00100001: `ku5p_flash_ku5pex-8fe46a0_0x00100001_2026-12-02.bin`
+- ku5p_10g v3, 0x000A0003
+
+### Cut-through on hardware (2026-12-02)
+
+The A/B ran at 20k msg/s with the K7 running k7_trader 80a56fc. Results are in `~/work/e2e_results/verif_hw_ct_spec_1212/` on the VM.
+
+Exchange in to out, p50 (ns), base 8fe46a0 → 7d1747f:
+| Response | Base | Cut-through |
+|---|---|---|
+| 'A' to client | 493 | 378 |
+| 'A' to trader | 467 | 352 |
+| 'C' to client | 474 | 358 |
+| 'E' (resting) to client | 685 | 570 |
+| 'E' (aggressor) to trader | 781 | 666 |
+
+Every class is 18 core cycles (115 ns) faster, and simcheck PASSes in both the JTAG soak and the soak from flash.
+
+The p90 of the trader 'A' rose from 467 to 787 ns. That is a change in workload mix, not a regression. The trader's second order of a back-to-back pair (< 200 ns apart) waits behind the first order's outputs, because the engine handles inputs serially. Faster responses let the trader fire such pairs more often: 8.8% → 13.1% of orders, which crosses the p90 line.
+
+Within each class the latency in cycles fell:
+| Class | Base | Cut-through |
+|---|---|---|
+| single | 73 | 55 |
+| first of pair | 73 | 55 |
+| second of pair | 141 | 123 |
+
+Order → first response, p50/p90/p99 (soak from flash): 1177/1184/1613 → 992/998/1421 ns.
 
 `include/trading_proto.h` is the canonical protocol header (copies in `k7_trader/include` and `order_client/include`) (sha256 prefix `17bc4acf34d6d9b4`); change all three copies together.
 
@@ -117,7 +145,8 @@ the same way.
 Built on ku5p_10g (`rtl/top.v`, `qsfp10g.v`, `link_port.v`): PCIe endpoint, flash SPI and REBOOT
 unchanged (pcie_cq_pio.v, spi_regs.v, fpga_reboot.v are byte-identical to ku5p_pcie's), the 4 QSFP lanes
 with their MAC + ARP/ping/UDP-7 responders, the BAR0 map below 0xE00. ku5p_10g's latency generator is
-removed; 0xE00..0xFFC is the trading map above. VERSION 0x00100001 (0x00100000 before the log DMA),
+removed; 0xE00..0xFFC is the trading map above. VERSION 0x00100003 (cut-through RX; 0x00100001 before,
+0x00100000 before the log DMA),
 MAGIC "EXCH".
 
 **Log DMA (v2 log transport, `rtl/ex_logdma.v`, BAR0 0x100..0x17F).** The register block, ring and host
@@ -203,13 +232,54 @@ and the log read side.
 - Log FIFO in URAM (8), engine 16: 24 URAM of 64.
 
 **Latency.** Measured in tb_ex (the output header record's `aux`: MAC RX first beat of the input ->
-first beat of the OE frame into the lane's TX FIFO, core cycles): a 1-message 'O' that rests 78 cycles
-(499 ns) for its 'A'; the crossing IOC's 'A' to the bot 73 cycles; the fills' 'E' 107 / 122 cycles. XGMII
-/S/ of the order in -> XGMII /S/ of the 'A' out, i.e. including both MACs but not the PCS/GT: 704 ns.
-That is above the design note's estimate (45-60 cycles, 290-380 ns): the store and forward in the MAC's
-RX frame FIFO, its internal clock crossing, the lane->core FIFO, the merge's 2 cycles per entry, the
-engine (cosim average 21) and the back end's datagram close + header add up; not yet optimised (v2:
-cut-through RX, a 1-cycle merge). Outputs caused by a CTRL input (CLEAR's 'C' 'K') have aux 0.
+first beat of the OE frame into the lane's TX FIFO, core cycles; and XGMII /S/ of the order in -> XGMII
+/S/ of the 'A' out, i.e. including both MACs but not the PCS/GT). Since tx-ex-cutthrough (VERSION
+0x00100003):
+- **Cut-through RX.** ex_rx takes the MAC's own RX output (link_port `r_*`, before the RX frame FIFO, in
+  the lane RX clock) through one async FIFO. It commits a datagram only at the frame's last beat with a
+  good FCS, so nothing reaches the merge before the FCS check. A bad FCS or /E/ rolls the buffer back
+  silently, as before: there is no record, and the MAC counts it (LANE_FCS). A frame cut off by an RX
+  reset is rolled back when the next frame's first beat arrives (`r_tfirst`). The responder still uses
+  the frame FIFO.
+- **RX reset window.** The lane->core FIFO (`rtl/ex_rxcdc.v`) writes whole frames only. A frame that starts
+  while the FIFO is in reset or reset-busy (just after a lane RX reset) is not written at all; before
+  this fix its head was lost and its tail could be glued onto a frame cut off by the same reset (in
+  7d1747f / 2636a16). tb_rxrst covers it; the ungated FIFO and a per-beat-only gate both FAIL it.
+  Since the 4dba632 review, two hardening steps:
+  - A full FIFO also blocks writes from that beat to the frame's end, so a stalled core clock cannot punch
+    a hole in a frame.
+  - After a core reset, ex_rx (FIRST_SYNC) ignores beats until the first s_first: the FIFO keeps draining
+    during the reset, so the first beat after it may be mid-frame.
+  - Benches: tb_rr (review-dromos's random-reset bench, 3000 resets at +200 ppm), tb_rrfull (the same
+    with the core clock stopping), and a core-reset phase in tb_rxrst (a frame whose payload holds an OE
+    frame at a beat boundary). Their mutants FAIL: full not blocking, and FIRST_SYNC = 0.
+- **1-cycle merge.** ex_merge pops combinationally and admits the next datagram's header right after the
+  last message, so it takes one entry per cycle (it was 2). Its decisions are unchanged: tb_mergeq shows
+  identical output streams.
+- **TX.** ex_core's lane TX FIFOs are no longer frame FIFOs: the MAC's TX FIFO already holds each frame
+  until it is complete.
+
+| 1-message 'O', lane 2 (tb_ex, ns from XGMII /S/ in) | c29443f | tx-ex-cutthrough |
+| --- | --- | --- |
+| MAC RX first beat | 25.6 | 25.6 |
+| ex_rx first beat (after the RX frame FIFO + lane FIFO / the lane FIFO) | 181.9 | 73.1 |
+| ex_rx commit (frame end, FCS) | 258.7 | 149.9 |
+| merge FIFO write | 297.1 | 181.9 |
+| engine in | 316.3 | 201.1 |
+| engine OE out | 463.5 | 348.3 |
+| TX FIFO first beat | 482.7 | 367.5 |
+| XGMII /S/ out | **704.0** | **512.0** |
+| aux, resting 'O' -> 'A' / IOC 'A' to the bot / fills 'E' (core cycles) | 78 / 73 / 107, 122 | 60 / 55 / 89, 104 |
+
+Not changed, and still the largest items:
+- the engine itself, 147 ns (HLS);
+- the frame time ex_rx holds for the FCS, about 77 ns for a 1-message frame;
+- the lane RX FIFO crossing, about 48 ns;
+- the MAC TX frame FIFO plus the TX MAC, about 145 ns from the TX FIFO first beat to /S/ out.
+
+The core clock and the lane TX clocks come from the same QSFP oscillator. So a cut-through TX FIFO,
+with no frame store, could save most of the frame time there, but only if ex_tx is shown to write
+frames without gaps. Outputs caused by a CTRL input (CLEAR's 'C' 'K') have aux 0.
 
 **Simulation** (`sim/run_sim.sh [tb_name]`, one TB per call or all without an argument, Docker, see its
 header; needs the packaged HLS IP for tb_ex and tb_model):
@@ -248,6 +318,27 @@ header; needs the packaged HLS IP for tb_ex and tb_model):
   expiring 1.0..1.1 ms after the last TAIL write (KA_EXPIRED), restart and full drain: seq gaps = the
   discarded records, records + discarded + drops = pushed. Mutants (TLPs not stopped by an abort, no
   keep-alive, EN not locked, buffer not discarded) each FAIL.
+- `tb_cut`: cut-through RX (verif A1/A2/A8 shapes and A3 gaps, unit level): a bad FCS on count 1 and
+  count 40, frames cut with no last beat (after the UDP header, inside message 0, 1, count-1) and
+  abandoned by the next frame's first beat, a good frame right after an abandoned one, /E/ mid-frame,
+  a short datagram (E_LENGTH, one record), count-40 datagrams on both lanes with random 1-cycle valid
+  gaps, and a frame left hanging. Only the good datagrams' messages reach the merge, with no extra
+  session or record, and the buffers end empty. Since the 8b2a687 review, it also covers:
+  - a 1-beat bad frame right after a datagram;
+  - a bad frame to port 9000 that ends on beat 4 (the header-slot beat);
+  - an ex_rx with a reader that never pops, whose last message is refused on the frame's last beat
+    (E_FIFO_FULL, nothing committed).
+  PASS. Mutants that FAIL it: no rollback on abandon, s_first ignored, and each of the three review
+  fixes reverted. The reviewer's ex_rx bench (the new ex_rx on the full stream against the base one
+  on the stream without bad frames, cycle for cycle, 6 seeds x 4000 frames, and a slow-reader mode)
+  also passes.
+- `tb_mergeq`: verif A6. The 1-cycle ex_merge against the c29443f one (`sim/ex_merge_base.v`), in 5
+  pairs on one random stream (18 peers for 16 sessions, count 0..40, CTRL with 3 CLEARs). The engine is
+  always ready in one pair and stops for good after 300 / 377 / 451 / 523 words in the others. Every
+  engine word, header entry and record, and the session count, are identical. The new merge finishes
+  the stream in 50.6 us, against 99.0 us. PASS. Mutants that FAIL it: room check without the in-flight
+  write, round robin inverted, room check off by one, and the header-FIFO full check without its
+  in-flight write (FAILs the directed case: 70 count-0 headers with nothing popped must hold at 64).
 - `tb_front`: ex_rx x2 + ex_merge with frames at the MAC tap: every drop code (0x0110..0x0116) and its
   record, sessions (heartbeat creation, reuse, the 17th key), the whole-datagram FIFO-full drop, CTRL, the
   CLEAR hold and the renumbering at the epoch beat, the RX timestamp. PASS.

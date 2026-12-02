@@ -29,6 +29,9 @@
 // index the engine sees refers to the table of its own epoch.
 // FIFO entry: the engine word [287:0] (m_data) + the input's RX cycle [351:288] (m_ts, for the
 // logger's input tap and the latency aux).
+// Rate: one entry per cycle (header, then each message, the next datagram's header right after the
+// last message): l_pop is combinational, in the cycle the entry is taken, and the room checks count
+// the FIFO / header writes still in flight (fwe / hwe) instead of waiting a cycle for them.
 `default_nettype none
 module ex_merge #(
     parameter integer FAW = 9,           // input FIFO 2^FAW messages (>= 512)
@@ -38,7 +41,7 @@ module ex_merge #(
     // lane 1 / lane 2 entries (ex_rx)
     input  wire [1:0]   l_valid,
     input  wire [2*289-1:0] l_data,
-    output reg  [1:0]   l_pop,
+    output wire [1:0]   l_pop,
     // CTRL messages
     input  wire         c_valid,
     input  wire [255:0] c_msg,
@@ -80,6 +83,7 @@ module ex_merge #(
     wire [FAW:0] fused = fwp - frp;
     wire [FAW:0] ffree = FD - fused;
     reg         fwe = 1'b0;
+    wire [FAW:0] ffree_now = ffree - fwe;       // fwe: a write issued last cycle, not yet in fwp
     reg [351:0] fwd = 352'd0;
     // FWFT read with an output register
     reg         o_v = 1'b0;
@@ -103,7 +107,8 @@ module ex_merge #(
     reg [255:0] hwd = 256'd0;
     assign h_valid = hwp != hrp;
     assign h_data  = hmem[hrp[5:0]];
-    wire        h_full = (hwp - hrp) == 7'd64;
+    wire [6:0]  hused = hwp - hrp;
+    wire        h_full = {1'b0, hused} + hwe >= 8'd64;   // hwe: a write not yet in hwp
     always @(posedge clk) begin
         if (hwe) begin hmem[hwp[5:0]] <= hwd; hwp <= hwp + 1'b1; end
         if (h_pop && h_valid) hrp <= hrp + 1'b1;
@@ -143,9 +148,9 @@ module ex_merge #(
     // a header at the head of each lane?
     wire h0 = l_valid[0] & e0[288], h1 = l_valid[1] & e1[288];
     wire is_clr = c_msg[7:0] == 8'h4B;      // 'K'
-    wire c_go   = c_valid & ~(is_clr & clr_wait) & (ffree > 1);   // ffree lags a write by a cycle
+    wire c_go   = c_valid & ~(is_clr & clr_wait) & (ffree_now > 1);
     assign clr_busy = clr_wait;
-    assign c_ready = (st == ST_IDLE) & ~fwe & c_go & (rr | ~(h0 | h1));
+    assign c_ready = ~rst & (st == ST_IDLE) & c_go & (rr | ~(h0 | h1));
 
     // lookup of the header at the head of the chosen lane (combinational over 16 entries)
     wire [288:0] eh = (rrl ? (h1 ? e1 : e0) : (h0 ? e0 : e1));
@@ -174,8 +179,13 @@ module ex_merge #(
     wire [3:0] hit_i = fh[3:0], free_i = ff[3:0];
     wire [5:0] hcount = eh[21:16];          // header byte 2
 
+    // entries taken this cycle (combinational pop): a header in IDLE, a message in FWD / SKIP
+    wire hdr_go = ~rst & (st == ST_IDLE) & ~c_ready & (h0 | h1) & ~clr_wait & ~lg_push;
+    wire msg_go = ~rst & ((st == ST_FWD) | (st == ST_SKIP)) & lv & ~es[288];
+    assign l_pop = hdr_go ? (pick1 ? 2'b10 : 2'b01) : msg_go ? (sl ? 2'b10 : 2'b01) : 2'b00;
+
     always @(posedge clk) begin
-        fwe <= 1'b0;  hwe <= 1'b0;  lg_push <= 1'b0;  l_pop <= 2'b00;
+        fwe <= 1'b0;  hwe <= 1'b0;  lg_push <= 1'b0;
         ev_in_drop <= 1'b0;  ev_sess_drop <= 1'b0;  ev_lane_drop <= 4'd0;  ev_msg <= 1'b0;
         if (clr_done) begin clr_wait <= 1'b0;  s_used <= 16'd0; end   // the CLEAR's epoch beat
 
@@ -187,14 +197,13 @@ module ex_merge #(
                     fwd <= {64'd0, 5'd0, 1'b1, 16'd0, 4'd0, 4'd0, 2'd1, c_msg};
                     rr <= 1'b0;
                     if (is_clr) clr_wait <= 1'b1;
-                end else if ((h0 | h1) && !clr_wait && l_pop == 2'b00 && !fwe && !hwe && !lg_push) begin : hdr
+                end else if (hdr_go) begin : hdr
                     reg [3:0] si;  reg ok_s, ok_f;
                     rr <= 1'b1;  rrl <= ~pick1;
-                    sl <= pick1;
-                    l_pop <= pick1 ? 2'b10 : 2'b01;       // pop the header entry
+                    sl <= pick1;                          // (l_pop pops the header entry)
                     si = hit ? hit_i : free_i;
                     ok_s = hit | anyfree;
-                    ok_f = (ffree > {{(FAW-5){1'b0}}, hcount} + RES) && !h_full;
+                    ok_f = (ffree_now > {{(FAW-5){1'b0}}, hcount} + RES) && !h_full;
                     left <= hcount;
                     if (!ok_s) begin
                         ev_sess_drop <= 1'b1;  ev_lane_drop[hl_lane] <= 1'b1;
@@ -232,8 +241,7 @@ module ex_merge #(
                 end
             end
             ST_FWD: begin
-                if (lv && !es[288] && !l_pop[sl]) begin
-                    l_pop <= sl ? 2'b10 : 2'b01;
+                if (msg_go) begin
                     fwe <= 1'b1;
                     fwd <= {cur_ts, 5'd0, firstm, cur_id, {2'd0, cur_lane}, cur_sess, 2'd0, es[255:0]};
                     ev_msg <= 1'b1;
@@ -243,8 +251,7 @@ module ex_merge #(
                 end
             end
             ST_SKIP: begin
-                if (lv && !es[288] && !l_pop[sl]) begin
-                    l_pop <= sl ? 2'b10 : 2'b01;
+                if (msg_go) begin
                     left <= left - 1'b1;
                     if (left == 6'd1) st <= ST_IDLE;
                 end

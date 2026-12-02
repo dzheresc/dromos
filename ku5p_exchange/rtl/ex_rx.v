@@ -2,10 +2,13 @@
 // ku5p_exchange order-entry front end for one lane (core clock): OE datagrams = UDP to
 // local_ip:9000 at local_mac, protocol.md "Datagram validation and overload".
 //
-// Input: the lane's MAC RX beats after the lane -> core clock crossing, no backpressure. The tap
-// is behind the MAC's RX frame FIFO, so bad-FCS frames never arrive (they are counted by the MAC,
-// LANE_FCS) and every frame arrives complete: the FCS hold costs nothing here. s_user (bad frame)
-// is still honoured. Frames that are not IPv4/UDP to our MAC and IP are ignored (the responder
+// Input: the lane's MAC RX beats after the lane -> core clock crossing, no backpressure, cut-through
+// (straight from the MAC, before its RX frame FIFO): bad frames arrive too. Nothing reaches the
+// merge before the frame's last beat: messages are written to the buffer as they arrive, but the
+// datagram is committed (cp) only at s_last with s_user = 0 (good FCS); s_user = 1 (bad FCS, /E/,
+// link error) rolls the write pointer back silently (no record, as before: the MAC counts it,
+// LANE_FCS / RX_BAD_FRAME). A frame abandoned without a last beat (RX reset mid-frame) is rolled
+// back the same way when the next frame's first beat (s_first) arrives. Valid gaps mid-frame are fine. Frames that are not IPv4/UDP to our MAC and IP are ignored (the responder
 // sees them on its own path); UDP to us on a port other than 9000 and 7 is dropped and logged.
 //
 // Checks (the first failing one names the drop, kind 0x30):
@@ -32,7 +35,10 @@
 `default_nettype none
 module ex_rx #(
     parameter [1:0]   LANE = 2'd1,
-    parameter integer AW   = 7
+    parameter integer AW   = 7,
+    parameter integer FIRST_SYNC = 0     // 1: after a reset, ignore beats until the first s_first (ex_core:
+                                         // the RX FIFO keeps draining while ex_rx is in reset, so the first
+                                         // beat after the release may be in the middle of a frame)
 ) (
     input  wire         clk, rst,
     input  wire [47:0]  local_mac,       // quasi-static
@@ -44,6 +50,7 @@ module ex_rx #(
     input  wire [7:0]   s_keep,
     input  wire         s_last,
     input  wire         s_user,
+    input  wire         s_first,         // first beat of a frame (0 when unused: in_frame tracks it)
     input  wire [63:0]  s_ts,
     // committed entries
     output reg          e_valid = 1'b0,
@@ -59,6 +66,9 @@ module ex_rx #(
     output reg          ev_drop  = 1'b0    // an OE-port / port datagram was dropped by validation
 );
     `include "ex_defs.vh"
+
+    reg         synced = 1'b0;             // FIRST_SYNC: an s_first was seen since the reset
+    wire        s_v = s_valid & ((FIRST_SYNC == 0) | synced | s_first);   // the beats ex_rx takes
 
     function [7:0] B(input [63:0] w, input integer n); B = w[8*n +: 8]; endfunction
     function [3:0] popc(input [7:0] x);
@@ -89,7 +99,8 @@ module ex_rx #(
     reg  [255:0] mbuf = 256'd0;
     reg         ovf = 1'b0;
 
-    wire        first = s_valid & ~in_frame;
+    wire        first = s_v & (~in_frame | s_first);
+    wire        abandon = s_v & s_first & in_frame;    // the previous frame never ended
     wire [10:0] b = first ? 11'd0 : bi;
     wire [63:0] aw = {s_data[15:0], prev[63:16]};
     wire [10:0] k = b - 11'd6;
@@ -105,8 +116,12 @@ module ex_rx #(
     reg [AW:0]  mwa = 0;
     reg [288:0] mwd = 289'd0;
     wire [AW:0] used = wp - rp;
-    wire        mw_now = s_valid & cand & (b >= 11'd8) & (k <= 11'd161) & (k[1:0] == 2'b01) &
+    wire        mw_now = s_v & cand & (b >= 11'd8) & (k <= 11'd161) & (k[1:0] == 2'b01) &
                          (nmsg < count) & (err == 16'd0) & (used != D) & ~ovf;
+    // a message that does not fit on this beat: ovf is only set at the next edge, too late when this
+    // is the frame's last beat (the datagram would commit without its last message)
+    wire        ovf_now = s_v & cand & (b >= 11'd8) & (k <= 11'd161) & (k[1:0] == 2'b01) &
+                          (nmsg < count) & (err == 16'd0) & (used == D) & ~ovf;
 
     reg         cm = 1'b0;
     reg [AW:0]  cm_wp = 0;
@@ -122,9 +137,10 @@ module ex_rx #(
     always @(posedge clk) begin
         mwe <= 1'b0;  lg_push <= 1'b0;  cm <= 1'b0;
         ev_frame <= 1'b0;  ev_dgram <= 1'b0;  ev_drop <= 1'b0;
-        if (s_valid) prev <= s_data;
+        if (s_v) prev <= s_data;
 
-        if (s_valid) begin
+        if (abandon && cand) wp <= hp;     // drop its uncommitted entries (before this frame's b = 4)
+        if (s_v) begin
             in_frame <= ~s_last;
             bi <= s_last ? 11'd0 : (&b ? b : b + 1'b1);
             if (s_last) ev_frame <= 1'b1;
@@ -160,7 +176,10 @@ module ex_rx #(
                     // UDP to our MAC and IP (IHL is checked below: with IHL != 5 the "UDP header"
                     // bytes are not the UDP header, but the datagram is dropped either way)
                     if (mac_ok & type_ok & udp_ok & ({dst_ip_hi, B(s_data,0), B(s_data,1)} == local_ip)) begin
-                        if (dp == OE_PORT) begin
+                        if (dp == OE_PORT && s_last) begin
+                            // a frame that ends on this beat (a bad runt: good frames are >= 60 B)
+                            // reserves nothing: the frame end below would not see this cand
+                        end else if (dp == OE_PORT) begin
                             cand <= 1'b1;
                             if (!ihl_ok || frag || ip_tlen != 16'd20 + ul) begin
                                 err <= E_LENGTH;  err_aux <= {16'd0, ul};
@@ -203,15 +222,16 @@ module ex_rx #(
                 end
             end
 
-            if (s_last && (cand || portdrop)) begin : fin
+            // b != 0: on a 1-beat frame cand / portdrop are still the previous frame's
+            if (s_last && (cand || portdrop) && b != 11'd0) begin : fin
                 reg [15:0] e;  reg [31:0] ea;  reg [127:0] h;
                 e = err;  ea = err_aux;
                 h = (cand && b == 11'd7) ? {aw, hdr[63:0]} : hdr;
-                if (portdrop)                                    begin e = E_PORT; ea = {16'd0, dport}; end
-                else if (s_user)                                 e = 16'hFFFF;        // bad frame: silent
+                if (s_user)                                      e = 16'hFFFF;        // bad frame: silent
+                else if (portdrop)                               begin e = E_PORT; ea = {16'd0, dport}; end
                 else if (e == 16'd0 && b < 11'd7)                begin e = E_LENGTH; ea = {16'd0, ulen}; end
                 else if (e == 16'd0 && (~ulen_ok || {1'b0, nbytes} < need)) begin e = E_LENGTH; ea = {16'd0, ulen}; end
-                else if (e == 16'd0 && ovf)                      e = E_FIFO_FULL;
+                else if (e == 16'd0 && (ovf | ovf_now))          e = E_FIFO_FULL;   // incl. a message refused on this beat
                 if (e != 16'd0) begin
                     if (cand) wp <= hp;
                     if (e != 16'hFFFF) begin
@@ -252,7 +272,9 @@ module ex_rx #(
             e_valid <= 1'b0;
         end
 
+        if (s_valid && s_first) synced <= 1'b1;
         if (rst) begin
+            synced <= 1'b0;
             in_frame <= 1'b0;  bi <= 11'd0;  cand <= 1'b0;  portdrop <= 1'b0;
             wp <= 0;  cp <= 0;  rp <= 0;  hp <= 0;  cm <= 1'b0;  mwe <= 1'b0;  fe_v <= 1'b0;
         end

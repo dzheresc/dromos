@@ -4,7 +4,7 @@
 // Clocks: core_clk = 156.25 MHz from an MMCM on the QSFP 100 MHz oscillator (freerun, BUFG_GT in
 // qsfp10g): 100 x 12.5 / 8. Engine, front ends, back end, logger and the protocol clock
 // (now_cyc, now_ns = cycles * 32 / 5) run on it. Each lane keeps its own TX/RX clocks; RX taps
-// cross lane TX clock -> core in async FIFOs, frames to the lanes cross core -> lane TX clock in
+// (cut-through, straight from the MAC RX, bad frames included) cross lane RX clock -> core in async FIFOs, frames to the lanes cross core -> lane TX clock in
 // frame FIFOs (link_port's aux TX port then sends whole frames between responder frames).
 // The PCIe user clock (uclk) carries the BAR0 registers and the log read side.
 //
@@ -24,9 +24,11 @@ module ex_core (
     output wire [3:0]   a_tvalid,
     input  wire [3:0]   a_tready,
     output wire [3:0]   a_tlast,
+    output wire [3:0]   a_tuser,          // bad frame: cut short by a core reset (the MAC drops it)
     input  wire [4*64-1:0] r_tdata,
     input  wire [4*8-1:0]  r_tkeep,
-    input  wire [3:0]   r_beat, r_tlast, r_tuser,
+    input  wire [3:0]   r_beat, r_tlast, r_tuser, r_tfirst,
+    input  wire [3:0]   lane_rxclk, lane_rxrst,  // the r_* tap's clock (cut-through: the MAC RX clock)
     input  wire [4*64-1:0] r_ts,
     output wire [63:0]  ts_cyc,           // core cycle counter (to the MACs' RX timestamps)
     input  wire [4*80-1:0] addr_cfg,      // per lane {MAC, IP} (user clock, quasi-static)
@@ -77,38 +79,26 @@ module ex_core (
     always @(posedge clk) begin la_s1 <= addr_cfg; lane_addr <= la_s1; end
 
     // ---------------- RX: lanes 1, 2 -> core ----------------
-    wire [1:0]   rv;  wire [127:0] rd;  wire [15:0] rk;  wire [1:0] rl, ru;  wire [127:0] rts;
+    wire [1:0]   rv;  wire [127:0] rd;  wire [15:0] rk;  wire [1:0] rl, ru, rf;  wire [127:0] rts;
     genvar g;
     generate for (g = 0; g < 2; g = g + 1) begin : rx
         localparam integer L = g + 1;
-        wire        e, rb;  wire [137:0] q;
-        xpm_fifo_async #(
-            .FIFO_MEMORY_TYPE("distributed"), .FIFO_WRITE_DEPTH(64), .WRITE_DATA_WIDTH(138), .READ_DATA_WIDTH(138),
-            .READ_MODE("fwft"), .FIFO_READ_LATENCY(0), .USE_ADV_FEATURES("0000"), .CDC_SYNC_STAGES(2),
-            .ECC_MODE("no_ecc"), .RELATED_CLOCKS(0), .DOUT_RESET_VALUE("0"), .FULL_RESET_VALUE(0),
-            .PROG_EMPTY_THRESH(5), .PROG_FULL_THRESH(10), .RD_DATA_COUNT_WIDTH(7), .WR_DATA_COUNT_WIDTH(7),
-            .SIM_ASSERT_CHK(0), .WAKEUP_TIME(0)
-        ) f (
-            .wr_clk(lane_txclk[L]), .rst(lane_txrst[L]), .wr_en(r_beat[L]),
-            .din({r_ts[64*L +: 64], r_tuser[L], r_tlast[L], r_tkeep[8*L +: 8], r_tdata[64*L +: 64]}),
-            .full(), .wr_rst_busy(),
-            .rd_clk(clk), .rd_en(~e & ~rb), .dout(q), .empty(e), .rd_rst_busy(rb),
-            .sleep(1'b0), .injectsbiterr(1'b0), .injectdbiterr(1'b0),
-            .overflow(), .prog_full(), .wr_data_count(), .almost_full(), .wr_ack(), .underflow(), .prog_empty(),
-            .almost_empty(), .data_valid(), .sbiterr(), .dbiterr(), .rd_data_count()
-        );
-        assign rv[g] = ~e & ~rb;
-        assign rd[64*g +: 64] = q[63:0];  assign rk[8*g +: 8] = q[71:64];
-        assign rl[g] = q[72];  assign ru[g] = q[73];  assign rts[64*g +: 64] = q[137:74];
+        // lane RX clock -> core, whole frames only into the FIFO around a lane RX reset (ex_rxcdc.v)
+        ex_rxcdc u_cdc (.wr_clk(lane_rxclk[L]), .wr_rst(lane_rxrst[L]),
+            .r_beat(r_beat[L]), .r_tlast(r_tlast[L]), .r_tuser(r_tuser[L]), .r_tfirst(r_tfirst[L]),
+            .r_tdata(r_tdata[64*L +: 64]), .r_tkeep(r_tkeep[8*L +: 8]), .r_ts(r_ts[64*L +: 64]), .rd_clk(clk),
+            .s_valid(rv[g]), .s_data(rd[64*g +: 64]), .s_keep(rk[8*g +: 8]), .s_last(rl[g]), .s_user(ru[g]),
+            .s_first(rf[g]), .s_ts(rts[64*g +: 64]));
     end endgenerate
 
     // ---------------- front ends and merge ----------------
     wire [1:0]   ev;  wire [577:0] ed;  wire [1:0] epop;
     wire [1:0]   rx_lgp;  wire [1023:0] rx_lgr;  wire [1:0] rx_room;  wire [1:0] rx_drop;
     generate for (g = 0; g < 2; g = g + 1) begin : fe
-        ex_rx #(.LANE(g + 1)) u (.clk(clk), .rst(rst),
+        ex_rx #(.LANE(g + 1), .FIRST_SYNC(1)) u (.clk(clk), .rst(rst),
             .local_mac(lane_addr[80*(g+1) + 32 +: 48]), .local_ip(lane_addr[80*(g+1) +: 32]),
             .s_valid(rv[g]), .s_data(rd[64*g +: 64]), .s_keep(rk[8*g +: 8]), .s_last(rl[g]), .s_user(ru[g]),
+            .s_first(rf[g]),
             .s_ts(rts[64*g +: 64]),
             .e_valid(ev[g]), .e_data(ed[289*g +: 289]), .e_pop(epop[g]),
             .lg_push(rx_lgp[g]), .lg_rec(rx_lgr[512*g +: 512]), .lg_room(rx_room[g]),
@@ -180,16 +170,19 @@ module ex_core (
         .lg_push(tx_lgp), .lg_rec(tx_lgr),
         .oe_epoch(oe_epoch), .md_epoch(md_epoch), .md_seq(md_seq), .ev_lane_tx(lane_tx), .ev_dgram_out(dg_out));
 
-    // TX frame FIFOs: core -> lane TX clock
+    // TX FIFOs: core -> lane TX clock. Not frame FIFOs (cut-through): the MAC's own TX FIFO behind
+    // link_port's aux port is a frame FIFO (TX_FRAME_FIFO), so a frame still leaves the MAC only
+    // once it is complete; a second store and forward here only added a frame time. A frame cut short by a
+    // core reset leaves this FIFO with tlast and tuser = 1 (USER_BAD_FRAME_VALUE), and the MAC drops it.
     generate for (g = 0; g < 4; g = g + 1) begin : tx
         axis_async_fifo #(.DEPTH(4096), .DATA_WIDTH(64), .KEEP_ENABLE(1), .KEEP_WIDTH(8), .LAST_ENABLE(1),
-                          .ID_ENABLE(0), .DEST_ENABLE(0), .USER_ENABLE(0), .FRAME_FIFO(1), .DROP_WHEN_FULL(0))
+                          .ID_ENABLE(0), .DEST_ENABLE(0), .USER_ENABLE(1), .USER_WIDTH(1), .FRAME_FIFO(0), .DROP_WHEN_FULL(0))
         f (.s_clk(clk), .s_rst(rst),
            .s_axis_tdata(txd), .s_axis_tkeep(txk), .s_axis_tvalid(txv[g]), .s_axis_tready(txr[g]),
            .s_axis_tlast(txl), .s_axis_tid(8'd0), .s_axis_tdest(8'd0), .s_axis_tuser(1'b0),
            .m_clk(lane_txclk[g]), .m_rst(lane_txrst[g]),
            .m_axis_tdata(a_tdata[64*g +: 64]), .m_axis_tkeep(a_tkeep[8*g +: 8]), .m_axis_tvalid(a_tvalid[g]),
-           .m_axis_tready(a_tready[g]), .m_axis_tlast(a_tlast[g]), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(),
+           .m_axis_tready(a_tready[g]), .m_axis_tlast(a_tlast[g]), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(a_tuser[g]),
            .s_status_overflow(), .s_status_bad_frame(), .s_status_good_frame(),
            .m_status_overflow(), .m_status_bad_frame(), .m_status_good_frame());
     end endgenerate
