@@ -58,15 +58,12 @@ module qsfp10g #(
     output wire [127:0] lane_stat,    // 4 x 32 bit
     output wire [32*6*4-1:0] lane_rates,  // per lane: rx clk Hz, idle/s, LF/s, RF/s, bad blocks/s, SOF/s
     output wire [31:0]  tx_hz,        // TX PCS clock rate
-    output wire         freerun_o     // 100 MHz free-running (QSFP refclk via BUFG_GT), for a heartbeat
+    input  wire         freerun       // 100 MHz free-running (the system oscillator, top.v)
 );
     // ---------------- reference clock, free-running clock ----------------
-    wire refclk, refclk_odiv2, freerun;
+    wire refclk;
     IBUFDS_GTE4 #(.REFCLK_EN_TX_PATH(1'b0), .REFCLK_HROW_CK_SEL(2'b00), .REFCLK_ICNTL_RX(2'b00)) u_refbuf (
-        .I(refclk_p), .IB(refclk_n), .CEB(1'b0), .O(refclk), .ODIV2(refclk_odiv2));
-    BUFG_GT u_freerun (.I(refclk_odiv2), .CE(1'b1), .CEMASK(1'b0), .CLR(1'b0), .CLRMASK(1'b0),
-                       .DIV(3'd0), .O(freerun));
-    assign freerun_o = freerun;
+        .I(refclk_p), .IB(refclk_n), .CEB(1'b0), .O(refclk), .ODIV2());
 
     // controls into the free-running domain
     (* ASYNC_REG = "TRUE" *) reg [4:0] ctl_s1 = 5'h1F, ctl_s2 = 5'h1F;
@@ -180,7 +177,7 @@ module qsfp10g #(
 
 
     // ---------------- per-second rates (clk domain) ----------------
-    // The 1 s window is timed from the QSFP 100 MHz oscillator (freerun), not from clk: on
+    // The 1 s window is timed from the 100 MHz system oscillator (freerun), not from clk: on
     // oldgamer the PCIe reference (and so user_clk) runs about 2 % fast.
     reg [26:0] sec_cnt = 0;
     reg        sec_t = 1'b0;
@@ -237,7 +234,7 @@ endmodule
 
 // One QSFP lane: GTY wizard (gen_ip.tcl: 64B66B sync gearbox, 4-byte internal width, TX and RX buffer bypass, RX on
 // the recovered clock), the gated PCS clocks, eth_phy_10g and rx_lock_wd. Also the unit under test of sim/tb_gtlat.sv.
-//   TX: TXUSRCLK2 is 161.13 MHz; TXSEQUENCE counts 0..32 on it and the GT takes no data at 32 (UG578 table 3-10,
+//   TX: TXUSRCLK2 is 161.13 MHz (the fabric uses its own in-phase /2 BUFG_GT copy); TXSEQUENCE counts 0..32 on it and the GT takes no data at 32 (UG578 table 3-10,
 //       64-bit user / 4-byte internal). txclk is a BUFGCE copy that skips the edge ending sequence 32, so the PCS
 //       and MAC see 32 edges in 33 (156.25 M per second) and hold their output over the pause.
 //   RX: RXUSRCLK2 follows the CDR (RXOUTCLKPMA); RXDATAVALID is low one cycle in 33. rxclk is a BUFGCE copy that
@@ -274,17 +271,21 @@ module gt_lane #(
     wire        rxslip, rx_dp_reset, phy_rx_reset_req;
     wire        utx2, urx2;              // ungated TX / RX USRCLK2 (the wizard's BUFG_GTs)
     wire        rx_src, rxf2;             // RX source clock (RXOUTCLKPMA) and its fabric copy of RXUSRCLK2
+    wire        tx_src, txf2;             // TX source clock (TXPROGDIVCLK) and its fabric copy of TXUSRCLK2
     wire        txpmad, rxpmad;           // PMA reset done: the user-clock BUFG_GTs are held cleared until then
     wire        bb_txd, bb_rxd, bb_txe, bb_rxe;
 
-    // TX sequence counter and the TX PCS clock gate (as k7_trader's gearbox_tx: ce low over sequence 32)
+    // TX sequence counter and the TX PCS clock gate (as k7_trader's gearbox_tx: ce low over sequence 32). As on RX, the
+    // fabric runs on its own /2 BUFG_GT of the TX source clock (same CE / CLR as the wizard's USRCLK pair, which then
+    // loads only the GT: GTYE4 Max Skew); seq drives TXSEQUENCE across to the GT's own TXUSRCLK2 (in phase).
+    BUFG_GT u_txf (.I(tx_src), .CE(1'b1), .CEMASK(1'b0), .CLR(~txpmad), .CLRMASK(1'b0), .DIV(3'd1), .O(txf2));
     reg [5:0] seq = 6'd0;
     reg       tce = 1'b1;
-    always @(posedge utx2) begin
+    always @(posedge txf2) begin
         seq <= (seq == 6'd32) ? 6'd0 : seq + 6'd1;
         tce <= (seq != 6'd31);
     end
-    BUFGCE u_txg (.I(utx2), .CE(tce), .O(txclk));
+    BUFGCE u_txg (.I(txf2), .CE(tce), .O(txclk));
     // RX: the GT's RXUSRCLK / RXUSRCLK2 BUFG_GTs (in the wizard) load only the GT, so the pair stays skew-matched
     // (GTYE4 Max Skew); the fabric gets its own /2 BUFG_GT on the same source with the same CE (1) and CLR
     // (~rxpmaresetdone, also the wizard's), so all three leave reset phase-aligned (UG572 BUFG_GT_SYNC) after
@@ -296,7 +297,7 @@ module gt_lane #(
     if (FULL) begin : full
         gty10g_full u_gt (
             .gtwiz_userclk_tx_reset_in(~txpmad),
-            .gtwiz_userclk_tx_srcclk_out(), .gtwiz_userclk_tx_usrclk_out(),
+            .gtwiz_userclk_tx_srcclk_out(tx_src), .gtwiz_userclk_tx_usrclk_out(),
             .gtwiz_userclk_tx_usrclk2_out(utx2), .gtwiz_userclk_tx_active_out(tx_active),
             .gtwiz_userclk_rx_reset_in(~rxpmad),
             .gtwiz_userclk_rx_srcclk_out(rx_src), .gtwiz_userclk_rx_usrclk_out(),
@@ -328,7 +329,7 @@ module gt_lane #(
         assign qpll0lock_o = 1'b0; assign qpll0outclk_o = 1'b0; assign qpll0outrefclk_o = 1'b0;
         gty10g_ch u_gt (
             .gtwiz_userclk_tx_reset_in(~txpmad),
-            .gtwiz_userclk_tx_srcclk_out(), .gtwiz_userclk_tx_usrclk_out(),
+            .gtwiz_userclk_tx_srcclk_out(tx_src), .gtwiz_userclk_tx_usrclk_out(),
             .gtwiz_userclk_tx_usrclk2_out(utx2), .gtwiz_userclk_tx_active_out(tx_active),
             .gtwiz_userclk_rx_reset_in(~rxpmad),
             .gtwiz_userclk_rx_srcclk_out(rx_src), .gtwiz_userclk_rx_usrclk_out(),

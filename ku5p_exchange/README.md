@@ -189,8 +189,9 @@ episodes once per outage after a qualified lock, not during bring-up nor for 2..
 an outage, a 600-rxclk drop without a reset request restarting the qualification and a 200-rxclk one
 not (the HB_GAP threshold), both counts saturating); mutants FAIL, HB_GAP 1000 and 100 included.
 
-**Clocks.** core_clk = 156.25 MHz from an MMCM on the QSFP 100 MHz oscillator (100 x 12.5 / 8), the same
-oscillator as the GTs, so no drift; not a lane's TXUSRCLK2, because the four TX user clocks come from
+**Clocks.** core_clk = 156.25 MHz from an MMCM on the 100 MHz system oscillator (H23/H24, 100 x 12.5 / 8; since
+0x00100006: it was the QSFP oscillator, whose BUFG_GT site the lanes now need; -1.5 ppm apart on the card, so the
+lane / core FIFOs see the same small offset as from the far end); not a lane's TXUSRCLK2, because the four TX user clocks come from
 separate TXOUTCLK dividers with no fixed phase and a lane reset would stop the core. The engine, the front
 and back ends, the logger and the protocol clock (cycles; ns = cycles * 32 / 5) run on it. Lane TX/RX
 clocks stay per lane; every crossing is an async FIFO or a Gray counter. `clock_groups.tcl` (sourced after

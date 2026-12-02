@@ -16,7 +16,7 @@
 // (the user-clock BUFG_GTs are cleared on ~pmaresetdone, PG182), which adds half-cycle (3.103 ns) steps: PASS needs
 // <= 9.4 ns within a lock and <= 13 ns across locks (whole-UI steps from the new word / block alignment included).
 // Hard checks besides: TX gate, the cut-through FIFO, the PCS in reset at every user-clock CLR, and each lane's
-// fabric RX USRCLK2 (third BUFG_GT) in phase with the GT's own after every reset.
+// fabric TX and RX USRCLK2 (third BUFG_GTs) in phase with the GT's own after every reset.
 //   defines: LANES (1 or 2, default 2), PPM (default 0), NWD, NALL, NPULL (default 0), PULL_US (default 150),
 //            FLEN (data words per frame, default 8), GAP (idle words between frames, default 40)
 // Also checked all the time, on every lane end:
@@ -162,7 +162,7 @@ module tb_gtll;
     generate for (n = 0; n < L; n = n + 1) begin : tg
         for (s = 0; s < 2; s = s + 1) begin : sd
             reg [63:0] held; reg chk = 1'b0;
-            always @(posedge lane[n].side[s].u.utx2) begin
+            always @(posedge lane[n].side[s].u.txf2) begin
                 #1;   // after the update
                 gate_n = gate_n + 1;
                 if (lane[n].side[s].u.tce !== (lane[n].side[s].u.seq != 6'd32)) begin
@@ -198,7 +198,7 @@ module tb_gtll;
     integer ph_err = 0, ph_n = 0;
     generate for (n = 0; n < L; n = n + 1) begin : pm
         for (s = 0; s < 2; s = s + 1) begin : sd
-            realtime t_g = 0;
+            realtime t_g = 0, t_t = 0;
             always @(posedge lane[n].side[s].u.urx2) t_g = $realtime;
             always @(posedge lane[n].side[s].u.rxf2) if (lane[n].side[s].u.rxpmad && t_g > 0) begin : chk
                 realtime dt;
@@ -206,6 +206,15 @@ module tb_gtll;
                 ph_n = ph_n + 1;
                 if (dt > 1500.0 && dt < 4700.0) begin
                     ph_err = ph_err + 1; if (ph_err < 10) $display("ERR lane %0d side %0d: fabric RX USRCLK2 anti-phase to the GT's at %0.3f us", n, s, $realtime/1e6);
+                end
+            end
+            always @(posedge lane[n].side[s].u.utx2) t_t = $realtime;
+            always @(posedge lane[n].side[s].u.txf2) if (lane[n].side[s].u.txpmad && t_t > 0) begin : tchk
+                realtime dt;
+                dt = $realtime - t_t;
+                ph_n = ph_n + 1;
+                if (dt > 1500.0 && dt < 4700.0) begin
+                    ph_err = ph_err + 1; if (ph_err < 10) $display("ERR lane %0d side %0d: fabric TX USRCLK2 anti-phase to the GT's at %0.3f us", n, s, $realtime/1e6);
                 end
             end
         end
@@ -308,7 +317,7 @@ module tb_gtll;
         $display("TX gate: %0d USRCLK2 edges checked, %0d errors", gate_n, gate_err);
         $display("cut-through RX FIFO (B lane 0): %0d words read, max fill %0d of 64, %0d errors", ct_n, ct_max, ct_err);
         $display("user-clock CLR: %0d PMA resets after go, %0d with the PCS not in reset", clr_n, clr_err);
-        $display("RX fabric clock phase: %0d edges checked, %0d anti-phase", ph_n, ph_err);
+        $display("TX / RX fabric clock phase: %0d edges checked, %0d anti-phase", ph_n, ph_err);
         errs = errs + gate_err + ct_err + clr_err + ph_err;
         if (ph_n == 0) begin errs = errs + 1; $display("ERR: phase check saw nothing"); end
         if (gate_n == 0 || ct_n == 0) begin errs = errs + 1; $display("ERR: gate or FIFO check saw nothing"); end

@@ -14,7 +14,7 @@ set core [get_clocks -of_objects [get_pins u_ex/u_mmcm/CLKOUT0]]
 puts "CLOCKS core: $core"
 if {[llength $core] != 1} { error "core clock not found" }
 set groups [list -group [get_clocks cfgmclk] -group [get_clocks -include_generated_clocks pcie_refclk] \
-                 -group [get_clocks qsfp_refclk] -group $core]
+                 -group [get_clocks qsfp_refclk] -group [get_clocks sys_clk] -group $core]
 # gt_lane: USRCLK2 = USRCLK / 2 (4-byte internal width) is a BUFG_GT-divided, auto-generated clock of each
 # srcclk; the BUFGCE-gated PCS clocks are the same clocks as their USRCLK2. Group each lane with its generated clocks.
 foreach c $tx { lappend groups -group [get_clocks -include_generated_clocks $c] }
