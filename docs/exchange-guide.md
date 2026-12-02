@@ -4,12 +4,13 @@ A small stock exchange and an automated trader, each running in hardware on its 
 Ethernet. A Linux client provides the other market participants. Every message is logged, and a checker proves
 afterwards that nothing went wrong.
 
-State of 2026-12-01: both cards boot these images from flash (KU5P ku5p_exchange 8fe46a0, VERSION 0x00100001;
-K7 k7_trader 80a56fc, VERSION 0x00110002, with FCS speculation, since 2026-12-02).
+State of 2026-12-02: both cards boot these images from flash (KU5P ku5p_exchange 7edc771, VERSION 0x00100008, with
+cut-through RX, OE datagram close on idle and cut-through TX, since 2026-12-02 18:39 UTC; K7 k7_trader 80a56fc,
+VERSION 0x00110002, with FCS speculation, since 2026-12-02).
 
 | | |
 |---|---|
-| Trader tick-to-trade | 243 ns median, 346 ns p99 |
+| Trader tick-to-trade | 205 ns median, 256 ns p99 (with FCS speculation; 243 / 346 ns before) |
 | Exchange, order in → first response out | 236 ns median |
 | Client order flow in the 10-minute soak | 20k msg/s |
 | Log records in that soak (both cards) | 138 M, 0 lost; simcheck 0 violations |
@@ -232,6 +233,6 @@ simcheck, start from a freshly booted trader (the reboot above), and tell R3 fir
 | Bench runbook | `order_client/BENCH.md` |
 | Card tools | oldgamer `~/hwtools/bin`: exlog, exctl, trlog, trctl (c73dd25) |
 | Client and checker | zlab `~/oec/bin-perf/oec`, `~/r3_k7trader/bin/simcheck2` |
-| Images in flash | oldgamer `~/flash_images/`: ku5pex-8fe46a0, k7trader-8b68e01 |
+| Images in flash | oldgamer `~/flash_images/`: ku5pex-7edc771, k7trader-80a56fc (registry of good images: VM `~/work/GOOD_BITSTREAMS.md`) |
 | Previous flash backups | oldgamer `~/flash_backups/` (copy on the VM in `~/work/lab-import/flash_backups/`), with README and restore steps |
 | Acceptance results | VM `~/work/e2e_results/final_*` |
