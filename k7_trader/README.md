@@ -28,7 +28,7 @@ HLS strategy core (bit-exact against the model); see its README.
 
 ## Design
 
-Built on `k7_link`, VERSION 0x00110001 (ID "K7PC"; 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
+Built on `k7_link`, VERSION 0x00110002 (ID "K7PC"; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
 programmer and REBOOT, JTAG-to-AXI, both 10GBASE-R cages, and the k7_link BAR0 map, all
 unchanged. Port B is the k7_link responder (10.10.0.1). Port A (10.20.0.1, KU5P lane 1) carries the trader
 and keeps k7_link's SFP A MAC, 02:4B:37:00:00:6E: the exchange's reset MD destination for
