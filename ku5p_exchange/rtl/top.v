@@ -217,7 +217,7 @@ module top #(
                              user_lnk_up, neg_width, 2'b00, cur_speed, 2'b00, ltssm};
 
   // user_clk is 250 MHz here: reset SCK half period 8 -> 15.6 MHz (as on the K7)
-  spi_regs #(.ID(32'h4B555043), .VERSION(32'h00100004), .FEAT(FEAT), .HALF_RESET(8'd8)) regs (
+  spi_regs #(.ID(32'h4B555043), .VERSION(32'h00100006), .FEAT(FEAT), .HALF_RESET(8'd8)) regs (
     .clk(user_clk), .rst(por),
     .req(r_req), .we(r_we), .addr(r_addr), .wdata(r_wdata), .ack(bus_ack), .rdata(spi_rdata),
     .link_status(link_status),
@@ -281,8 +281,8 @@ module top #(
   // 0xC04 QSTAT  RO [0] QPLL0 lock  [1] ModPrsL (0 = module present)  [2] IntL
   //                 [7:4] gtpowergood  [11:8] tx reset done  [15:12] rx reset done
   //                 [19:16] tx usrclk active  [23:20] rx usrclk active  [27:24] CDR lock
-  //                 [31:28] rx datavalid dropped (sticky)
-  // 0xC08 TXHZ   RO TX PCS clock, Hz (156.25 MHz expected)
+  //                 [31:28] TX or RX buffer-bypass alignment error (sticky until that lane's next RX reset)
+  // 0xC08 TXHZ   RO TX PCS clock, Hz (gated 161.13 MHz: 156.25 M edges/s expected)
   // 0xC0C QID    RO 0x51534650 ("QSFP")
   // 0xC20 + 0x20*n, lane n = 0..3 (breakout end n+1, GTY X0Y(12+n)):
   //   +0x00 status [0] block lock  [1] high BER  [2] rx_status (lock and no high BER)

@@ -117,9 +117,19 @@ the same way.
 Built on ku5p_10g (`rtl/top.v`, `qsfp10g.v`, `link_port.v`): PCIe endpoint, flash SPI and REBOOT
 unchanged (pcie_cq_pio.v, spi_regs.v, fpga_reboot.v are byte-identical to ku5p_pcie's), the 4 QSFP lanes
 with their MAC + ARP/ping/UDP-7 responders, the BAR0 map below 0xE00. ku5p_10g's latency generator is
-removed; 0xE00..0xFFC is the trading map above. VERSION 0x00100004 (OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
+removed; 0xE00..0xFFC is the trading map above. VERSION 0x00100006 (low-latency GTY lanes: sync gearbox, TX/RX buffer bypass, see "GT lanes" below; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
 0x00100000 before the log DMA),
 MAGIC "EXCH".
+
+**GT lanes (`rtl/qsfp10g.v` gt_lane, VERSION 0x00100006).** Low-latency GTY wizard (gen_ip.tcl): 64B66B
+sync gearbox with a 4-byte internal width, TX and RX buffers bypassed (the wizard's buffer-bypass controllers
+realign after every reset), RXUSRCLK from the recovered clock. TXUSRCLK2 / RXUSRCLK2 are 161.13 MHz with one
+paused cycle in 33 (TXSEQUENCE 32 / RXDATAVALID low); the PCS, the MAC (link_port) and everything on
+lane_txclk / lane_rxclk run on BUFGCE-gated copies, 32 edges in 33 = 156.25 M edges per second (as k7_trader),
+so they close at 6.206 ns. `sim/tb_gtlat.sv`: 101.4 ns XGMII to XGMII per direction against 171.2 ns with the
+earlier 64B66B_ASYNC gearbox and TX / RX buffers (PCS alone 44.8 ns). `sim/tb_gtll.sv` runs the production
+gt_lane through watchdog resets, wizard resets (QPLL relock), cable pulls and +/-200 ppm. QSTAT [31:28] is now
+a sticky buffer-bypass alignment error per lane (it was the async gearbox's datavalid drop).
 
 **Log DMA (v2 log transport, `rtl/ex_logdma.v`, BAR0 0x100..0x17F).** The register block, ring and host
 contract are in [doc/logdma.md](doc/logdma.md) (shared with k7_trader). ex_logdma runs on the PCIe user

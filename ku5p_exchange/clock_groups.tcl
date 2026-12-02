@@ -15,6 +15,8 @@ puts "CLOCKS core: $core"
 if {[llength $core] != 1} { error "core clock not found" }
 set groups [list -group [get_clocks cfgmclk] -group [get_clocks -include_generated_clocks pcie_refclk] \
                  -group [get_clocks qsfp_refclk] -group $core]
-foreach c $tx { lappend groups -group $c }
-foreach c $rx { lappend groups -group $c }
+# gt_lane: USRCLK2 = USRCLK / 2 (4-byte internal width) is a BUFG_GT-divided, auto-generated clock of each
+# srcclk; the BUFGCE-gated PCS clocks are the same clocks as their USRCLK2. Group each lane with its generated clocks.
+foreach c $tx { lappend groups -group [get_clocks -include_generated_clocks $c] }
+foreach c $rx { lappend groups -group [get_clocks -include_generated_clocks $c] }
 set_clock_groups -name async_all -asynchronous {*}$groups

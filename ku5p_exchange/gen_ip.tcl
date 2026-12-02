@@ -6,8 +6,13 @@
 # gty10g_full GTY wizard, 10GBASE-R preset: QPLL0 (COMMON) + one channel. QSFP lane 1 (X0Y12).
 # gty10g_ch   the same channel without COMMON, for QSFP lanes 2-4 (X0Y13..X0Y15), fed by gty10g_full's QPLL0.
 #   10.3125 Gb/s from the 100 MHz QSFP oscillator (MGTREFCLK0_227, K7/K6): QPLL0 fractional N = 103.125.
-#   64B66B_ASYNC gearbox, 64-bit user data: TXUSRCLK2 = RXUSRCLK2 = 156.25 MHz, which is the
-#   10GBASE-R block rate, so the open-source PCS (eth_phy_10g) runs straight on the GT user clocks.
+#   Low-latency path (tx-ex-gtll, VERSION 0x00100006): 64B66B sync gearbox with a 4-byte internal width, TX and
+#   RX buffers bypassed (the wizard's buffer-bypass controllers in the core), RXUSRCLK from RXOUTCLKPMA (the
+#   recovered clock). 64-bit user data: TXUSRCLK2 = RXUSRCLK2 = 161.13 MHz with one paused cycle in 33
+#   (TXSEQUENCE 32 / RXDATAVALID low); qsfp10g.v runs the PCS and MAC on BUFGCE-gated copies (156.25 M edges
+#   per second). sim/tb_gtlat.sv: 101 ns XGMII to XGMII per direction against 171 ns with the 64B66B_ASYNC
+#   gearbox and the TX/RX buffers. The wizard offers the sync gearbox only with the 4-byte internal width and
+#   only when TX and RX are set together, in one set_property -dict.
 #   One wizard per lane (as in Corundum's eth_xcvr_phy_10g_gty_quad_wrapper): each lane has its own
 #   reset controller and RX user clock, so a dead lane does not hold the others in reset.
 #   Channel LOCs come from the pins in top.xdc (DISABLE_LOC_XDC).
@@ -68,8 +73,10 @@ set cfg [list \
   CONFIG.TX_PLL_TYPE QPLL0 CONFIG.RX_PLL_TYPE QPLL0 \
   CONFIG.TX_QPLL_FRACN_NUMERATOR $fracn CONFIG.RX_QPLL_FRACN_NUMERATOR $fracn \
   CONFIG.TX_REFCLK_FREQUENCY $refclk CONFIG.RX_REFCLK_FREQUENCY $refclk \
-  CONFIG.TX_USER_DATA_WIDTH 64 CONFIG.TX_INT_DATA_WIDTH 64 \
-  CONFIG.RX_USER_DATA_WIDTH 64 CONFIG.RX_INT_DATA_WIDTH 64 \
+  CONFIG.TX_USER_DATA_WIDTH 64 CONFIG.TX_INT_DATA_WIDTH 32 \
+  CONFIG.RX_USER_DATA_WIDTH 64 CONFIG.RX_INT_DATA_WIDTH 32 \
+  CONFIG.TX_DATA_ENCODING 64B66B CONFIG.TX_BUFFER_MODE 0 CONFIG.TX_OUTCLK_SOURCE TXPROGDIVCLK \
+  CONFIG.RX_DATA_DECODING 64B66B CONFIG.RX_BUFFER_MODE 0 CONFIG.RX_OUTCLK_SOURCE RXOUTCLKPMA \
   CONFIG.RX_EQ_MODE DFE \
   CONFIG.SECONDARY_QPLL_ENABLE false \
   CONFIG.LOCATE_RESET_CONTROLLER CORE \
@@ -89,7 +96,7 @@ foreach {name locate extra} {gty10g_full CORE {gtrefclk00_in qpll0lock_out qpll0
   set_property -dict [list CONFIG.CHANNEL_ENABLE X0Y12 CONFIG.TX_MASTER_CHANNEL X0Y12 CONFIG.RX_MASTER_CHANNEL X0Y12 \
     CONFIG.LOCATE_COMMON $locate CONFIG.ENABLE_OPTIONAL_PORTS [concat $ports $extra]] $ip
   generate_target all $ip
-  foreach p {TX_DATA_ENCODING RX_DATA_DECODING TX_LINE_RATE TX_REFCLK_FREQUENCY TX_QPLL_FRACN_NUMERATOR
+  foreach p {TX_DATA_ENCODING RX_DATA_DECODING TX_BUFFER_MODE RX_BUFFER_MODE RX_INT_DATA_WIDTH TX_LINE_RATE TX_REFCLK_FREQUENCY TX_QPLL_FRACN_NUMERATOR
              TX_USER_DATA_WIDTH TX_INT_DATA_WIDTH TX_OUTCLK_SOURCE RX_OUTCLK_SOURCE TXPROGDIV_FREQ_VAL LOCATE_COMMON} {
     puts "CHK $name $p = [get_property CONFIG.$p $ip]"
   }
