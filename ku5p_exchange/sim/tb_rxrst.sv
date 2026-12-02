@@ -3,6 +3,11 @@
 // beats may fall into the FIFO's write-reset-busy window; then frame C. D sweeps 0..30. A committed
 // datagram must be exactly one sent datagram: every message of it with that datagram's tag and index,
 // as many as its count (A + B's tail glued into one datagram is the bug). C must always be committed.
+// Phase 2 (core reset, review of 4dba632): ex_rx (FIRST_SYNC = 1, as in ex_core) is held in reset while
+// frame E arrives, and released D2 = 0..25 core cycles after E's first beat came out of the FIFO, so the
+// first beat it takes may be any beat of E. E is UDP to port 7 (not for ex_rx) whose payload carries,
+// from byte 48 (a beat boundary), a complete OE frame (tag E0): taken as a frame start, that would commit.
+// It must never commit; F (tag C0) after it always does.
 `timescale 1ns/1ps
 module tb_rxrst;
     `include "ex_defs.vh"
@@ -17,7 +22,7 @@ module tb_rxrst;
         .r_tdata(rd), .r_tkeep(rk), .r_ts(64'd0), .rd_clk(cclk),
         .s_valid(sv), .s_data(sd), .s_keep(sk), .s_last(sl), .s_user(su), .s_first(sf), .s_ts(sts));
     wire ev;  wire [288:0] ed;  wire lgp;  wire [511:0] lgr;
-    ex_rx #(.LANE(2'd1)) rx (.clk(cclk), .rst(crst), .local_mac(MAC1), .local_ip(IP1),
+    ex_rx #(.LANE(2'd1), .FIRST_SYNC(1)) rx (.clk(cclk), .rst(crst), .local_mac(MAC1), .local_ip(IP1),
         .s_valid(sv), .s_data(sd), .s_keep(sk), .s_last(sl), .s_user(su), .s_first(sf), .s_ts(sts),
         .e_valid(ev), .e_data(ed), .e_pop(ev), .lg_push(lgp), .lg_rec(lgr), .lg_room(1'b1),
         .ev_frame(), .ev_dgram(), .ev_drop());
@@ -80,6 +85,7 @@ module tb_rxrst;
             if (mi == 0) t0 = ed[15:8] ^ 8'd1;       // byte 1 of message 0 = tag ^ 0 ^ 1
             if (ed[255:0] !== mpat(t0, mi)) begin err = err + 1; $display("FAIL committed message %0d is not message %0d of tag %h (mixed frames)", mi, mi, t0); end
             if (mi == 0 && t0 == 8'hC0) nC = nC + 1;
+            if (mi == 0 && t0 == 8'hE0) begin err = err + 1; $display("FAIL the OE frame inside E's payload was committed (core reset)"); end
             mi = mi + 1;  left = left - 1;
         end
     end
@@ -99,8 +105,26 @@ module tb_rxrst;
             sendn(-1);                                  // C
             repeat (60) @(negedge lclk);
         end
+        // phase 2: core reset across frame E
+        for (d = 0; d <= 25; d = d + 1) begin : p2
+            integer i;  reg [7:0] emb [0:89];  integer elen;
+            build(MAC1, PM, IP1, PIP, 16'd5000, 16'd9000, 16'h454F, 2, 1, 1, 0, 8'h45, 0, 0, 8'hE0);
+            for (i = 0; i < 90; i = i + 1) emb[i] = fb[i];
+            build(MAC1, PM, IP1, PIP, 16'd5000, 16'd7, 16'h454F, 2, 3, 3, 0, 8'h45, 0, 0, 8'h11);
+            for (i = 0; i < 90; i = i + 1) fb[48 + i] = emb[i];
+            flen = 138;
+            @(negedge cclk);  crst = 1;
+            fork
+                sendn(-1);
+                begin wait (sv && sf);  repeat (d) @(negedge cclk);  crst = 0; end
+            join
+            repeat (20) @(negedge lclk);
+            build(MAC1, PM, IP1, PIP, 16'd5000, 16'd9000, 16'h454F, 2, 1, 1, 0, 8'h45, 0, 0, 8'hC0);
+            sendn(-1);
+            repeat (60) @(negedge lclk);
+        end
         repeat (200) @(posedge cclk);
-        if (nC != 31) begin err = err + 1; $display("FAIL C committed %0d times of 31", nC); end
+        if (nC != 31 + 26) begin err = err + 1; $display("FAIL C committed %0d times of 57", nC); end
         if (err == 0) $display("PASS rxrst: %0d datagrams committed, none mixed, C every time", ndg);
         else $display("FAIL rxrst: %0d errors", err);
         $finish;

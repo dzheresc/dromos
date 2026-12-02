@@ -35,7 +35,10 @@
 `default_nettype none
 module ex_rx #(
     parameter [1:0]   LANE = 2'd1,
-    parameter integer AW   = 7
+    parameter integer AW   = 7,
+    parameter integer FIRST_SYNC = 0     // 1: after a reset, ignore beats until the first s_first (ex_core:
+                                         // the RX FIFO keeps draining while ex_rx is in reset, so the first
+                                         // beat after the release may be in the middle of a frame)
 ) (
     input  wire         clk, rst,
     input  wire [47:0]  local_mac,       // quasi-static
@@ -63,6 +66,9 @@ module ex_rx #(
     output reg          ev_drop  = 1'b0    // an OE-port / port datagram was dropped by validation
 );
     `include "ex_defs.vh"
+
+    reg         synced = 1'b0;             // FIRST_SYNC: an s_first was seen since the reset
+    wire        s_v = s_valid & ((FIRST_SYNC == 0) | synced | s_first);   // the beats ex_rx takes
 
     function [7:0] B(input [63:0] w, input integer n); B = w[8*n +: 8]; endfunction
     function [3:0] popc(input [7:0] x);
@@ -93,8 +99,8 @@ module ex_rx #(
     reg  [255:0] mbuf = 256'd0;
     reg         ovf = 1'b0;
 
-    wire        first = s_valid & (~in_frame | s_first);
-    wire        abandon = s_valid & s_first & in_frame;    // the previous frame never ended
+    wire        first = s_v & (~in_frame | s_first);
+    wire        abandon = s_v & s_first & in_frame;    // the previous frame never ended
     wire [10:0] b = first ? 11'd0 : bi;
     wire [63:0] aw = {s_data[15:0], prev[63:16]};
     wire [10:0] k = b - 11'd6;
@@ -110,11 +116,11 @@ module ex_rx #(
     reg [AW:0]  mwa = 0;
     reg [288:0] mwd = 289'd0;
     wire [AW:0] used = wp - rp;
-    wire        mw_now = s_valid & cand & (b >= 11'd8) & (k <= 11'd161) & (k[1:0] == 2'b01) &
+    wire        mw_now = s_v & cand & (b >= 11'd8) & (k <= 11'd161) & (k[1:0] == 2'b01) &
                          (nmsg < count) & (err == 16'd0) & (used != D) & ~ovf;
     // a message that does not fit on this beat: ovf is only set at the next edge, too late when this
     // is the frame's last beat (the datagram would commit without its last message)
-    wire        ovf_now = s_valid & cand & (b >= 11'd8) & (k <= 11'd161) & (k[1:0] == 2'b01) &
+    wire        ovf_now = s_v & cand & (b >= 11'd8) & (k <= 11'd161) & (k[1:0] == 2'b01) &
                           (nmsg < count) & (err == 16'd0) & (used == D) & ~ovf;
 
     reg         cm = 1'b0;
@@ -131,10 +137,10 @@ module ex_rx #(
     always @(posedge clk) begin
         mwe <= 1'b0;  lg_push <= 1'b0;  cm <= 1'b0;
         ev_frame <= 1'b0;  ev_dgram <= 1'b0;  ev_drop <= 1'b0;
-        if (s_valid) prev <= s_data;
+        if (s_v) prev <= s_data;
 
         if (abandon && cand) wp <= hp;     // drop its uncommitted entries (before this frame's b = 4)
-        if (s_valid) begin
+        if (s_v) begin
             in_frame <= ~s_last;
             bi <= s_last ? 11'd0 : (&b ? b : b + 1'b1);
             if (s_last) ev_frame <= 1'b1;
@@ -266,7 +272,9 @@ module ex_rx #(
             e_valid <= 1'b0;
         end
 
+        if (s_valid && s_first) synced <= 1'b1;
         if (rst) begin
+            synced <= 1'b0;
             in_frame <= 1'b0;  bi <= 11'd0;  cand <= 1'b0;  portdrop <= 1'b0;
             wp <= 0;  cp <= 0;  rp <= 0;  hp <= 0;  cm <= 1'b0;  mwe <= 1'b0;  fe_v <= 1'b0;
         end
