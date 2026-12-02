@@ -6,8 +6,8 @@ Status: phase 4, the RTL shell with the HLS `strategy` core (`rtl/tr_strat_hls.v
 default); `rtl/tr_strat_stub.v` stays as the `HLS_CORE=0` alternative. Simulation PASS in both modes
 (`sim/run_sim.sh`). Accepted on hardware 2026-12-01 with ku5p_exchange 8fe46a0 (TRADER_PORT=A, the K7 on
 KU5P lane 1): tick-to-trade 230 / 243 / 346 / 352 ns min / p50 / p99 / max in the 10-minute 20k msg/s soak. **In
-the K7 flash since 2026-12-01** (8b68e01, VERSION 0x00110001), so `fpgaflash -b k7 reboot` brings back a freshly
-reset trader. The previous flash (k7_link heartbeat, 0x00050001) is backed up on oldgamer in `~/flash_backups/`.
+the K7 flash since 2026-12-02: 80a56fc, VERSION 0x00110002, with FCS speculation** (before: 8b68e01, 0x00110001,
+2026-12-01), so `fpgaflash -b k7 reboot` brings back a freshly reset trader; hardware results in "FCS speculation". The previous flash (k7_link heartbeat, 0x00050001) is backed up on oldgamer in `~/flash_backups/`.
 The build notes below are history from the bring-up.
 
 Build 2026-11-30 of main 99323a3 + this branch, core 241e503 (Vivado 2024.2, agentic VM, node 0, 36 min):
@@ -210,6 +210,18 @@ held until the FCS (they carry fills; nothing to gain for t2t).
   of 128 used); its messages stop 2 entries short of full. Otherwise it is held until the FCS as before.
 - **Portability.** tr_spec is the whole bookkeeping (verdict per sq, early gate) behind a small port list;
   a KU5P trader needs the same three hooks: the RX release with sq, the dep field through the core, the TX gate.
+
+**Hardware (2026-12-02, verif; logs in `~/work/e2e_results/verif_hw_ct_spec_1212/` on the VM).** 80a56fc on the K7
+(port A) against ku5p_exchange, 20k msg/s flow, an A/B against 8b68e01 and a soak from flash; simcheck PASS in all
+runs. Tick-to-trade min / p50 / p99: 230 / 243 / 346 ns before, 147 / 198-205 / 256 ns with speculation.
+Bad-FCS injection (TX-polarity pulses on the KU5P's lane): 473 rollbacks (0x0121) and 27 aborted orders (0x0122),
+all aux 1 (dropped before the wire); simcheck PASS with them. Aux 2 (killed on the wire) needs an order that
+started early, i.e. taken by tr_tx while its datagram still had 1..6 beats to come. With the exchange's 2- and
+4-message MD datagrams that is rare: the HLS core fires 6-10 cycles after it takes the 'Q', so only a 'Q' at
+message 0 of a 4-message datagram (12 beats before the end) or of a 2-message one (4 beats) can give an order
+before the frame ends, and with the 'Q' later the verdict is always in before the order is taken (aux 1). No aux 2
+in this run; kills on the wire are covered in sim (`sim/tb_spec.sv`: 4-message 'Q' first, long and stalled
+datagrams; `sim/tb_wire.sv` through the PCS).
 
 Tick-to-trade in simulation (`sim/run_t2t.sh`, cycles, HLS core; stub in brackets), before -> after:
 
