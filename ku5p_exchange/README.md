@@ -5,9 +5,37 @@ Exchange on the KU5P card: order ingestion, order books, matching engine, market
 Status: phase 4, the RTL shell. `model/` holds the C++ reference model and `exsim` (see `model/README.md`),
 `hls/match_engine` the HLS core. The FPGA design (`rtl/`, `build.tcl`) wraps the core; simulations pass
 (see "RTL shell" below). Accepted on hardware 2026-12-01 with k7_trader 8b68e01: 10-minute soak at 20k msg/s,
-simcheck 0 violations, 138 M log records from both cards with 0 lost. **In the KU5P flash since 2026-12-01** (8fe46a0, VERSION
-0x00100001, single image at 0; MultiBoot was shelved once the KU5P got a JTAG cable). The previous flash
-(ku5p_10g v3, 0x000A0003) is backed up on oldgamer in `~/flash_backups/`.
+simcheck 0 violations, 138 M log records from both cards with 0 lost.
+
+**In the KU5P flash since 2026-12-02: 7d1747f, VERSION 0x00100003 (cut-through).** It is a single image at 0; MultiBoot was shelved once the KU5P got a JTAG cable. The previous images are backed up on oldgamer in `~/flash_backups/`, with copies in the VM's `~/work/lab-import/flash_backups/`:
+- 8fe46a0, 0x00100001: `ku5p_flash_ku5pex-8fe46a0_0x00100001_2026-12-02.bin`
+- ku5p_10g v3, 0x000A0003
+
+### Cut-through on hardware (2026-12-02)
+
+The A/B ran at 20k msg/s with the K7 running k7_trader 80a56fc. Results are in `~/work/e2e_results/verif_hw_ct_spec_1212/` on the VM.
+
+Exchange in to out, p50 (ns), base 8fe46a0 → 7d1747f:
+| Response | Base | Cut-through |
+|---|---|---|
+| 'A' to client | 493 | 378 |
+| 'A' to trader | 467 | 352 |
+| 'C' to client | 474 | 358 |
+| 'E' (resting) to client | 685 | 570 |
+| 'E' (aggressor) to trader | 781 | 666 |
+
+Every class is 18 core cycles (115 ns) faster, and simcheck PASSes in both the JTAG soak and the soak from flash.
+
+The p90 of the trader 'A' rose from 467 to 787 ns. That is a change in workload mix, not a regression. The trader's second order of a back-to-back pair (< 200 ns apart) waits behind the first order's outputs, because the engine handles inputs serially. Faster responses let the trader fire such pairs more often: 8.8% → 13.1% of orders, which crosses the p90 line.
+
+Within each class the latency in cycles fell:
+| Class | Base | Cut-through |
+|---|---|---|
+| single | 73 | 55 |
+| first of pair | 73 | 55 |
+| second of pair | 141 | 123 |
+
+Order → first response, p50/p90/p99 (soak from flash): 1177/1184/1613 → 992/998/1421 ns.
 
 `include/trading_proto.h` is the canonical protocol header (copies in `k7_trader/include` and `order_client/include`) (sha256 prefix `17bc4acf34d6d9b4`); change all three copies together.
 
