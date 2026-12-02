@@ -23,7 +23,7 @@ THE SOFTWARE.
 */
 
 // Language: Verilog 2001
-// ku5p_exchange local change: the PTP CDCs take ptp_sample_clk as the timestamp's clock (ptp_clock_cdc.v).
+// ku5p_exchange local changes: rx_raw_* (the MAC RX stream before the RX FIFO); the PTP CDCs take ptp_sample_clk as the timestamp's clock (ptp_clock_cdc.v).
 
 `resetall
 `timescale 1ns / 1ps
@@ -102,6 +102,17 @@ module eth_mac_10g_fifo #
     output wire [RX_USER_WIDTH-1:0]   rx_axis_tuser,
 
     /*
+     * ku5p_exchange local change: the MAC's RX stream before the RX FIFO (rx_clk domain, no
+     * backpressure, every frame incl. bad ones: tuser[0] = bad frame / FCS on the last beat,
+     * tuser[RX_USER_WIDTH-1:1] = the PTP timestamp), for cut-through consumers
+     */
+    output wire [AXIS_DATA_WIDTH-1:0] rx_raw_tdata,
+    output wire [AXIS_KEEP_WIDTH-1:0] rx_raw_tkeep,
+    output wire                       rx_raw_tvalid,
+    output wire                       rx_raw_tlast,
+    output wire [RX_USER_WIDTH-1:0]   rx_raw_tuser,
+
+    /*
      * XGMII interface
      */
     input  wire [DATA_WIDTH-1:0]      xgmii_rxd,
@@ -150,6 +161,11 @@ wire [KEEP_WIDTH-1:0]      rx_fifo_axis_tkeep;
 wire                       rx_fifo_axis_tvalid;
 wire                       rx_fifo_axis_tlast;
 wire [RX_USER_WIDTH-1:0]   rx_fifo_axis_tuser;
+assign rx_raw_tdata = rx_fifo_axis_tdata;
+assign rx_raw_tkeep = rx_fifo_axis_tkeep;
+assign rx_raw_tvalid = rx_fifo_axis_tvalid;
+assign rx_raw_tlast = rx_fifo_axis_tlast;
+assign rx_raw_tuser = rx_fifo_axis_tuser;
 
 wire [PTP_TS_WIDTH-1:0]    tx_ptp_ts_96;
 wire [PTP_TS_WIDTH-1:0]    rx_ptp_ts_96;

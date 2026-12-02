@@ -36,7 +36,7 @@ module tb_ex;
     localparam [79:0] ADDR2 = {48'h02_4B_55_00_03_01, 32'h0A1E0001};
     localparam [79:0] ADDR3 = {48'h02_4B_55_00_04_01, 32'h0A280001};
     wire [4*80-1:0] addr_cfg = {ADDR3, ADDR2, ADDR1, ADDR0};
-    wire [3:0]   av, ar, al, rb, rl, ru;  wire [255:0] ad, rd, rts;  wire [31:0] ak, rk;  wire [63:0] ts_cyc;
+    wire [3:0]   av, ar, al, rb, rl, ru, rf;  wire [255:0] ad, rd, rts;  wire [31:0] ak, rk;  wire [63:0] ts_cyc;
     wire [4*256-1:0] port_st;
     wire core_clk;
     // peer TX (TB -> our RX) and RX (our TX -> TB)
@@ -51,7 +51,7 @@ module tb_ex;
             .xgmii_txd(txd), .xgmii_txc(txc), .xgmii_rxd(rxd), .xgmii_rxc(rxc),
             .st(), .st_tgl(), .act(),
             .a_tdata(ad[64*g +: 64]), .a_tkeep(ak[8*g +: 8]), .a_tvalid(av[g]), .a_tready(ar[g]), .a_tlast(al[g]),
-            .r_tdata(rd[64*g +: 64]), .r_tkeep(rk[8*g +: 8]), .r_beat(rb[g]), .r_tlast(rl[g]), .r_tuser(ru[g]),
+            .r_tdata(rd[64*g +: 64]), .r_tkeep(rk[8*g +: 8]), .r_beat(rb[g]), .r_tlast(rl[g]), .r_tuser(ru[g]), .r_tfirst(rf[g]),
             .ts_clk(core_clk), .ts_cyc(ts_cyc), .r_ts(rts[64*g +: 64]));
         axis_xgmii_tx_64 ptx (.clk(lclk[g]), .rst(lrst),
             .s_axis_tdata(pt_d[g]), .s_axis_tkeep(pt_k[g]), .s_axis_tvalid(pt_v[g]), .s_axis_tready(pt_r[g]),
@@ -68,7 +68,7 @@ module tb_ex;
     // ---------------- DUT ----------------
     reg         req = 0, we = 0;  reg [11:2] addr = 0;  reg [31:0] wdata = 0;  wire [31:0] rdata;
     ex_core dut (.freerun(freerun), .por_async(urst), .core_clk(core_clk), .core_locked(),
-        .lane_txclk(lclk), .lane_txrst({4{lrst}}),
+        .lane_txclk(lclk), .lane_txrst({4{lrst}}), .lane_rxclk(lclk), .lane_rxrst({4{lrst}}), .r_tfirst(rf),
         .a_tdata(ad), .a_tkeep(ak), .a_tvalid(av), .a_tready(ar), .a_tlast(al),
         .r_tdata(rd), .r_tkeep(rk), .r_beat(rb), .r_tlast(rl), .r_tuser(ru), .r_ts(rts),
         .ts_cyc(ts_cyc), .addr_cfg(addr_cfg), .port_st(port_st),
@@ -203,6 +203,17 @@ module tb_ex;
         if (arm && t_tx0 != 0 && t_rx0 == 0 && (ln[2].txc[0] && ln[2].txd[7:0] == 8'hFB || ln[2].txc[4] && ln[2].txd[39:32] == 8'hFB)) t_rx0 = $realtime;
     end
     reg [31:0] v;
+    // per-stage times of the first lane-2 order after arm (latency table, README)
+    realtime p_mac = 0, p_rxin = 0, p_cm = 0, p_msg = 0, p_ein = 0, p_eout = 0, p_tx = 0;
+    always @(posedge lclk[2]) if (arm && p_mac == 0 && ln[2].port.u_mac.rx_fifo_axis_tvalid) p_mac = $realtime;
+    always @(posedge core_clk) if (arm) begin
+        if (p_rxin == 0 && dut.rv[1]) p_rxin = $realtime;
+        if (p_cm == 0 && dut.fe[1].u.cm) p_cm = $realtime;
+        if (p_msg == 0 && dut.u_merge.fwe) p_msg = $realtime;
+        if (p_ein == 0 && dut.ei_v && dut.ei_r) p_ein = $realtime;
+        if (p_eout == 0 && dut.eo_v && dut.eo_r) p_eout = $realtime;
+        if (p_tx == 0 && |dut.txv) p_tx = $realtime;
+    end
 
     // ---------------- log drain and checks ----------------
     reg [511:0] lg [0:1023];  integer nlg = 0;
@@ -230,6 +241,8 @@ module tb_ex;
         #3000;
         f = next_frame(2, 0, 16'd9000);
         $display("latency: XGMII /S/ of the order in -> XGMII /S/ of the first frame out on lane 2: %0.1f ns", t_rx0 - t_tx0);
+        $display("stages (ns from XGMII /S/ in): MAC RX first beat %0.1f, ex_rx first beat %0.1f, ex_rx commit %0.1f, merge FIFO write %0.1f, engine in %0.1f, engine OE out %0.1f, TX FIFO first beat %0.1f, XGMII /S/ out %0.1f",
+                 p_mac - t_tx0, p_rxin - t_tx0, p_cm - t_tx0, p_msg - t_tx0, p_ein - t_tx0, p_eout - t_tx0, p_tx - t_tx0, t_rx0 - t_tx0);
         if (f < 0) begin $display("FAIL 1: no OE frame"); err = err + 1; end
         else begin
             chk_dgram(2, f, CMAC, CIP, 16'd9001, 16'd9000, 16'h454F, 1, 1, 1);

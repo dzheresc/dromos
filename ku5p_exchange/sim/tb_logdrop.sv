@@ -13,7 +13,7 @@ module tb_logdrop;
     reg sv = 0, sl = 0;  reg [63:0] sd = 0;  reg [7:0] sk = 0;
     wire rx_push;  wire [511:0] rx_rec;  wire ev_drop;
     ex_rx #(.LANE(2'd2)) rx (.clk(clk), .rst(rst), .local_mac(MAC2), .local_ip(IP2),
-        .s_valid(sv), .s_data(sd), .s_keep(sk), .s_last(sl), .s_user(1'b0), .s_ts(64'd0),
+        .s_valid(sv), .s_data(sd), .s_keep(sk), .s_last(sl), .s_user(1'b0), .s_first(1'b0), .s_ts(64'd0),
         .e_valid(), .e_data(), .e_pop(1'b1), .lg_push(rx_push), .lg_rec(rx_rec), .lg_room(1'b0),
         .ev_frame(), .ev_dgram(), .ev_drop(ev_drop));
     reg  [1:0] tbp = 2'b00;

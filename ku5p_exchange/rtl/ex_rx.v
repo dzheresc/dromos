@@ -2,10 +2,13 @@
 // ku5p_exchange order-entry front end for one lane (core clock): OE datagrams = UDP to
 // local_ip:9000 at local_mac, protocol.md "Datagram validation and overload".
 //
-// Input: the lane's MAC RX beats after the lane -> core clock crossing, no backpressure. The tap
-// is behind the MAC's RX frame FIFO, so bad-FCS frames never arrive (they are counted by the MAC,
-// LANE_FCS) and every frame arrives complete: the FCS hold costs nothing here. s_user (bad frame)
-// is still honoured. Frames that are not IPv4/UDP to our MAC and IP are ignored (the responder
+// Input: the lane's MAC RX beats after the lane -> core clock crossing, no backpressure, cut-through
+// (straight from the MAC, before its RX frame FIFO): bad frames arrive too. Nothing reaches the
+// merge before the frame's last beat: messages are written to the buffer as they arrive, but the
+// datagram is committed (cp) only at s_last with s_user = 0 (good FCS); s_user = 1 (bad FCS, /E/,
+// link error) rolls the write pointer back silently (no record, as before: the MAC counts it,
+// LANE_FCS / RX_BAD_FRAME). A frame abandoned without a last beat (RX reset mid-frame) is rolled
+// back the same way when the next frame's first beat (s_first) arrives. Valid gaps mid-frame are fine. Frames that are not IPv4/UDP to our MAC and IP are ignored (the responder
 // sees them on its own path); UDP to us on a port other than 9000 and 7 is dropped and logged.
 //
 // Checks (the first failing one names the drop, kind 0x30):
@@ -44,6 +47,7 @@ module ex_rx #(
     input  wire [7:0]   s_keep,
     input  wire         s_last,
     input  wire         s_user,
+    input  wire         s_first,         // first beat of a frame (0 when unused: in_frame tracks it)
     input  wire [63:0]  s_ts,
     // committed entries
     output reg          e_valid = 1'b0,
@@ -89,7 +93,8 @@ module ex_rx #(
     reg  [255:0] mbuf = 256'd0;
     reg         ovf = 1'b0;
 
-    wire        first = s_valid & ~in_frame;
+    wire        first = s_valid & (~in_frame | s_first);
+    wire        abandon = s_valid & s_first & in_frame;    // the previous frame never ended
     wire [10:0] b = first ? 11'd0 : bi;
     wire [63:0] aw = {s_data[15:0], prev[63:16]};
     wire [10:0] k = b - 11'd6;
@@ -124,6 +129,7 @@ module ex_rx #(
         ev_frame <= 1'b0;  ev_dgram <= 1'b0;  ev_drop <= 1'b0;
         if (s_valid) prev <= s_data;
 
+        if (abandon && cand) wp <= hp;     // drop its uncommitted entries (before this frame's b = 4)
         if (s_valid) begin
             in_frame <= ~s_last;
             bi <= s_last ? 11'd0 : (&b ? b : b + 1'b1);
@@ -207,8 +213,8 @@ module ex_rx #(
                 reg [15:0] e;  reg [31:0] ea;  reg [127:0] h;
                 e = err;  ea = err_aux;
                 h = (cand && b == 11'd7) ? {aw, hdr[63:0]} : hdr;
-                if (portdrop)                                    begin e = E_PORT; ea = {16'd0, dport}; end
-                else if (s_user)                                 e = 16'hFFFF;        // bad frame: silent
+                if (s_user)                                      e = 16'hFFFF;        // bad frame: silent
+                else if (portdrop)                               begin e = E_PORT; ea = {16'd0, dport}; end
                 else if (e == 16'd0 && b < 11'd7)                begin e = E_LENGTH; ea = {16'd0, ulen}; end
                 else if (e == 16'd0 && (~ulen_ok || {1'b0, nbytes} < need)) begin e = E_LENGTH; ea = {16'd0, ulen}; end
                 else if (e == 16'd0 && ovf)                      e = E_FIFO_FULL;

@@ -45,6 +45,9 @@ module qsfp10g #(
     output wire [3:0]   r_beat,
     output wire [3:0]   r_tlast,
     output wire [3:0]   r_tuser,
+    output wire [3:0]   r_tfirst,         // the r_* tap is cut-through, in the lane's RX clock (link_port)
+    output wire [3:0]   lane_rxclk,
+    output wire [3:0]   lane_rxrst,
     output wire [4*64-1:0] r_ts,           // core cycle count at the frame's first beat in the MAC RX
     input  wire         ts_clk,            // core clock and its cycle counter (for r_ts)
     input  wire [63:0]  ts_cyc,
@@ -196,6 +199,8 @@ module qsfp10g #(
             cfg_s2 <= cfg_s1;
         end
         assign lane_txclk[g] = txclk[g];
+        assign lane_rxclk[g] = rxclk[g];
+        assign lane_rxrst[g] = rx_rst;
         assign lane_txrst[g] = tx_rst;
         link_port #(.SNAP_BITS(16)) u_port (
             .tx_clk(txclk[g]), .tx_rst(tx_rst), .rx_clk(rxclk[g]), .rx_rst(rx_rst),
@@ -205,7 +210,7 @@ module qsfp10g #(
             .a_tdata(a_tdata[64*g +: 64]), .a_tkeep(a_tkeep[8*g +: 8]), .a_tvalid(a_tvalid[g]),
             .a_tready(a_tready[g]), .a_tlast(a_tlast[g]),
             .r_tdata(r_tdata[64*g +: 64]), .r_tkeep(r_tkeep[8*g +: 8]), .r_beat(r_beat[g]),
-            .r_tlast(r_tlast[g]), .r_tuser(r_tuser[g]),
+            .r_tlast(r_tlast[g]), .r_tuser(r_tuser[g]), .r_tfirst(r_tfirst[g]),
             .ts_clk(ts_clk), .ts_cyc(ts_cyc), .r_ts(r_ts[64*g +: 64])
         );
         eth_phy_10g #(
