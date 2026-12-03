@@ -127,12 +127,13 @@ module tb_gtlat;
     // offset in {cur, prev} for the word-level stages). (Turning the scrambler off does not work: idle blocks then
     // have a second valid-looking sync header 2 bits in, and the far end block-locks there.) Each probe stamps
     // the clock edge that samples the stage's output (its consumer's edge) and only counts a frame once the
-    // previous stage has seen it (q[k-1] ahead of q[k]).
+    // previous stage has seen it (q[k-1] ahead of q[k]). Since the PHY trim (0x00110004) the SERDES pipeline
+    // rows are 0 and the rx_word register is gone: row 6 is gearbox_rx's own input register w0.
     localparam integer NS = 11;
     real sq [0:NS-1][$];
     reg [39:0] pq [$];
-    string sname [0:NS-1] = '{"XGMII TX (tb reg) ", "encoder reg       ", "scrambler reg     ", "TX SERDES pipe    ",
-        "gearbox_tx word   ", "GT TXDATA->RXDATA ", "rx_word reg       ", "gearbox_rx blk    ", "RX SERDES pipe    ",
+    string sname [0:NS-1] = '{"XGMII TX (tb reg) ", "encoder reg       ", "scrambler reg     ", "TX SERDES pipe (0)",
+        "gearbox_tx word   ", "GT TXDATA->RXDATA ", "gearbox_rx w0 reg ", "gearbox_rx blk    ", "RX SERDES pipe (0)",
         "descrambler reg   ", "decoder reg (XGMII)"};
     function automatic bit armed(int k); return sq[k-1].size() > sq[k].size(); endfunction
     function automatic bit has_pat(input [127:0] w, input [39:0] pt);
@@ -161,9 +162,9 @@ module tb_gtlat;
     end
     reg [63:0] rd_prev = 0, rw_prev = 0;
     always @(posedge u1.rxusrclk2[0]) begin
-        rd_prev <= u1.rxdata0;  rw_prev <= u1.ch[0].rx_word;
+        rd_prev <= u1.rxdata0;  rw_prev <= u1.ch[0].u_gbrx.w0;
         if (armed(5) && has_pat({u1.rxdata0, rd_prev}, pat(5))) sq[5].push_back($realtime);
-        if (armed(6) && has_pat({u1.ch[0].rx_word, rw_prev}, pat(6))) sq[6].push_back($realtime);
+        if (armed(6) && has_pat({u1.ch[0].u_gbrx.w0, rw_prev}, pat(6))) sq[6].push_back($realtime);
     end
     wire [63:0] r_d = u1.ch[0].u_phy.eth_phy_10g_rx_inst.eth_phy_10g_rx_if_inst.serdes_rx_data_int;
     wire [1:0]  r_h = u1.ch[0].u_phy.eth_phy_10g_rx_inst.eth_phy_10g_rx_if_inst.serdes_rx_hdr_int;

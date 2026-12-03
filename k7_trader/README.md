@@ -28,7 +28,7 @@ HLS strategy core (bit-exact against the model); see its README.
 
 ## Design
 
-Built on `k7_link`, VERSION 0x00110003 (ID "K7PC"; 0x00110002 before the SFP A GT buffer bypass, 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
+Built on `k7_link`, VERSION 0x00110005 (ID "K7PC"; 0x00110005: SFP A GTX TX/RX buffer bypass on top of the PHY trim (see Design); 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
 programmer and REBOOT, JTAG-to-AXI, both 10GBASE-R cages, and the k7_link BAR0 map, all
 unchanged. Port B is the k7_link responder (10.10.0.1). Port A (10.20.0.1, KU5P lane 1) carries the trader
 and keeps k7_link's SFP A MAC, 02:4B:37:00:00:6E: the exchange's reset MD destination for

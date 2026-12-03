@@ -57,7 +57,7 @@ module eth10g (
         por <= (por_cnt != 20'hFFFFF);
     end
     wire       vio_rst;
-    wire       vio_bitrev;     // reverse bit order of each 64-bit GT word (debug)
+    wire       vio_bitrev;     // unused since 0x00110004 (was: reverse bit order of each 64-bit GT word)
     wire [1:0] vio_rxpol, vio_txpol;
     wire       reset = por | vio_rst;
 
@@ -231,40 +231,29 @@ module eth10g (
     wire [63:0] xgmii_rxd [0:1];
     wire [7:0]  xgmii_rxc [0:1];
 
-    function [63:0] rev64; input [63:0] x; integer i;
-        for (i = 0; i < 64; i = i + 1) rev64[i] = x[63-i];
-    endfunction
-
-    // bit-reverse control into the GT clock domains (static debug setting)
-    (* ASYNC_REG = "TRUE" *) reg [1:0] bitrev_tx_s = 0;
-    always @(posedge txusrclk2) bitrev_tx_s <= {bitrev_tx_s[0], vio_bitrev};
+    // (0x00110004: the debug bit-reverse of each 64-bit GT word (vio_bitrev) is gone from both directions, together
+    //  with the RX word register in front of gearbox_rx: GT RXDATA feeds the gearbox directly, one 6.2 ns cycle less)
 
     generate for (g = 0; g < 2; g = g + 1) begin : ch
         // TX
         wire [63:0] tx_data;
         wire [1:0]  tx_hdr;
-        wire [63:0] tx_word;
         // only channel 0's gearbox drives the BUFGCE; both run in lockstep from the same reset
         wire        ce_g;
-        gearbox_tx u_gbtx (.clk(txusrclk2), .rst(tx_gb_rst), .blk({tx_data, tx_hdr}), .ce(ce_g), .word(tx_word));
+        gearbox_tx u_gbtx (.clk(txusrclk2), .rst(tx_gb_rst), .blk({tx_data, tx_hdr}), .ce(ce_g), .word(txw[g]));
         if (g == 0) begin : ce0
             assign tx_ce = ce_g;
         end
-        assign txw[g] = bitrev_tx_s[1] ? rev64(tx_word) : tx_word;
 
         // RX
         wire rx_gb_rst;
         rst_sync u_rxgbrst (.clk(rxusrclk2[g]), .arst(~(rx_mmcm_locked[g] & rxresetdone[g])), .rst(rx_gb_rst));
-        (* ASYNC_REG = "TRUE" *) reg [1:0] bitrev_rx_s = 0;
-        always @(posedge rxusrclk2[g]) bitrev_rx_s <= {bitrev_rx_s[0], vio_bitrev};
-        reg  [63:0] rx_word = 0;
-        always @(posedge rxusrclk2[g]) rx_word <= bitrev_rx_s[1] ? rev64(rxw[g]) : rxw[g];
 
         wire [65:0] rx_blk;
         wire        rx_valid, bitslip, phy_rx_reset_req;
         reg         bitslip_d = 1'b0;
         always @(posedge rxusrclk2[g]) bitslip_d <= bitslip;
-        gearbox_rx u_gbrx (.clk(rxusrclk2[g]), .rst(rx_gb_rst), .word(rx_word),
+        gearbox_rx u_gbrx (.clk(rxusrclk2[g]), .rst(rx_gb_rst), .word(rxw[g]),
                            .slip(bitslip & ~bitslip_d), .blk(rx_blk), .valid(rx_valid));
 
         BUFGCE u_rxpcsbuf (.I(rxclk2_raw[g]), .CE(rx_valid), .O(rx_pcs_clk[g]));
@@ -274,7 +263,7 @@ module eth10g (
 
         eth_phy_10g #(
             .DATA_WIDTH(64), .BIT_REVERSE(0), .SCRAMBLER_DISABLE(0), .PRBS31_ENABLE(0),
-            .TX_SERDES_PIPELINE(1), .RX_SERDES_PIPELINE(1),
+            .TX_SERDES_PIPELINE(0), .RX_SERDES_PIPELINE(0),
             .BITSLIP_HIGH_CYCLES(1), .BITSLIP_LOW_CYCLES(8), .COUNT_125US(125000/6.4)
         ) u_phy (
             .rx_clk(rx_pcs_clk[g]), .rx_rst(rx_pcs_rst), .tx_clk(tx_pcs_clk), .tx_rst(tx_pcs_rst),
