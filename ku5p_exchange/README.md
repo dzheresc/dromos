@@ -121,7 +121,12 @@ removed; 0xE00..0xFFC is the trading map above. VERSION 0x00100006 (low-latency 
 0x00100000 before the log DMA),
 MAGIC "EXCH".
 
-**GT lanes (`rtl/qsfp10g.v` gt_lane, VERSION 0x00100006).** Low-latency GTY wizard (gen_ip.tcl): 64B66B
+**GT lanes (`rtl/qsfp10g.v` gt_lane, VERSION 0x00100006).** Per lane, qsfp10g's GTLL_LANES (default 4'b0110)
+picks the low-latency path (lanes 1 = K7 trader and 2 = zlab client) or the buffered one (lanes 0 and 3: gty10g_full
+/ gty10g_ch, 64B66B_ASYNC gearbox, TX/RX buffers, 156.25 MHz user clocks, as before 0x00100006). Lane 0 owns the QPLL
+and must stay buffered. All four low-latency lanes do not fit the clock routing (58cc162: place_design 30-678, 6
+BUFG_GT + 2 BUFGCE per lane); the free-running 100 MHz is the system oscillator (H23/H24) since 58cc162.
+Low-latency lanes: GTY wizard gty10g_ll_ch (gen_ip.tcl): 64B66B
 sync gearbox with a 4-byte internal width, TX and RX buffers bypassed (the wizard's buffer-bypass controllers
 realign after every reset), RXUSRCLK from the recovered clock. TXUSRCLK2 / RXUSRCLK2 are 161.13 MHz with one
 paused cycle in 33 (TXSEQUENCE 32 / RXDATAVALID low); the PCS, the MAC (link_port) and everything on
@@ -137,6 +142,18 @@ each PMA reset re-picks USRCLK2's phase against USRCLK (half-cycle, 3.1 ns steps
 (whole UI): up to 9.3 ns within a lock and 12.7 ns across locks in `sim/tb_gtll.sv`, which runs the production
 gt_lane through watchdog resets, wizard resets (QPLL relock), cable pulls and +/-200 ppm. QSTAT [31:28] is now
 a sticky buffer-bypass alignment error per lane (it was the async gearbox's datavalid drop).
+
+**gtll status and handoff (2026-12-03).** Branch tx-ex-gtll on tx-ex-oeclose d19579f. Reference build of 5fb9a42
+(~/work/ku5p_builds/ku5pex-5fb9a42-ref, REFERENCE ONLY, NEVER FLASH: d19579f predates the RX reset-window fix):
+WNS +0.004, WHS +0.001, Max Skew after place: GT USRCLK pairs +0.467..+0.789 (PCIe PIPECLK +0.155 / CORECLK +0.201,
+as in every build). Left to do: merge onto main (conflicts expected in README.md, rtl/top.v, sim/tb_pcie.v; rtl's
+cut-through TX adds a lane_txufl port and .tx_ufl on link_port in qsfp10g.v, outside gt_lane), then a fresh VERSION,
+the gated build and the hardware A/B (latency, C1/C5/C8 on the card). Simulation:
+`numactl --cpunodebind=1 --membind=1 sh sim/run_gtll.sh` with env LANES, GTLL_MASK (2 = lane 1 low latency), EVLANE,
+NWD / NALL / NPULL / PULL_US, PPM, FLEN / GAP (run set used: wd20 NWD=20, all5 NALL=5, pull2 NPULL=2, +/-200 ppm with
+FLEN=180 GAP=1 NWD=3, buf0 EVLANE=0; all PASS). Build with the Max Skew gate: `python3 build_gate.py` (writes
+build_gate.tcl from build.tcl), then `numactl --cpunodebind=1 --membind=1 vivado -mode batch -nojournal -log
+build_build.log -source build_gate.tcl`; check `grep -E '^(GATE FAIL|ERROR|BUILD DONE)' build_build.log`.
 
 **Log DMA (v2 log transport, `rtl/ex_logdma.v`, BAR0 0x100..0x17F).** The register block, ring and host
 contract are in [doc/logdma.md](doc/logdma.md) (shared with k7_trader). ex_logdma runs on the PCIe user

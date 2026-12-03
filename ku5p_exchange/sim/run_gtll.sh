@@ -8,7 +8,7 @@ V=${VIVADO_BIN:-/opt/Xilinx/Vivado/2024.2/bin}
 W=gtll_${NAME:-run}
 mkdir -p $W && cd $W
 R=../../rtl; E=../../rtl/verilog-ethernet; I=../../ip
-DEFS="-d LANES=${LANES:-2} -d PPM=${PPM:-0} -d NWD=${NWD:-0} -d NALL=${NALL:-0} -d NPULL=${NPULL:-0} -d PULL_US=${PULL_US:-150} -d FLEN=${FLEN:-8} -d GAP=${GAP:-40} -d GTLL_MASK=${GTLL_MASK:-2} -d EVLANE=${EVLANE:-1}"
+DEFS="-d LANES=${LANES:-2} -d PPM=${PPM:-0} -d NWD=${NWD:-0} -d NALL=${NALL:-0} -d NPULL=${NPULL:-0} -d PULL_US=${PULL_US:-150} -d FLEN=${FLEN:-8} -d GAP=${GAP:-40} -d GTLL_MASK=${GTLL_MASK:-2} -d EVLANE=${EVLANE:-1} ${TRACE:+-d TRACE=$TRACE}"
 $V/xvlog -sv $DEFS ../tb_gtll.sv $R/qsfp10g.v $R/rx_lock_wd.v $E/eth_phy_10g.v $E/eth_phy_10g_tx.v $E/eth_phy_10g_rx.v \
   $E/eth_phy_10g_tx_if.v $E/eth_phy_10g_rx_if.v $E/eth_phy_10g_rx_ber_mon.v $E/eth_phy_10g_rx_frame_sync.v \
   $E/eth_phy_10g_rx_watchdog.v $E/xgmii_baser_enc_64.v $E/xgmii_baser_dec_64.v $E/lfsr.v \

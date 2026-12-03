@@ -133,7 +133,12 @@ module tb_gtll;
     real    emin [0:2*L-1][int], emax [0:2*L-1][int];   // per receiver, per episode: latency, ps
     generate for (n = 0; n < 2*L; n = n + 1) begin : ck
         integer w = 0, k = 0, want = 0, fbad = 0, epr = 0;   // epr: this receiver's lock episode
-        always @(posedge lock[n]) if (go) epr = epr + 1;      // each relock (block lock rising) starts one
+        // a new lock episode starts at each of: this receiver's PCS leaving reset (rx_rst falling), its block lock
+        // rising, and the far end's TX PCS leaving reset (the line alignment it sends can change). eth_phy_10g
+        // decodes before block lock (verilog-ethernet: the decoder is not gated by it), so a frame can arrive
+        // between rx_rst release and the lock rising; with the lock edge alone it was booked into the old episode
+        // (5fb9a42 all5, frame 288).
+        always @(negedge rxrst[n] or posedge lock[n] or negedge txrst[n ^ 1]) if (go) epr = epr + 1;
         real    l = 0;
         initial begin dstb[n] = 1'b0; good[n] = 0; rcv[n] = 0; lost[n] = 0; end
         always @(posedge rxclk[n]) begin
@@ -156,6 +161,9 @@ module tb_gtll;
                         if (!dstb[n]) begin errs = errs + 1; $display("ERR rx %0d: frames %0d..%0d lost at %0.3f us", n, want, k - 1, $realtime/1e6); end
                     end
                     l = l - t_tx[n ^ 1][k];
+`ifdef TRACE
+                    if (n == `TRACE) $display("TRACE rx %0d ep %0d frame %0d at %0.3f us latency %0.3f ns", n, epr, k, $realtime/1e6, l/1e3);
+`endif
                     if (!emin[n].exists(epr) || l < emin[n][epr]) emin[n][epr] = l;
                     if (!emax[n].exists(epr) || l > emax[n][epr]) emax[n][epr] = l;
                     rcv[n] = rcv[n] + 1; good[n] = good[n] + 1; want = k + 1;
@@ -266,6 +274,13 @@ module tb_gtll;
         end
     end
 
+`ifdef TRACE
+    always @(ql[1]) $display("TRACE ev B qpll0lock=%b at %0.3f us", ql[1], $realtime/1e6);
+    always @(lane[1].side[1].u.rxpmad) $display("TRACE ev B lane1 rxpmaresetdone=%b at %0.3f us", lane[1].side[1].u.rxpmad, $realtime/1e6);
+    always @(rxrst[3]) $display("TRACE ev B lane1 rx_rst=%b at %0.3f us", rxrst[3], $realtime/1e6);
+    always @(lock[3]) $display("TRACE ev B lane1 block_lock=%b at %0.3f us", lock[3], $realtime/1e6);
+    always @(rst_b) $display("TRACE ev rst_b=%b at %0.3f us", rst_b, $realtime/1e6);
+`endif
     // mark receivers disturbed: an event on B lane m disturbs B lane m's RX and (via its TX) A lane m's RX
     task automatic disturb(input integer m);   // m < 0: every lane
         integer i;
