@@ -68,6 +68,15 @@ set_false_path -from [get_ports {flash_dq[*]}]
 ## Reboot (IPROG via ICAPE2) runs on STARTUPE2 CFGMCLK (nominal 65 MHz, constrained with margin)
 create_clock -period 12.000 -name cfgmclk [get_pins startup/CFGMCLK]
 
+## SFP A GTX (gtx_ll_lane.v): eth10g instantiates the gtx10g_ll wizard's pieces, not its top level, so the
+## IP's XDC (scoped to that module) does not apply: its clocks and synchroniser false path are here.
+## TXOUTCLK = TXPLLREFCLK_DIV1 (156.25 MHz, the TX MMCM input), RXOUTCLK = RXOUTCLKPMA (322.27 MHz).
+create_clock -name sfp_a_txoutclk -period 6.400 [get_pins -hier -filter {NAME =~ *gt0_gtx10g_ll_i*gtxe2_i/TXOUTCLK}]
+create_clock -name sfp_a_rxoutclk -period 3.10303 [get_pins -hier -filter {NAME =~ *gt0_gtx10g_ll_i*gtxe2_i/RXOUTCLK}]
+set_false_path -to [get_cells -hier -filter {NAME =~ eth/u_gta/* && NAME =~ *data_sync_reg1}]
+## gtx_phalign: GT phase-alignment status (TX/RX user clock domains) into the stable clock, 3-flop synchronisers
+set_false_path -to [get_cells -hier -filter {NAME =~ eth/u_gta/u_?xal/s_??_reg[0]}]
+
 ## Async clock domains: sys clk, PCIe refclk (and its generated user clocks), SFP refclk with SFP A's
 ## TXOUTCLK (the TX MMCM's input since tx-k7-gtll: the TX user / PCS clocks; the gtx10g_ll IP XDC makes it a
 ## primary clock), and one recovered RX clock per cage (A: gtx10g_ll, B: gtx10g). Crossings use synchronisers,
@@ -75,9 +84,8 @@ create_clock -period 12.000 -name cfgmclk [get_pins startup/CFGMCLK]
 set_clock_groups -asynchronous \
   -group [get_clocks sys_clk] \
   -group [get_clocks -include_generated_clocks {pcie_refclk txoutclk_x0y0}] \
-  -group [concat [get_clocks -include_generated_clocks sfp_refclk] \
-                [get_clocks -include_generated_clocks -of_objects [get_pins -hier -filter {NAME =~ *gt0_gtx10g_ll_i*gtxe2_i/TXOUTCLK}]]] \
-  -group [get_clocks -include_generated_clocks -of_objects [get_pins -hier -filter {NAME =~ *gt0_gtx10g_ll_i*gtxe2_i/RXOUTCLK}]] \
+  -group [get_clocks -include_generated_clocks {sfp_refclk sfp_a_txoutclk}] \
+  -group [get_clocks -include_generated_clocks sfp_a_rxoutclk] \
   -group [get_clocks -include_generated_clocks -of_objects [get_pins -hier -filter {NAME =~ *gt0_gtx10g_i*gtxe2_i/RXOUTCLK}]] \
   -group [get_clocks cfgmclk]
 
