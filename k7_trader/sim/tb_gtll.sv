@@ -12,7 +12,8 @@
 //           restart, eth_phy watchdog, rx_lock_wd) and realigns; SFP B and the 1->0 direction stay up.
 //   defines: MODE (0), PH (phases, default 2), NFR (frames per direction per phase, 60), PPM (end 1's refclk
 //            offset, 0), PULL_US (40), LMIN / LMAX (latency bounds, ns, any lock: 120 / 145), SPREAD (within a
-//            lock, ns: 6.5)
+//            lock, ns: 7.0 = one gated PCS cycle, 6.21, plus the TX/RX delay aligners' wander within a lock,
+//            up to 0.56 ns in tb_gtcore; the buffered path spreads 6.22 in tb_gtlat)
 `timescale 1ps / 1ps
 `default_nettype none
 `ifndef MODE
@@ -37,7 +38,7 @@
 `define LMAX 145.0
 `endif
 `ifndef SPREAD
-`define SPREAD 6.5
+`define SPREAD 7.0
 `endif
 module status_vio (input wire clk, input wire [31:0] probe_in0, probe_in1, probe_in2, probe_in3, probe_in4, probe_in5,
     probe_in6, probe_in7, probe_in8, probe_in9, probe_in10,
