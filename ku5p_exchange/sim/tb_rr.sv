@@ -4,16 +4,22 @@
 // the previous beat (no headless frame, no frame glued to another, no hole in a frame).
 // +PPM= lane clock offset (default 200), +NRST= resets (default 3000), +SEED=, +STALL: the core clock also
 // stops for 0..400 cycles at random times, so the FIFO fills (a full FIFO must not drop a mid-frame beat).
+// Reset shapes (review-ll, tx-ex-gtllm), picked per reset unless +PLAIN: plain pulses (as before); a double
+// pulse (released for 2..3 lane cycles, then asserted again: what the low-latency GT lanes did at 34107f5 when
+// the wizard's buffer-bypass done stayed 1 across a reset); and the lane RX clock stopping while the reset is
+// high (the low-latency lanes' BUFG_GT is cleared through a PMA reset), restarting with the reset still high.
 module tb_rr;
-    int PPM = 200, SEED = 1, NRST = 3000, MAXLEN = 40, STALL = 0;
+    int PPM = 200, SEED = 1, NRST = 3000, MAXLEN = 40, STALL = 0, PLAIN = 0;
+    int ndbl = 0, nstop = 0;
     real hp_c = 3200.0, hp_r = 3200.0;
-    reg clk_r = 0, rclk = 0, cen = 1;
+    reg clk_r = 0, rclk_r = 0, cen = 1, ren = 1;
     initial begin
         void'($value$plusargs("PPM=%d", PPM));  void'($value$plusargs("NRST=%d", NRST));
-        void'($value$plusargs("SEED=%d", SEED));  STALL = $test$plusargs("STALL");
+        void'($value$plusargs("SEED=%d", SEED));  STALL = $test$plusargs("STALL");  PLAIN = $test$plusargs("PLAIN");
         hp_r = 3200.0 * (1.0 - PPM * 1.0e-6);
     end
-    always #(hp_c) clk_r = ~clk_r;  always #(hp_r) rclk = ~rclk;
+    always #(hp_c) clk_r = ~clk_r;  always #(hp_r) rclk_r = ~rclk_r;
+    wire rclk = rclk_r & ren;        // lane RX clock, stopped while ren = 0 (ren changes while rclk_r is low)
     wire clk = clk_r & cen;          // core clock, stopped while cen = 0 (cen changes while clk_r is low)
     always @(negedge clk_r) if (STALL) begin : st
         int n;
@@ -54,11 +60,28 @@ module tb_rr;
         repeat (30) @(posedge rclk); wrst <= 0;
         for (int k = 0; k < NRST; k++) begin
             repeat ($urandom_range(0, 3) == 0 ? $urandom_range(1, 12) : $urandom_range(40, 400)) @(posedge rclk);
-            wrst <= 1; repeat ($urandom_range(0, 2) == 0 ? $urandom_range(1, 3) : $urandom_range(1, MAXLEN)) @(posedge rclk); wrst <= 0;
+            case (PLAIN ? 0 : $urandom_range(0, 3))
+              1: begin   // double pulse: release for 2..3 cycles, assert again
+                wrst <= 1; repeat ($urandom_range(1, MAXLEN)) @(posedge rclk); wrst <= 0;
+                repeat ($urandom_range(2, 3)) @(posedge rclk);
+                wrst <= 1; repeat ($urandom_range(0, 2) == 0 ? $urandom_range(1, 3) : $urandom_range(1, MAXLEN)) @(posedge rclk); wrst <= 0;
+                ndbl++;
+              end
+              2: begin   // the lane clock stops with the reset high, restarts with it still high
+                wrst <= 1; repeat ($urandom_range(0, 3)) @(posedge rclk_r);
+                @(negedge rclk_r) ren <= 0; repeat ($urandom_range(1, 300)) @(posedge rclk_r);
+                @(negedge rclk_r) ren <= 1;
+                repeat ($urandom_range(1, MAXLEN)) @(posedge rclk); wrst <= 0;
+                nstop++;
+              end
+              default: begin
+                wrst <= 1; repeat ($urandom_range(0, 2) == 0 ? $urandom_range(1, 3) : $urandom_range(1, MAXLEN)) @(posedge rclk); wrst <= 0;
+              end
+            endcase
         end
         repeat (2000) @(posedge rclk);
-        $display("%s rr: stall %0d ppm %0d seed %0d: %0d resets, %0d frames sent, %0d whole frames out, %0d abandoned at a first, %0d headless/glued, errors %0d",
-                 nerr == 0 ? "PASS" : "FAIL", STALL, PPM, SEED, NRST, fno, nfr, nopen, nhead, nerr);
+        $display("%s rr: stall %0d ppm %0d seed %0d: %0d resets (%0d double, %0d with the lane clock stopped), %0d frames sent, %0d whole frames out, %0d abandoned at a first, %0d headless/glued, errors %0d",
+                 nerr == 0 ? "PASS" : "FAIL", STALL, PPM, SEED, NRST, ndbl, nstop, fno, nfr, nopen, nhead, nerr);
         $finish;
     end
 endmodule

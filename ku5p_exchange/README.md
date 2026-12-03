@@ -172,6 +172,17 @@ each PMA reset re-picks USRCLK2's phase against USRCLK (half-cycle, 3.1 ns steps
 (whole UI): up to 9.3 ns within a lock and 12.7 ns across locks in `sim/tb_gtll.sv`, which runs the production
 gt_lane through watchdog resets, wizard resets (QPLL relock), cable pulls and +/-200 ppm. QSTAT [31:28] is now
 a sticky buffer-bypass alignment error per lane (it was the async gearbox's datavalid drop).
+Reset and clock rules on the low-latency lanes (review-ll, 2026-12-03, tx-ex-gtllm):
+- The wizard's buffer-bypass controllers are held in reset while their user clock is inactive
+  (`gtwiz_buffbypass_{tx,rx}_reset_in = ~gtwiz_userclk_{tx,rx}_active_out`, PG182). Tied to 0 (up to 34107f5), their
+  done output stayed 1 from the previous alignment, so after every reset but the first the PCS left reset for 2
+  cycles (12.4 ns) when the wizard's reset finished, then went back into reset for the ~2.3 us alignment: an
+  xpm_fifo_async reset protocol violation for the cut-through RX FIFO behind it. tb_gtll now checks that rx_rst and
+  tx_rst fall once per reset, only with the alignment done (the old tie-off FAILs: 20 re-asserts in wd20; so does
+  releasing rx_rst without the bb_rxd term), and tb_rr drives such double pulses and a lane clock that stops in reset.
+- The CLR of each direction's three BUFG_GTs (the wizard's USRCLK / USRCLK2 and the fabric /2 copy) is one net
+  (`txclr` / `rxclr` in gt_lane); `gt_clr_check.tcl`, sourced by build.tcl after opt_design, fails the build unless
+  every low-latency lane and direction has a single CLR driver (on the routed design: one BUFG_GT_SYNC).
 
 **gtll status and handoff (2026-12-03).** Branch tx-ex-gtll on tx-ex-oeclose d19579f. Reference build of 5fb9a42
 (~/work/ku5p_builds/ku5pex-5fb9a42-ref, REFERENCE ONLY, NEVER FLASH: d19579f predates the RX reset-window fix):
@@ -240,7 +251,10 @@ not (the HB_GAP threshold), both counts saturating); mutants FAIL, HB_GAP 1000 a
 
 **Clocks.** core_clk = 156.25 MHz from an MMCM on the 100 MHz system oscillator (H23/H24, 100 x 12.5 / 8; since
 0x00100006 on tx-ex-gtll, 0x00100009 on main: it was the QSFP oscillator, whose BUFG_GT site the lanes now need; -1.5 ppm apart on the card, so the
-lane / core FIFOs see the same small offset as from the far end); not a lane's TXUSRCLK2, because the four TX user clocks come from
+lane / core FIFOs see the same small offset as from the far end. The per-second rate window is timed from the same
+system oscillator, so the lane RX / TX Hz registers read 156.25 MHz within the two oscillators' offset, not exactly:
+about 230 Hz off on the card, up to ~31 kHz at the +-200 ppm the crystals allow; tb_cttx4/5 run the gated lane clock
+at +-200 ppm against the core); not a lane's TXUSRCLK2, because the four TX user clocks come from
 separate TXOUTCLK dividers with no fixed phase and a lane reset would stop the core. The engine, the front
 and back ends, the logger and the protocol clock (cycles; ns = cycles * 32 / 5) run on it. Lane TX/RX
 clocks stay per lane; every crossing is an async FIFO or a Gray counter. `clock_groups.tcl` (sourced after
@@ -353,8 +367,9 @@ Not changed, and still the largest items:
   with /E/ as well.
 - **tb_ex.** XGMII /S/ out moves from 512.0 to 460.8 ns. tb_p90 order -> first response: 467 -> 416 ns.
   aux is unchanged (it ends at the TX FIFO).
-- **tb_cttx0..3.** An ex_tx-like writer -> lane FIFO -> gate -> link_port MAC -> peer MAC, at lane clock
-  = core frequency, +200 ppm, -200 ppm, and the gated 161.13 MHz clock. review-dromos added two phases:
+- **tb_cttx0..5.** An ex_tx-like writer -> lane FIFO -> gate -> link_port MAC -> peer MAC, at lane clock
+  = core frequency, +200 ppm, -200 ppm, the gated 161.13 MHz clock, and the gated clock at +200 / -200 ppm
+  (modes 4 / 5, review-ll: the core runs on the system oscillator since 0x00100009). review-dromos added two phases:
   responder traffic (ARP and UDP echo up to 1400 B) mixed with 1500 aux frames, and 3000 frames with
   random writer stalls of 1..60 cycles.
   - 1500 frames of 1..40 messages are exact with 0 aborts. The lowest gate level before a running

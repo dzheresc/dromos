@@ -4,8 +4,10 @@
 // Clocks: core_clk = 156.25 MHz from an MMCM on the 100 MHz system oscillator (freerun, IBUFDS + BUFG in
 // top.v, H23/H24; the QSFP oscillator before 0x00100009): 100 x 12.5 / 8. Engine, front ends, back end, logger and the protocol clock
 // (now_cyc, now_ns = cycles * 32 / 5) run on it. Each lane keeps its own TX/RX clocks; RX taps
-// (cut-through, straight from the MAC RX, bad frames included) cross lane RX clock -> core in async FIFOs, frames to the lanes cross core -> lane TX clock in
-// frame FIFOs (link_port's aux TX port then sends whole frames between responder frames).
+// (cut-through, straight from the MAC RX, bad frames included) cross lane RX clock -> core in async FIFOs
+// (ex_rxcdc.v); frames to the lanes cross core -> lane TX clock in async FIFOs that are not frame FIFOs, then a
+// cut-through start gate per lane (ex_txgate.v) into link_port's aux TX port. Lane clocks: 156.25 MHz on buffered
+// lanes, BUFGCE-gated 161.13 MHz (32 edges in 33) on the low-latency lanes 1 and 2 (qsfp10g.v gt_lane).
 // The PCIe user clock (uclk) carries the BAR0 registers and the log read side.
 //
 //   lanes 1, 2 RX -> ex_rx x2 -> ex_merge (sessions, CTRL) -> ex_tap -> match_engine (HLS)

@@ -10,8 +10,8 @@
 #             reset across a frame: ex_rx resumes only at an s_first
 #   tb_rr     ex_rxcdc under 3000 random lane RX resets at +200 ppm (review-dromos): no headless/glued beat
 #   tb_rrfull tb_rr with the core clock stopping at random (FIFO full): no hole in a frame
-#   tb_cttx0..3 cut-through TX: writer -> lane FIFO -> ex_txgate -> MAC -> peer at 4 lane clocks (same, +-200 ppm,
-#             gated 161.13 MHz): frames exact, no aborts; a writer stall / core reset mid-frame -> /E/
+#   tb_cttx0..5 cut-through TX: writer -> lane FIFO -> ex_txgate -> MAC -> peer at 6 lane clocks (same, +-200 ppm,
+#             gated 161.13 MHz, gated at +-200 ppm): frames exact, no aborts; a writer stall / core reset mid-frame -> /E/
 #   tb_cut    cut-through RX: bad FCS, truncated / abandoned frames, /E/, valid gaps (verif A1/A2/A8)
 #   tb_mergeq ex_merge against the c29443f merge (sim/ex_merge_base.v) on one random stream (verif A6)
 #   tb_ex     ex_core + the HLS match_engine RTL + real MACs per lane (see the TB header)
@@ -36,11 +36,11 @@ judge() {  # judge <xsim log> <xsim exit code> <pass regex> <fail regex> <name>
 }
 R=../rtl; E=../rtl/verilog-ethernet; H=../hls/match_engine/work/hls/impl/ip/hdl/verilog
 f=0
-for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut tb_rxrst tb_rr tb_rrfull tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_ex tb_model}; do
+for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut tb_rxrst tb_rr tb_rrfull tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_cttx4 tb_cttx5 tb_ex tb_model}; do
   echo "== $tb"
   DEFS=""; XA=""; src=$tb
   case $tb in
-    tb_cttx[0-3]) XA="-testplusarg MODE=${tb#tb_cttx}"; src=tb_cttx ;;
+    tb_cttx[0-5]) XA="-testplusarg MODE=${tb#tb_cttx}"; src=tb_cttx ;;
     tb_rrfull) XA="-testplusarg STALL -testplusarg NRST=1000"; src=tb_rr ;;
   esac
   case $src in

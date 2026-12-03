@@ -283,8 +283,11 @@ module top #(
   // 0xC04 QSTAT  RO [0] QPLL0 lock  [1] ModPrsL (0 = module present)  [2] IntL
   //                 [7:4] gtpowergood  [11:8] tx reset done  [15:12] rx reset done
   //                 [19:16] tx usrclk active  [23:20] rx usrclk active  [27:24] CDR lock
-  //                 [31:28] TX or RX buffer-bypass alignment error (sticky until that lane's next RX reset)
-  // 0xC08 TXHZ   RO TX PCS clock, Hz (gated 161.13 MHz: 156.25 M edges/s expected)
+  //                 [31:28] per lane: low-latency lanes (1, 2): TX or RX buffer-bypass alignment error; buffered
+  //                         lanes (0, 3): the async gearbox dropped RXDATAVALID. Sticky until that lane's next RX
+  //                         reset (lanes 0 / 3 too: before 0x00100006 their flag stayed set until reconfiguration)
+  // 0xC08 TXHZ   RO lane 0's TX PCS clock (buffered lane, 156.25 MHz), Hz, counted over a system-oscillator second
+  //                 (system oscillator vs QSFP oscillator: ~-1.5 ppm = ~230 Hz on the card, +-31 kHz at +-200 ppm)
   // 0xC0C QID    RO 0x51534650 ("QSFP")
   // 0xC20 + 0x20*n, lane n = 0..3 (breakout end n+1, GTY X0Y(12+n)):
   //   +0x00 status [0] block lock  [1] high BER  [2] rx_status (lock and no high BER)

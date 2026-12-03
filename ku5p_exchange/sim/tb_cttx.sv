@@ -3,6 +3,7 @@
 // FIFO) -> XGMII -> a peer verilog-ethernet RX MAC that checks every frame.
 // +MODE=0 lane clock = core frequency (other phase)   1 = lane +200 ppm   2 = lane -200 ppm
 //       3 = rtl-2's gated clock: 161.13 MHz with one edge in 33 held (156.25 M edges/s)
+//       4 / 5 = the gated clock at +200 / -200 ppm (review-ll: core on the system oscillator, lanes on the QSFP one)
 // Phase 1 (+N= frames, default 1500): frames of 1..40 messages (90..1338 bytes), written as ex_tx writes
 //   them (one beat per core cycle, no gaps inside a frame), random gaps between frames. Every frame must
 //   arrive byte for byte with a good FCS; CNT_TX_ABORT (the gate's abort pulses) must stay 0.
@@ -22,13 +23,13 @@ module tb_cttx;
     initial begin
         if (!$value$plusargs("MODE=%d", mode)) mode = 0;
         if (!$value$plusargs("N=%d", nfr)) nfr = 1500;
-        lh = (mode == 1) ? 3.2 / 1.0002 : (mode == 2) ? 3.2 / 0.9998 : (mode == 3) ? 3.2 * 156.25 / 161.1328125 : 3.2;
+        lh = (mode == 1) ? 3.2 / 1.0002 : (mode == 2) ? 3.2 / 0.9998 : (mode == 3) ? 3.2 * 156.25 / 161.1328125 : (mode == 4) ? 3.2 * 156.25 / 161.1328125 / 1.0002 : (mode == 5) ? 3.2 * 156.25 / 161.1328125 / 0.9998 : 3.2;
         #1.37;
         forever #(lh) raw = ~raw;
     end
     // gated clock (mode 3): every 33rd edge held, enable changes while raw is low (glitch-free)
     integer gc = 0;  reg gen = 1'b1;
-    always @(negedge raw) begin gc = (gc == 32) ? 0 : gc + 1; gen <= (mode != 3) || (gc != 32); end
+    always @(negedge raw) begin gc = (gc == 32) ? 0 : gc + 1; gen <= (mode < 3) || (gc != 32); end
     wire lclk = raw & gen;
 
     reg crst = 1, lrst = 1;
