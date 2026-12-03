@@ -212,7 +212,9 @@ module qsfp10g #(
     // ---------------- status into clk ----------------
     // stat: [0] QPLL0 lock  [7:4] gtpowergood  [11:8] tx reset done  [15:12] rx reset done
     //       [19:16] tx usrclk active  [23:20] rx usrclk active  [27:24] CDR lock
-//       [31:28] TX or RX buffer-bypass alignment error (sticky until that lane's next reset; was: async-gearbox datavalid drop)
+//       [31:28] per lane, by lane type: low-latency lanes (GTLL_LANES): a TX or RX buffer-bypass alignment error;
+    //               buffered lanes: the async gearbox dropped RXDATAVALID (should never happen). Sticky, cleared by
+    //               that lane's next RX reset (on buffered lanes too since 0x00100006: before, sticky until reconfig)
     // lane_stat[n]: [0] block lock  [1] high BER  [2] rx_status (lock, no high BER)
     //               [15:8] lock-loss episodes after a 10 ms qualified lock (rx_lock_wd), saturating at 255;
     //                      a link that never holds lock 10 ms counts 0 episodes: check [23:16] and the FCS count
@@ -280,6 +282,10 @@ module gt_lane #(
     wire        rx_src, rxf2;             // RX source clock (RXOUTCLKPMA) and its fabric copy of RXUSRCLK2
     wire        tx_src, txf2;             // TX source clock (TXPROGDIVCLK) and its fabric copy of TXUSRCLK2
     wire        txpmad, rxpmad;           // PMA reset done: the user-clock BUFG_GTs are held cleared until then
+    // ONE net per direction for the CLR of the wizard's USRCLK / USRCLK2 BUFG_GTs and the fabric's third /2 BUFG_GT:
+    // separate nets could release the /2 dividers a source cycle apart (USRCLK2 and its fabric copy in anti-phase).
+    // build.tcl checks it after opt_design (gt_clr_check.tcl).
+    wire        txclr = ~txpmad, rxclr = ~rxpmad;
     wire        bb_txd, bb_rxd, bb_txe, bb_rxe;
 
     reg [5:0] seq = 6'd0;                // TXSEQUENCE (low-latency lanes; 0 and unused on buffered ones)
@@ -288,7 +294,7 @@ module gt_lane #(
         // TX sequence counter and the TX PCS clock gate (as k7_trader's gearbox_tx: ce low over sequence 32). The
         // fabric runs on its own /2 BUFG_GT of the TX source clock (same CE / CLR as the wizard's USRCLK pair, which
         // then loads only the GT: GTYE4 Max Skew); seq drives TXSEQUENCE across to the GT's own TXUSRCLK2 (in phase).
-        BUFG_GT u_txf (.I(tx_src), .CE(1'b1), .CEMASK(1'b0), .CLR(~txpmad), .CLRMASK(1'b0), .DIV(3'd1), .O(txf2));
+        BUFG_GT u_txf (.I(tx_src), .CE(1'b1), .CEMASK(1'b0), .CLR(txclr), .CLRMASK(1'b0), .DIV(3'd1), .O(txf2));
         always @(posedge txf2) begin
             seq <= (seq == 6'd32) ? 6'd0 : seq + 6'd1;
             tce <= (seq != 6'd31);
@@ -298,7 +304,7 @@ module gt_lane #(
         // the fabric gets its own /2 BUFG_GT on the same source with the same CE (1) and CLR (~rxpmaresetdone, also
         // the wizard's), so all three leave reset phase-aligned (UG572 BUFG_GT_SYNC) after every PMA reset. A BUFGCE
         // straight off RXUSRCLK2 pulled that net across the die (BUFGCEs are only in the IO column).
-        BUFG_GT u_rxf (.I(rx_src), .CE(1'b1), .CEMASK(1'b0), .CLR(~rxpmad), .CLRMASK(1'b0), .DIV(3'd1), .O(rxf2));
+        BUFG_GT u_rxf (.I(rx_src), .CE(1'b1), .CEMASK(1'b0), .CLR(rxclr), .CLRMASK(1'b0), .DIV(3'd1), .O(rxf2));
         BUFGCE u_rxg (.I(rxf2), .CE(rxdatavalid[0]), .O(rxclk));
     end else begin : bfck
         // buffered: 64B66B_ASYNC gearbox, 156.25 MHz user clocks, the PCS straight on them (as before 0x00100006)
@@ -368,15 +374,18 @@ module gt_lane #(
     end else begin : chll
         assign qpll0lock_o = 1'b0; assign qpll0outclk_o = 1'b0; assign qpll0outrefclk_o = 1'b0;
         gty10g_ll_ch u_gt (
-            .gtwiz_userclk_tx_reset_in(~txpmad),
+            .gtwiz_userclk_tx_reset_in(txclr),
             .gtwiz_userclk_tx_srcclk_out(tx_src), .gtwiz_userclk_tx_usrclk_out(),
             .gtwiz_userclk_tx_usrclk2_out(utx2), .gtwiz_userclk_tx_active_out(tx_active),
-            .gtwiz_userclk_rx_reset_in(~rxpmad),
+            .gtwiz_userclk_rx_reset_in(rxclr),
             .gtwiz_userclk_rx_srcclk_out(rx_src), .gtwiz_userclk_rx_usrclk_out(),
             .gtwiz_userclk_rx_usrclk2_out(urx2), .gtwiz_userclk_rx_active_out(rx_active),
-            .gtwiz_buffbypass_tx_reset_in(1'b0), .gtwiz_buffbypass_tx_start_user_in(1'b0),
+            // buffer-bypass controllers held in reset while their user clock is not active (PG182): that clears
+            // done_out at every PMA reset, so bb_txd / bb_rxd cannot stay 1 from the previous alignment and let the PCS
+            // out of reset for the ~2 cycles between reset done and the controller's start (tb_gtll checks it)
+            .gtwiz_buffbypass_tx_reset_in(~tx_active), .gtwiz_buffbypass_tx_start_user_in(1'b0),
             .gtwiz_buffbypass_tx_done_out(bb_txd), .gtwiz_buffbypass_tx_error_out(bb_txe),
-            .gtwiz_buffbypass_rx_reset_in(1'b0), .gtwiz_buffbypass_rx_start_user_in(1'b0),
+            .gtwiz_buffbypass_rx_reset_in(~rx_active), .gtwiz_buffbypass_rx_start_user_in(1'b0),
             .gtwiz_buffbypass_rx_done_out(bb_rxd), .gtwiz_buffbypass_rx_error_out(bb_rxe),
             .gtwiz_reset_clk_freerun_in(freerun),
             .gtwiz_reset_all_in(reset_all),
@@ -405,10 +414,12 @@ module gt_lane #(
     rst_sync u_rxrst (.clk(rxclk), .arst(~(rx_done & bb_rxd)), .rst(rx_rst));
     // bb_err: low-latency lanes: a TX / RX buffer-bypass alignment error; buffered lanes: the async gearbox dropped
     // RXDATAVALID (it should never; the pre-0x00100006 QSTAT [31:28] meaning)
-    (* ASYNC_REG = "TRUE" *) reg [1:0] bbe_s = 2'b00;
+    // (each error bit synchronized on its own, then ORed: bb_txe is in the TX user clock, bb_rxe in the RX one)
+    (* ASYNC_REG = "TRUE" *) reg [1:0] bbt_s = 2'b00, bbr_s = 2'b00;
     always @(posedge rxclk) begin
-        bbe_s <= {bbe_s[0], bb_txe | bb_rxe};
-        if (rx_rst) bb_err <= 1'b0; else if (LL ? bbe_s[1] : ~rxdatavalid[0]) bb_err <= 1'b1;
+        bbt_s <= {bbt_s[0], bb_txe};
+        bbr_s <= {bbr_s[0], bb_rxe};
+        if (rx_rst) bb_err <= 1'b0; else if (LL ? (bbt_s[1] | bbr_s[1]) : ~rxdatavalid[0]) bb_err <= 1'b1;
     end
 
     rx_lock_wd #(.FR_HZ(WD_FR_HZ), .BACKSTOP_MS(WD_BACKSTOP_MS), .QUAL_US(WD_QUAL_US)) u_wd (

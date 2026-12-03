@@ -10,11 +10,11 @@
 //         stops / wanders; the scaled rx_lock_wd backstop (100 us here) must recover it
 // Rules: frames may be lost or cut only on a lane being disturbed, from the event until it has carried 20 good
 // frames again; anywhere else any loss, duplicate or bad word is an error (so a B lane EVLANE event must not touch
-// lane 1, except reset_all). The latency of every frame is recorded per receiver lock episode (each block-lock rising
-// edge starts one) (C6), printed as min / max per episode. Within one lock the 1-in-33 TX / RX pauses add 0 or 1
+// lane 1, except reset_all). The latency of every frame is recorded per receiver lock episode (started by its rx_rst
+// release, its block lock rising and the far end's tx_rst release) (C6), printed as min / max per episode. Within one lock the 1-in-33 TX / RX pauses add 0 or 1
 // gated cycle (6.206 ns) depending on where they fall, and each PMA reset re-picks USRCLK2's phase against USRCLK
 // (the user-clock BUFG_GTs are cleared on ~pmaresetdone, PG182), which adds half-cycle (3.103 ns) steps: PASS needs
-// <= 9.4 ns within a lock and <= 13 ns across locks (whole-UI steps from the new word / block alignment included).
+// <= 6.3 ns (one gated cycle) within a lock and <= 13 ns across locks (whole-UI steps from the new word / block alignment included).
 // Hard checks besides: TX gate, the cut-through FIFO, the PCS in reset at every user-clock CLR, and each lane's
 // fabric TX and RX USRCLK2 (third BUFG_GTs) in phase with the GT's own after every reset.
 //   defines: GTLL_MASK (lanes on the low-latency path, default 2'b10: lane 0 buffered and owning the QPLL, lane 1
@@ -211,6 +211,38 @@ module tb_gtll;
         end
     end endgenerate
 
+    // ---- PCS reset release on the low-latency lanes: rx_rst / tx_rst fall once per reset episode, only after the
+    //      buffer-bypass alignment is done (bb_rxd / bb_txd already 1 at the release), and never re-assert within
+    //      RLS_MIN of a release. With the wizard's buffer-bypass controllers never reset (gtwiz_buffbypass_*_reset_in
+    //      tied 0, 34107f5), done_out stayed 1 from the previous alignment and the PCS left reset for ~2 cycles at
+    //      reset done, then went back into reset for the ~2.3 us alignment: an xpm_fifo_async reset protocol
+    //      violation (XPM_FIFO_RESET S-1) for the cut-through RX FIFO behind it. Real retries are >= 100 us apart here.
+    localparam real RLS_MIN = 5_000_000.0;      // 5 us
+    integer rls_err = 0, rls_n = 0;
+    generate for (n = 0; n < L; n = n + 1) begin : rl
+        for (s = 0; s < 2; s = s + 1) if (M[n]) begin : sd
+            realtime t_rf = -1.0e12, t_tf = -1.0e12;
+            always @(negedge lane[n].side[s].u.rx_rst) begin
+                rls_n = rls_n + 1; t_rf = $realtime;
+                if (lane[n].side[s].u.bb_rxd !== 1'b1 || lane[n].side[s].u.rx_done !== 1'b1) begin
+                    rls_err = rls_err + 1; $display("ERR lane %0d side %0d: rx_rst released with rx_done %b bb_rxd %b at %0.3f us", n, s,
+                        lane[n].side[s].u.rx_done, lane[n].side[s].u.bb_rxd, $realtime/1e6); end
+            end
+            always @(posedge lane[n].side[s].u.rx_rst) if ($realtime - t_rf < RLS_MIN) begin
+                rls_err = rls_err + 1; $display("ERR lane %0d side %0d: rx_rst re-asserted %0.1f ns after its release at %0.3f us", n, s,
+                    ($realtime - t_rf)/1e3, $realtime/1e6); end
+            always @(negedge lane[n].side[s].u.tx_rst) begin
+                rls_n = rls_n + 1; t_tf = $realtime;
+                if (lane[n].side[s].u.bb_txd !== 1'b1 || lane[n].side[s].u.tx_done !== 1'b1) begin
+                    rls_err = rls_err + 1; $display("ERR lane %0d side %0d: tx_rst released with tx_done %b bb_txd %b at %0.3f us", n, s,
+                        lane[n].side[s].u.tx_done, lane[n].side[s].u.bb_txd, $realtime/1e6); end
+            end
+            always @(posedge lane[n].side[s].u.tx_rst) if ($realtime - t_tf < RLS_MIN) begin
+                rls_err = rls_err + 1; $display("ERR lane %0d side %0d: tx_rst re-asserted %0.1f ns after its release at %0.3f us", n, s,
+                    ($realtime - t_tf)/1e3, $realtime/1e6); end
+        end
+    end endgenerate
+
     // ---- phase of each lane's fabric RX /2 BUFG_GT against the GT's own RXUSRCLK2 (same source, shared CLR): must
     //      rise on the same edge after every reset, never half a period (3.1 ns) apart (STA treats them as one clock)
     integer ph_err = 0, ph_n = 0;
@@ -333,7 +365,10 @@ module tb_gtll;
             foreach (emin[i][j]) begin
                 $display("  episode %0d: %0.3f .. %0.3f ns", j, emin[i][j]/1e3, emax[i][j]/1e3);
                 // within one lock: the 1-in-33 pauses (TX sequence 32, RX datavalid) add 0 or 1 gated cycle
-                if (emax[i][j] - emin[i][j] > 9400.0) begin errs = errs + 1; $display("ERR lane %0d %s episode %0d: spread more than 1.5 gated cycles", i/2, i % 2 ? "A->B" : "B->A", j); end
+                // (6.3 ns: one gated cycle, 6.206 ns, + margin. It was 9.4 ns, fitted to a 9.309 ns episode of the pre-f4ce984
+                // split that booked frames decoded between rx_rst release and the lock rising into the old episode: with
+                // the split at rx_rst release every episode of wd20 / NWD=6 is <= 6.206 ns, review-ll 2026-12-03)
+                if (emax[i][j] - emin[i][j] > 6300.0) begin errs = errs + 1; $display("ERR lane %0d %s episode %0d: spread more than one gated cycle", i/2, i % 2 ? "A->B" : "B->A", j); end
             end
             // across locks: a relock takes a new word / block alignment, so the latency moves by whole UI (97 ps),
             // up to one 32-bit internal word (3.1 ns): cycle + word + margin
@@ -343,8 +378,10 @@ module tb_gtll;
         $display("cut-through RX FIFO (B lane %0d): %0d words read, max fill %0d of 64, %0d errors", EV, ct_n, ct_max, ct_err);
         $display("user-clock CLR: %0d PMA resets after go, %0d with the PCS not in reset", clr_n, clr_err);
         $display("TX / RX fabric clock phase: %0d edges checked, %0d anti-phase", ph_n, ph_err);
-        errs = errs + gate_err + ct_err + clr_err + ph_err;
+        $display("PCS reset releases (low-latency lanes): %0d, %0d before the alignment or re-asserted within %0.0f us", rls_n, rls_err, RLS_MIN/1e6);
+        errs = errs + gate_err + ct_err + clr_err + ph_err + rls_err;
         if (ph_n == 0) begin errs = errs + 1; $display("ERR: phase check saw nothing"); end
+        if (M != 0 && rls_n == 0) begin errs = errs + 1; $display("ERR: reset release check saw nothing"); end
         if (gate_n == 0 || ct_n == 0) begin errs = errs + 1; $display("ERR: gate or FIFO check saw nothing"); end
         if (errs == 0) $display("PASS tb_gtll"); else $display("FAIL tb_gtll: %0d errors", errs);
         $finish;

@@ -45,6 +45,8 @@ source $d/eth_cdc.tcl
 # qsfp10g's own Gray crossings (rate_meter), design-owned, in the same style (uses eth_cdc.tcl's ethcdc_skew)
 source $d/rate_cdc.tcl
 opt_design
+# low-latency GT lanes: USRCLK / USRCLK2 / fabric /2 BUFG_GTs share one CLR net per direction (else error)
+source $d/gt_clr_check.tcl
 place_design
 phys_opt_design
 route_design

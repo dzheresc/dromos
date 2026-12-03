@@ -18,5 +18,5 @@ $V/xvlog -sv $DEFS ../tb_gtll.sv $R/qsfp10g.v $R/rx_lock_wd.v $E/eth_phy_10g.v $
   $V/../data/verilog/src/glbl.v > xvlog.log 2>&1 || { tail -20 xvlog.log; exit 1; }
 $V/xelab -debug off -L unisims_ver -L secureip tb_gtll glbl -s snap > xelab.log 2>&1 || { tail -20 xelab.log; exit 1; }
 $V/xsim snap -R > xsim.log 2>&1 || true
-grep -E "locked|lane |episode|ERR|TX gate|cut-through|user-clock|phase|PASS|FAIL" xsim.log | head -60
+grep -E "locked|lane |episode|ERR|TX gate|cut-through|user-clock|phase|PCS reset|PASS|FAIL" xsim.log | head -60
 grep -q "^PASS" xsim.log
