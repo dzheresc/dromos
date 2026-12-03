@@ -12,11 +12,16 @@
 //           PULL_US >= 150 (past the wizard's 100 us data_valid timer) end 1's SFP A RX must restart: its RX
 //           startup FSM resets the RX MMCM and the RX alignment done falls and rises again (checked); shorter
 //           pulls relock without a restart.
+//   MODE 3: between phases end 0's TX MMCM loses lock: its input clock (TXOUTCLK's BUFG) stops for 5 us and its
+//           LOCKED is held low for 30 us, so whatever the model does on its own, eth10g's TX MMCM watchdog
+//           (20 us without lock -> reset pulse) must fire; then the TX clocks relock and traffic resumes (checked:
+//           watchdog count, an MMCM reset seen, every frame). The TX clock continuity checks are off in this mode.
 //   Always: stale-done check on both ends' SFP A: while GTTXRESET / GTRXRESET is high or that direction's
 //   aligner is not in its done state (for 3 stable-clock cycles), its alignment done and FSM done must be 0.
 //   MUT_STALE (mutant): forces end 0's TX alignment done high from time 0: the stale-done check must fail.
+//   MUT_STALE2 (mutant, MODE 1): forces it high from the soft reset on: the check must fail during the reset.
 //   defines: MODE (0), PH (phases, default 2), NFR (frames per direction per phase, 60), PPM (end 1's refclk
-//            offset, 0), PULL_US (40), LMIN / LMAX (latency bounds, ns, any lock: 120 / 145), SPREAD (within a
+//            offset, 0), PULL_US (40), LMIN / LMAX (latency bounds, ns, any lock: 103.5 / 128.0, see below), SPREAD (within a
 //            lock, ns: 7.0 = one gated PCS cycle, 6.21, plus the TX/RX delay aligners' wander within a lock,
 //            up to 0.56 ns in tb_gtcore; the buffered path spreads 6.22 in tb_gtlat)
 `timescale 1ps / 1ps
@@ -36,11 +41,15 @@
 `ifndef PULL_US
 `define PULL_US 40
 `endif
+// Latency bounds (any lock, ns), from the design: the pre-trim LL path spanned 128.36..140.45 ns over 9 locks
+// (0 / +-200 ppm, both directions, 6e3fc46's predecessors); the PHY trim (0x00110004) removes exactly 3 gated PCS
+// cycles, 3 x 6.206 = 18.618 ns -> 109.74..121.84; margin one gated cycle (6.206) on each side for alignment /
+// gearbox phases those locks did not show -> 103.5 / 128.0.
 `ifndef LMIN
-`define LMIN 120.0
+`define LMIN 103.5
 `endif
 `ifndef LMAX
-`define LMAX 145.0
+`define LMAX 128.0
 `endif
 `ifndef SPREAD
 `define SPREAD 7.0
@@ -169,7 +178,7 @@ module tb_gtll;
     end
     always @(negedge u0.tx_mmcm_locked) if (u0.tx_up) mmcm_drops = mmcm_drops + 1;
     // a clock that stops entirely shows up as no edges: also sample the gap from the testbench side
-    always #(64'd1_000_000) if (u0.tx_up) begin
+    always #(64'd1_000_000) if (u0.tx_up && `MODE != 3) begin
         if ($realtime - t_oc > 20_000) err("end 0 TXOUTCLK stopped");
         if ($realtime - t_pc > 20_000) err("end 0 TX PCS clock stopped");
     end
@@ -208,6 +217,8 @@ module tb_gtll;
     // ---------------- MODE 2: end 1's SFP A RX restart and realignment during a pull ----------------
     integer rx_restarts = 0, rx_al_falls = 0, rx_al_rises = 0;
     reg     in_event = 1'b0;
+    integer wd0 = 0, mrst = 0;
+    always @(posedge u0.u_txmmcm.rst) if (in_event) mrst = mrst + 1;
     always @(posedge u1.rx_mmcm_rst[0]) if (in_event) rx_restarts = rx_restarts + 1;
     always @(negedge u1.phal_done[1]) if (in_event) rx_al_falls = rx_al_falls + 1;
     always @(posedge u1.phal_done[1]) if (in_event) rx_al_rises = rx_al_rises + 1;
@@ -254,9 +265,24 @@ module tb_gtll;
             if (p > 0) begin
                 if (`MODE == 1) begin
                     $display("  %0.3f us: soft reset of end 0", $realtime / 1e6);
-                    force u0.vio_rst = 1'b1; #(2_000_000); release u0.vio_rst;
+                    force u0.vio_rst = 1'b1;
+`ifdef MUT_STALE2
+                    force u0.u_gta.tx_phalign_done = 1'b1;
+`endif
+                    #(2_000_000); release u0.vio_rst;
                     // wait until the restart has really started before waiting for the relock
                     #(5_000_000);
+                end else if (`MODE == 3) begin
+                    $display("  %0.3f us: end 0 TX MMCM: input stopped 5 us, LOCKED held low 30 us", $realtime / 1e6);
+                    wd0 = u0.tx_wd_n; mrst = 0; in_event = 1'b1;
+                    force u0.tx_mmcm_locked = 1'b0;
+                    force u0.txoutclk_a_bufg = 1'b0; #(5_000_000); release u0.txoutclk_a_bufg;
+                    #(25_000_000); release u0.tx_mmcm_locked;
+                    #(60_000_000);                     // MMCM relock, TX PCS out of reset
+                    in_event = 1'b0;
+                    $display("  end 0 TX MMCM watchdog resets %0d, MMCM resets seen %0d, locked %b", u0.tx_wd_n - wd0, mrst, u0.tx_mmcm_locked);
+                    if (u0.tx_wd_n == wd0 || mrst == 0) err("end 0 TX MMCM watchdog did not reset the MMCM");
+                    if (!u0.tx_mmcm_locked) err("end 0 TX MMCM did not relock");
                 end else if (`MODE == 2) begin
                     $display("  %0.3f us: pull 0->1 SFP A for %0d us", $realtime / 1e6, `PULL_US);
                     rx_restarts = 0; rx_al_falls = 0; rx_al_rises = 0; in_event = 1'b1;
@@ -278,9 +304,11 @@ module tb_gtll;
         $display("ALL 0->1: min %0.3f max %0.3f ns   1->0: min %0.3f max %0.3f ns", gmin[1]/1e3, gmax[1]/1e3, gmin[0]/1e3, gmax[0]/1e3);
         $display("end 0 TX clocks: TXOUTCLK period %0.3f..%0.3f ns, TX PCS clock max gap %0.3f ns, TX MMCM lock drops %0d",
             oc_min/1e3, oc_max/1e3, pc_max/1e3, mmcm_drops);
-        if (oc_min < 6.3e3 || oc_max > 6.5e3) err("end 0 TXOUTCLK period out of 6.3..6.5 ns");
-        if (pc_max > 13.0e3) err("end 0 TX PCS clock gap > 13 ns");
-        if (mmcm_drops != 0) err("end 0 TX MMCM lost lock");
+        if (`MODE != 3) begin
+            if (oc_min < 6.3e3 || oc_max > 6.5e3) err("end 0 TXOUTCLK period out of 6.3..6.5 ns");
+            if (pc_max > 13.0e3) err("end 0 TX PCS clock gap > 13 ns");
+            if (mmcm_drops != 0) err("end 0 TX MMCM lost lock");
+        end
         $display("stale-done violations: %0d", stale);
         if (errs == 0) $display("PASS tb_gtll MODE %0d", `MODE);
         else $display("FAIL tb_gtll MODE %0d: %0d errors", `MODE, errs);

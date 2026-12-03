@@ -80,7 +80,9 @@ module gtx_ll_lane (
         .gt0_qplloutclk_in(qplloutclk), .gt0_qplloutrefclk_in(qplloutrefclk)
     );
 
-    gtx10g_ll_TX_STARTUP_FSM #(.EXAMPLE_SIMULATION(0), .STABLE_CLOCK_PERIOD(STABLE_CLOCK_PERIOD),
+    // the gtx10g_llm wizard's TX FSM (manual alignment config: MAX_WAIT_BYPASS 75264, the 1-lane auto one has 37632),
+    // so FSM and aligner are the wizard's manual pair; the RX FSMs of both IPs are identical
+    gtx10g_llm_TX_STARTUP_FSM #(.EXAMPLE_SIMULATION(0), .STABLE_CLOCK_PERIOD(STABLE_CLOCK_PERIOD),
         .RETRY_COUNTER_BITWIDTH(8), .TX_QPLL_USED("TRUE"), .RX_QPLL_USED("TRUE"), .PHASE_ALIGNMENT_MANUAL("TRUE")
     ) u_txfsm (
         .STABLE_CLOCK(sysclk), .TXUSERCLK(txusrclk), .SOFT_RESET(soft_reset_tx),

@@ -98,7 +98,9 @@ module eth10g (
     // that FSM released it (tx_up; TXPLLREFCLK_DIV1 does not depend on the GT's reset or alignment, so a lane
     // that never aligns does not keep resetting the TX clocks). After that the TX clocks (the trader's clock)
     // run through every GT soft reset / FSM retry (tb_gtll MODE 1 checks TXOUTCLK, the MMCM lock and the PCS
-    // clock through one); only a lost MMCM lock lets the FSM reset it again.
+    // clock through one). A lost MMCM lock after tx_up: the wizard's TX FSM has no lock monitor once done, so a
+    // watchdog here (tx_wd) resets the MMCM itself: lock low for 20 us -> a 1 us reset pulse -> up to 100 us for
+    // the relock, then again (tb_gtll MODE 3). The FSM's own MMCM reset also passes while the lock is low.
     wire txusrclk, txusrclk2, txclk2_raw, tx_mmcm_locked, txoutclk_a, txoutclk_a_bufg, tx_mmcm_rst_a;
     wire [1:0] tx_fsm_done, rx_fsm_done;   // {B, A}, clk domain
     (* ASYNC_REG = "TRUE" *) reg [1:0] txmlk_s = 2'b00;
@@ -112,7 +114,27 @@ module eth10g (
             if (tx_rel && txmlk_s[1]) tx_up <= 1'b1;
         end
     end
-    wire tx_mmcm_rst = por | (tx_mmcm_rst_a & ~(tx_up & txmlk_s[1]));
+    reg  [1:0]  twd_st = 2'd0;          // 0 watch, 1 reset pulse, 2 wait for relock
+    reg  [13:0] twd_cnt = 14'd0;
+    reg         twd_rst = 1'b0;
+    reg  [7:0]  tx_wd_n = 8'd0;         // watchdog MMCM resets since por, saturating (status / tb)
+    always @(posedge clk) begin
+        if (por || !tx_up) begin twd_st <= 2'd0; twd_cnt <= 14'd0; twd_rst <= 1'b0; if (por) tx_wd_n <= 8'd0; end
+        else case (twd_st)
+            2'd0: if (txmlk_s[1]) twd_cnt <= 14'd0;
+                  else if (twd_cnt == 14'd1999) begin
+                      twd_st <= 2'd1; twd_cnt <= 14'd0; twd_rst <= 1'b1;
+                      if (tx_wd_n != 8'hFF) tx_wd_n <= tx_wd_n + 8'd1;
+                  end else twd_cnt <= twd_cnt + 14'd1;
+            2'd1: if (twd_cnt == 14'd99) begin twd_st <= 2'd2; twd_cnt <= 14'd0; twd_rst <= 1'b0; end
+                  else twd_cnt <= twd_cnt + 14'd1;
+            default: if (txmlk_s[1] || twd_cnt == 14'd9999) begin twd_st <= 2'd0; twd_cnt <= 14'd0; end
+                     else twd_cnt <= twd_cnt + 14'd1;
+        endcase
+    end
+    // registered, so the reset cannot glitch
+    reg  tx_mmcm_rst = 1'b1;
+    always @(posedge clk) tx_mmcm_rst <= por | (tx_mmcm_rst_a & ~(tx_up & txmlk_s[1])) | twd_rst;
     BUFG u_txoutbufg (.I(txoutclk_a), .O(txoutclk_a_bufg));
     usrclk_mmcm #(.CLKIN_PERIOD(6.400), .MULT(33.0), .DIV(4)) u_txmmcm (
         .clkin(txoutclk_a_bufg), .rst(tx_mmcm_rst), .usrclk(txusrclk), .usrclk2(txusrclk2),
@@ -352,8 +374,8 @@ module eth10g (
     // misc: [0] qplllock [1] tx mmcm locked [3:2] tx_fsm_done B,A [5:4] rx_fsm_done B,A
     //       [7:6] txresetdone B,A [9:8] rxresetdone B,A [11:10] rx mmcm locked B,A
     //       [15:14] SFP A buffer-bypass phase alignment done RX, TX
-    //       note: the wizard's RX FSM drives RX_FSM_RESET_DONE = its PHALIGNMENT_DONE input, so [4] (A) is the RX
-    //       alignment done (= [15]) and [5] (B, buffered: PHALIGNMENT_DONE tied high in its init) reads 1
+    //       note: SFP A's RX FSM (manual alignment) drives RX_FSM_RESET_DONE = its PHALIGNMENT_DONE input, so [4]
+    //       (A) is the RX alignment done (= [15]); [5] (B, buffered) is the wizard's RX FSM done, as before
     wire [7:0]  st_a = st_s2[23:16];   // [0] block lock [1] high BER [2] rx_status [7:3] error count
     wire [7:0]  st_b = st_s2[31:24];
 
