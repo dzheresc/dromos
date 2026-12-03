@@ -8,8 +8,13 @@
 //           request, SFP A's TX restart). Checks that end 0's TX clocks never stop through it: TXOUTCLK
 //           (the TX MMCM input) keeps its period, the TX MMCM stays locked, the gated TX PCS clock (the
 //           trader's clock) never gaps more than one skipped cycle; then relock, realignment and traffic.
-//   MODE 2: between phases a pull of the 0->1 SFP A fibre (PULL_US); end 1's RX restarts (wizard data_valid
-//           restart, eth_phy watchdog, rx_lock_wd) and realigns; SFP B and the 1->0 direction stay up.
+//   MODE 2: between phases a pull of the 0->1 SFP A fibre (PULL_US); SFP B and the 1->0 direction stay up. With
+//           PULL_US >= 150 (past the wizard's 100 us data_valid timer) end 1's SFP A RX must restart: its RX
+//           startup FSM resets the RX MMCM and the RX alignment done falls and rises again (checked); shorter
+//           pulls relock without a restart.
+//   Always: stale-done check on both ends' SFP A: while GTTXRESET / GTRXRESET is high or that direction's
+//   aligner is not in its done state (for 3 stable-clock cycles), its alignment done and FSM done must be 0.
+//   MUT_STALE (mutant): forces end 0's TX alignment done high from time 0: the stale-done check must fail.
 //   defines: MODE (0), PH (phases, default 2), NFR (frames per direction per phase, 60), PPM (end 1's refclk
 //            offset, 0), PULL_US (40), LMIN / LMAX (latency bounds, ns, any lock: 120 / 145), SPREAD (within a
 //            lock, ns: 7.0 = one gated PCS cycle, 6.21, plus the TX/RX delay aligners' wander within a lock,
@@ -176,6 +181,37 @@ module tb_gtll;
             u1.qplllock, u1.tx_mmcm_locked, u1.tx_fsm_done, u1.rx_fsm_done, u1.phal_done, u1.block_lock, rcv[1], rcv[0]);
     end
 
+
+    // ---------------- stale-done check (SFP A, both ends) ----------------
+    // TX: GTTXRESET high or the TX aligner not in PHALIGN_DONE (4'b1000) -> tx_phalign_done and tx_fsm_done[0] low;
+    // RX: GTRXRESET high or the RX aligner not in PHALIGN_DONE (3'b110) -> rx_phalign_done and rx_fsm_done[0] low.
+    // The condition must hold 3 sys cycles (the dones are registered one or two cycles after it).
+    integer stale = 0;
+`define STALECHK(U, SYS) \
+    begin : stale_``U \
+        reg [2:0] ct = 0, cr = 0; \
+        always @(posedge SYS) begin \
+            ct <= {ct[1:0], U.u_gta.gttxreset || U.u_gta.u_txal.tx_phalign_manual_state != 4'b1000}; \
+            cr <= {cr[1:0], U.u_gta.gtrxreset || U.u_gta.u_rxal.rx_phalign_manual_state != 3'b110}; \
+            if (&ct && (U.u_gta.tx_phalign_done || U.tx_fsm_done[0])) begin \
+                stale = stale + 1; if (stale <= 5) err($sformatf("%m: TX done while reset / not aligned (align %b fsm %b)", U.u_gta.tx_phalign_done, U.tx_fsm_done[0])); end \
+            if (&cr && (U.u_gta.rx_phalign_done || U.rx_fsm_done[0])) begin \
+                stale = stale + 1; if (stale <= 5) err($sformatf("%m: RX done while reset / not aligned (align %b fsm %b)", U.u_gta.rx_phalign_done, U.rx_fsm_done[0])); end \
+        end \
+    end
+    if (1) `STALECHK(u0, sys0)
+    if (1) `STALECHK(u1, sys1)
+`ifdef MUT_STALE
+    initial force u0.u_gta.tx_phalign_done = 1'b1;
+`endif
+
+    // ---------------- MODE 2: end 1's SFP A RX restart and realignment during a pull ----------------
+    integer rx_restarts = 0, rx_al_falls = 0, rx_al_rises = 0;
+    reg     in_event = 1'b0;
+    always @(posedge u1.rx_mmcm_rst[0]) if (in_event) rx_restarts = rx_restarts + 1;
+    always @(negedge u1.phal_done[1]) if (in_event) rx_al_falls = rx_al_falls + 1;
+    always @(posedge u1.phal_done[1]) if (in_event) rx_al_rises = rx_al_rises + 1;
+
     // ---------------- phases ----------------
     wire up = u0.block_lock[0] && u1.block_lock[0] && u0.block_lock[1] && u1.block_lock[1]
               && (&u0.phal_done) && (&u1.phal_done);
@@ -199,8 +235,9 @@ module tb_gtll;
         ln[0].go = 1'b0; ln[1].go = 1'b0;
         for (int k = 1; k >= 0; k--) begin
             int n; n = (k == 1) ? rcv[1] - r1_ : rcv[0] - r0_;
-            $display("phase %0d %0d->%0d: %0d frames, latency min %0.3f max %0.3f mean %0.3f ns", p, 1-k, k, n,
-                lmin[k]/1e3, lmax[k]/1e3, (n ? lsum[k]/n : 0)/1e3);
+            $display("phase %0d %0d->%0d: %0d frames, latency min %0.3f max %0.3f mean %0.3f ns, spread %0.3f, net of the 6.206 ns quantisation %0.3f",
+                p, 1-k, k, n, lmin[k]/1e3, lmax[k]/1e3, (n ? lsum[k]/n : 0)/1e3, (lmax[k]-lmin[k])/1e3,
+                (lmax[k]-lmin[k])/1e3 - 6.206 * $floor((lmax[k]-lmin[k])/1e3/6.206 + 0.5));
             if (n != `NFR) err($sformatf("phase %0d %0d->%0d: %0d frames, want %0d", p, 1-k, k, n, `NFR));
             if (n && (lmin[k] < `LMIN * 1e3 || lmax[k] > `LMAX * 1e3))
                 err($sformatf("phase %0d %0d->%0d: latency outside [%0.1f, %0.1f] ns", p, 1-k, k, `LMIN, `LMAX));
@@ -222,11 +259,19 @@ module tb_gtll;
                     #(5_000_000);
                 end else if (`MODE == 2) begin
                     $display("  %0.3f us: pull 0->1 SFP A for %0d us", $realtime / 1e6, `PULL_US);
+                    rx_restarts = 0; rx_al_falls = 0; rx_al_rises = 0; in_event = 1'b1;
                     pull = 1'b1; #(`PULL_US * 1_000_000); pull = 1'b0;
                     if (!u0.block_lock[1] || !u1.block_lock[1]) err("SFP B lost lock during the SFP A pull");
                     if (!u0.block_lock[0]) err("1->0 SFP A lost lock during the 0->1 pull");
                 end
                 wait_up($sformatf("event %0d", p));
+                if (`MODE == 2) begin
+                    in_event = 1'b0;
+                    $display("  end 1 SFP A RX during the pull: %0d RX MMCM resets (FSM restarts), alignment done fell %0d rose %0d",
+                        rx_restarts, rx_al_falls, rx_al_rises);
+                    if (`PULL_US >= 150 && (rx_restarts == 0 || rx_al_falls == 0 || rx_al_rises == 0 || !u1.phal_done[1]))
+                        err("PULL_US >= 150 but end 1's SFP A RX did not restart and realign");
+                end
             end
             run_phase(p);
         end
@@ -236,6 +281,7 @@ module tb_gtll;
         if (oc_min < 6.3e3 || oc_max > 6.5e3) err("end 0 TXOUTCLK period out of 6.3..6.5 ns");
         if (pc_max > 13.0e3) err("end 0 TX PCS clock gap > 13 ns");
         if (mmcm_drops != 0) err("end 0 TX MMCM lost lock");
+        $display("stale-done violations: %0d", stale);
         if (errs == 0) $display("PASS tb_gtll MODE %0d", `MODE);
         else $display("FAIL tb_gtll MODE %0d: %0d errors", `MODE, errs);
         $finish;

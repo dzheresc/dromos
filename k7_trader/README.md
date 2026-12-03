@@ -62,29 +62,32 @@ SFP A TX <- MAC <- TX mux (orders first, whole frames) <- tr_tx <- kill gate <- 
 (32 of 33 edges, 156.25 M edges per second). Timing closes at 6.206 ns, so the HLS core targets
 6.2 ns. The protocol clock counts gated edges: `ns = cycles * 32 / 5`, truncated.
 
-**SFP A low-latency GT path (0x00110003, branch tx-k7-gtll).** SFP A's GTX runs with its TX and RX buffers
+**SFP A low-latency GT path (0x00110005, branch tx-k7-gtll).** SFP A's GTX runs with its TX and RX buffers
 bypassed; SFP B is buffered as before. Measured in sim (tb_gtll, XGMII start to far-end XGMII start, both ends
-this design): 134.2 ns per direction against 155.3 / 156.2 buffered (tb_gtlat), **-21 to -22 ns** per pass through a
-K7 TX + RX; GT core alone 52.2 vs 73.6-75.8 ns (tb_gtcore: TX -6..8, RX -16). Only with TRADER_PORT=A (the default):
-the trader on SFP B keeps the buffered path.
+this design, before the PHY trim): 134.2 ns per direction against 155.3 / 156.2 buffered (tb_gtlat), **-21 to -22 ns**
+per pass through a K7 TX + RX; GT core alone 52.2 vs 73.6-75.8 ns (tb_gtcore: TX -6..8, RX -16). Only with
+TRADER_PORT=A (the default): the trader on SFP B keeps the buffered path.
 - **IPs.** `ip/gtx10g` (SFP B) and `ip/gtx10g_ll` (SFP A) are 1-lane wizard IPs, made from the old 2-lane one by
   `ip/mk_gtx10g_ll.tcl`. The 1-lane wizard only offers auto phase alignment, which the GTXE2 never completes
   (TXPHALIGNDONE stays low after TXDLYSRESETDONE, tb_gtcore); the 2-lane wizard forces one multi-lane manual group,
   wrong for two independent RX clocks. So `rtl/gtx_ll_lane.v` builds SFP A from the gtx10g_ll wizard's own pieces
   (GT wrapper, TX/RX startup FSMs: data_valid, the 100 us RX restart and the DFE hold are the wizard's, as
-  rx_lock_wd expects) with `rtl/gtx_phalign.v`, the single-lane manual alignment (UG476: DLYSRESET, TX PHINIT,
-  PHALIGN, DLYEN), run by the startup FSMs after every TX / RX reset.
+  rx_lock_wd expects) with the wizard's manual phase-alignment FSMs run with one lane. Those come from a third IP,
+  `ip/gtx10g_llm` (the same channel, 2 lanes, buffers off: only its generated TX/RX_MANUAL_PHASE_ALIGN and
+  sync_pulse modules are used, nothing of it is placed), and are exactly what tb_gtcore BYP=2 validated.
 - **Clocks.** TXUSRCLK / TXUSRCLK2 (and so the TX PCS clock, the trader's) come from SFP A's TXOUTCLK
   (TXPLLREFCLK_DIV1 = the 156.25 MHz reference out of the GT) through a BUFG and the TX MMCM: the TX delay aligner
   closes its loop through that path (from the reference clock pin directly it never completes). SFP B's buffered TX
-  uses the same clocks. The MMCM is reset by por, and by SFP A's TX startup FSM only until its first TX bring-up:
-  after that the TX clocks never stop short of por (a soft reset of the GTs, QPLL included, keeps TXOUTCLK
-  running: tb_gtll MODE 1). The gtx10g_ll IP's XDC is scoped to the wizard's top level, which is not used: its
-  clocks (`sfp_a_txoutclk`, `sfp_a_rxoutclk`) and synchroniser false paths are in top.xdc. `build_gate.py` checks
-  the clock structure after opt_design, Max Skew after place and clock interactions after route.
+  uses the same clocks. The MMCM is reset by por, and by SFP A's TX startup FSM until the MMCM first locks after
+  that FSM released it, and again only if it loses lock: a GT soft reset or FSM retry (QPLL included) does not stop
+  the TX clocks (tb_gtll MODE 1). The TX PCS starts once the MMCM is locked and either cage's TX FSM is done, so
+  neither cage nor the trader waits on the other's alignment. The gtx10g_ll IP's XDC is scoped to the wizard's top
+  level, which is not used: its clocks (`sfp_a_txoutclk`, `sfp_a_rxoutclk`) and synchroniser false path are in
+  top.xdc. `build_gate.py` checks the clock structure after opt_design, Max Skew after place and clock
+  interactions after route.
 - **Latency is not constant.** Within one lock it moves by one gated PCS cycle (as before) plus up to ~0.5 ns of
-  delay-aligner wander (tb_gtll bound 7.0 ns); across locks by the new alignment. ETH_STAT (0x020) [15:14]
-  = SFP A alignment done {RX, TX}.
+  delay-aligner wander (tb_gtll bound 7.0 ns; it also prints the spread net of the 6.206 ns quantisation); across
+  locks by the new alignment. ETH_STAT (0x020) [15:14] = SFP A alignment done {RX, TX}.
 
 **GT RX lock recovery (`rtl/rx_lock_wd.v`, one per cage in `rtl/eth10g.v`).**
 - **What the wizard already does.** The GT wizard's RX startup FSM gets block lock as `data_valid`. When

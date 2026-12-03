@@ -16,7 +16,9 @@
 //   0x020 ETH_STAT RO  10GBASE-R status, live:
 //                      [0] QPLL lock [1] TX MMCM lock [3:2] TX FSM done B,A [5:4] RX FSM done B,A
 //                      [7:6] TX reset done B,A [9:8] RX reset done B,A [11:10] RX MMCM lock B,A
-//                      [15:14] SFP A buffer-bypass phase alignment done RX, TX (0x00110003)
+//                      [15:14] SFP A buffer-bypass phase alignment done RX, TX (since 0x00110005);
+//                      [5:4] are the wizard's RX_FSM_RESET_DONE = its alignment-done input: [4] (A) = [15],
+//                      [5] (B, buffered) always 1
 //                      [23:16] SFP A, [31:24] SFP B: [0] block lock [1] high BER [2] rx_status
 //                      [7:3] PCS error count (low bits)
 //   0x024..0x040 ETH rates RO, updated once a second: 0x024 TX PCS clock Hz, 0x028 SFP A RX

@@ -94,17 +94,28 @@ module eth10g (
     // ---------------- TX user clocks (322.27 / 161.13 MHz) ----------------
     // From SFP A's TXOUTCLK (TXOUTCLKSEL = TXPLLREFCLK_DIV1: the 156.25 MHz reference, out of the GT): the TX
     // buffer bypass needs TXUSRCLK derived from it (gtx_ll_lane.v). SFP B's TX (buffered) runs on the same
-    // clocks. MMCM reset: por, and SFP A's TX startup FSM's MMCM reset only until its first TX bring-up is done
-    // (tx_up): after that the TX clocks (the trader's clock) never stop again short of por, as before; a
-    // TX restart of SFP A (soft reset, FSM retry) keeps TXOUTCLK running (TXPLLREFCLK_DIV1 is the reference
-    // clock, outside the TX reset; sim/tb_gtll checks it).
+    // clocks. MMCM reset: por, and SFP A's TX startup FSM's MMCM reset until the MMCM has first locked after
+    // that FSM released it (tx_up; TXPLLREFCLK_DIV1 does not depend on the GT's reset or alignment, so a lane
+    // that never aligns does not keep resetting the TX clocks). After that the TX clocks (the trader's clock)
+    // run through every GT soft reset / FSM retry (tb_gtll MODE 1 checks TXOUTCLK, the MMCM lock and the PCS
+    // clock through one); only a lost MMCM lock lets the FSM reset it again.
     wire txusrclk, txusrclk2, txclk2_raw, tx_mmcm_locked, txoutclk_a, txoutclk_a_bufg, tx_mmcm_rst_a;
     wire [1:0] tx_fsm_done, rx_fsm_done;   // {B, A}, clk domain
-    reg  tx_up = 1'b0;
-    always @(posedge clk) if (por) tx_up <= 1'b0; else if (tx_fsm_done[0]) tx_up <= 1'b1;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] txmlk_s = 2'b00;
+    reg  tx_seen = 1'b0, tx_rel = 1'b0, tx_up = 1'b0;   // FSM MMCM reset seen high, then released; locked since
+    always @(posedge clk) begin
+        txmlk_s <= {txmlk_s[0], tx_mmcm_locked};
+        if (por) begin tx_seen <= 1'b0; tx_rel <= 1'b0; tx_up <= 1'b0; end
+        else begin
+            if (tx_mmcm_rst_a) tx_seen <= 1'b1;
+            if (tx_seen && !tx_mmcm_rst_a) tx_rel <= 1'b1;
+            if (tx_rel && txmlk_s[1]) tx_up <= 1'b1;
+        end
+    end
+    wire tx_mmcm_rst = por | (tx_mmcm_rst_a & ~(tx_up & txmlk_s[1]));
     BUFG u_txoutbufg (.I(txoutclk_a), .O(txoutclk_a_bufg));
     usrclk_mmcm #(.CLKIN_PERIOD(6.400), .MULT(33.0), .DIV(4)) u_txmmcm (
-        .clkin(txoutclk_a_bufg), .rst(por | (tx_mmcm_rst_a & ~tx_up)), .usrclk(txusrclk), .usrclk2(txusrclk2),
+        .clkin(txoutclk_a_bufg), .rst(tx_mmcm_rst), .usrclk(txusrclk), .usrclk2(txusrclk2),
         .usrclk2_raw(txclk2_raw), .locked(tx_mmcm_locked));
 
     // ---------------- GTX channels (gt0 = SFP A, gt1 = SFP B) ----------------
@@ -193,7 +204,10 @@ module eth10g (
 
     // ---------------- TX: one gearbox timing shared by both channels ----------------
     wire tx_gb_rst;
-    rst_sync u_txgbrst (.clk(txusrclk2), .arst(~(tx_mmcm_locked & tx_fsm_done[0] & tx_fsm_done[1])), .rst(tx_gb_rst));
+    // The TX PCS (both cages, and the trader on its clock) starts once the MMCM is locked and either cage's TX is
+    // up: neither SFP B nor the trader waits on SFP A's alignment (or the other way round), and one cage's TX
+    // FSM retry does not reset the other's PCS or the trader.
+    rst_sync u_txgbrst (.clk(txusrclk2), .arst(~(tx_mmcm_locked & (tx_fsm_done[0] | tx_fsm_done[1]))), .rst(tx_gb_rst));
 
     // Gated PCS clock: 32 of every 33 cycles of 161.13 MHz = 156.25 MHz average.
     wire tx_ce, tx_pcs_clk, tx_pcs_rst;
@@ -349,6 +363,8 @@ module eth10g (
     // misc: [0] qplllock [1] tx mmcm locked [3:2] tx_fsm_done B,A [5:4] rx_fsm_done B,A
     //       [7:6] txresetdone B,A [9:8] rxresetdone B,A [11:10] rx mmcm locked B,A
     //       [15:14] SFP A buffer-bypass phase alignment done RX, TX
+    //       note: the wizard's RX FSM drives RX_FSM_RESET_DONE = its PHALIGNMENT_DONE input, so [4] (A) is the RX
+    //       alignment done (= [15]) and [5] (B, buffered: PHALIGNMENT_DONE tied high in its init) reads 1
     wire [7:0]  st_a = st_s2[23:16];   // [0] block lock [1] high BER [2] rx_status [7:3] error count
     wire [7:0]  st_b = st_s2[31:24];
 
