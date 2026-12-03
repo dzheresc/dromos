@@ -5,7 +5,7 @@ proc probe {name} { return [lindex [get_hw_probes -of_objects [vio] -filter "NAM
 proc pv {name} { return [expr 0x[get_property INPUT_VALUE [probe $name]]] }
 proc bit {v n} { return [expr ($v >> $n) & 1] }
 
-# Drive a VIO output: set_ctl vio_rst 1 / vio_bitrev 1 / vio_rxpol 3 / vio_txpol 0
+# Drive a VIO output: set_ctl vio_rst 1 / vio_rxpol 3 / vio_txpol 0 (vio_bitrev has no effect since 0x00110004)
 proc set_ctl {name val} {
   set p [probe $name]
   set_property OUTPUT_VALUE_RADIX UNSIGNED $p

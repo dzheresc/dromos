@@ -6,7 +6,8 @@
 // payload (no loss, no duplicate, no corruption). Prints min / max / mean in ns per direction.
 //   defines: GT_MOD (wizard module), PPM (B's refclk offset, default 0), NFR (frames per direction, default 200),
 //            GBX (sync-gearbox wizard: TXSEQUENCE and gated PCS clocks),
-//            PCS_ONLY (no GT: serdes_tx -> serdes_rx wired directly, same clock: the PCS share of the latency)
+//            PCS_ONLY (no GT: serdes_tx -> serdes_rx wired directly, same clock: the PCS share of the latency),
+//            SERDES_PIPE (eth_phy_10g TX / RX_SERDES_PIPELINE, default 0 as qsfp10g.v since 0x0010000B; 1 = before)
 `timescale 1ps / 1ps
 `default_nettype none
 `ifndef GT_MOD
@@ -17,6 +18,9 @@
 `endif
 `ifndef NFR
 `define NFR 200
+`endif
+`ifndef SERDES_PIPE
+`define SERDES_PIPE 0
 `endif
 module tb_gtlat;
     localparam real PA = 10000.0;                       // A refclk period, ps
@@ -122,7 +126,7 @@ module tb_gtlat;
         rst_sync u_rxrst (.clk(rxclk[g]), .arst(~rx_done[g]), .rst(rx_rst));
         eth_phy_10g #(
             .DATA_WIDTH(64), .HDR_WIDTH(2), .BIT_REVERSE(1), .SCRAMBLER_DISABLE(0), .PRBS31_ENABLE(0),
-            .TX_SERDES_PIPELINE(1), .RX_SERDES_PIPELINE(1),
+            .TX_SERDES_PIPELINE(`SERDES_PIPE), .RX_SERDES_PIPELINE(`SERDES_PIPE),
             .BITSLIP_HIGH_CYCLES(1), .BITSLIP_LOW_CYCLES(8), .COUNT_125US(125000/6.4)
         ) u_phy (
             .rx_clk(rxclk[g]), .rx_rst(rx_rst), .tx_clk(txclk[g]), .tx_rst(tx_rst),

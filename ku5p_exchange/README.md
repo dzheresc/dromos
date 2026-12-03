@@ -148,7 +148,7 @@ the same way.
 Built on ku5p_10g (`rtl/top.v`, `qsfp10g.v`, `link_port.v`): PCIe endpoint, flash SPI and REBOOT
 unchanged (pcie_cq_pio.v, spi_regs.v, fpga_reboot.v are byte-identical to ku5p_pcie's), the 4 QSFP lanes
 with their MAC + ARP/ping/UDP-7 responders, the BAR0 map below 0xE00. ku5p_10g's latency generator is
-removed; 0xE00..0xFFC is the trading map above. VERSION 0x0010000A (0x00100009 + review-ll fixes: LL buffer-bypass reset, one CLR net per GT direction; 0x00100009 main 0x00100008 + the low-latency GTY lanes of tx-ex-gtll, see "GT lanes" below; 0x00100008 cut-through TX; 0x00100007 RX reset-window fix; 0x00100006 low-latency GTY lanes on tx-ex-gtll only; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
+removed; 0xE00..0xFFC is the trading map above. VERSION 0x0010000B (0x0010000A + PHY pipeline trim: eth_phy_10g TX / RX_SERDES_PIPELINE 0, one PCS clock less each way, about -12.4 ns per direction in tb_gtll; 0x0010000A 0x00100009 + review-ll fixes: LL buffer-bypass reset, one CLR net per GT direction; 0x00100009 main 0x00100008 + the low-latency GTY lanes of tx-ex-gtll, see "GT lanes" below; 0x00100008 cut-through TX; 0x00100007 RX reset-window fix; 0x00100006 low-latency GTY lanes on tx-ex-gtll only; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
 0x00100000 before the log DMA),
 MAGIC "EXCH".
 
@@ -166,7 +166,9 @@ so they close at 6.206 ns. The GT's RX USRCLK / USRCLK2 BUFG_GTs load only the G
 fabric's RX clock is a third /2 BUFG_GT on the same source with the same CLR (~rxpmaresetdone, PG182), so all
 three leave every PMA reset phase-aligned (UG572). TX takes its BUFGCE straight off TXUSRCLK2 (each USRCLK pair
 in a CLOCK_DELAY_GROUP, clock_groups.tcl).
-Latency, XGMII to XGMII per direction (sim, no cable): about 101 ns mean against 171.2 ns with the earlier
+Latency, XGMII to XGMII per direction (sim, no cable; the figures in this paragraph are from before 0x0010000B, which
+takes one SERDES pipeline register out of each direction: tb_gtll buf0 lane 1 88.955 .. 95.161 ns against 101.367 .. 107.573, the
+buffered lane 0 158.388 against 171.188 ns): about 101 ns mean against 171.2 ns with the earlier
 64B66B_ASYNC gearbox and TX / RX buffers (`sim/tb_gtlat.sv`; the PCS alone is 44.8 ns). It is not constant:
 within one lock a frame sees 0 or 1 extra gated cycle (6.2 ns) from where the 1-in-33 TX / RX pauses fall, and
 each PMA reset re-picks USRCLK2's phase against USRCLK (half-cycle, 3.1 ns steps) and the word / block alignment
