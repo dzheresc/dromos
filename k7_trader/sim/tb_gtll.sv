@@ -16,7 +16,7 @@
 //           LOCKED is held low for 30 us, so whatever the model does on its own, eth10g's TX MMCM watchdog
 //           (20 us without lock -> reset pulse) must fire; then the TX clocks relock and traffic resumes (checked:
 //           watchdog count, an MMCM reset seen, every frame). The TX clock continuity checks are off in this mode.
-//   Always: stale-done check on both ends' SFP A: while GTTXRESET / GTRXRESET is high or that direction's
+//   Always: GT-pin protocol of the manual alignment on both ends (gtx_bypass_chk.sv). Stale-done check on both ends' SFP A: while GTTXRESET / GTRXRESET is high or that direction's
 //   aligner is not in its done state (for 3 stable-clock cycles), its alignment done and FSM done must be 0.
 //   MUT_STALE (mutant): forces end 0's TX alignment done high from time 0: the stale-done check must fail.
 //   MUT_STALE2 (mutant, MODE 1): forces it high from the soft reset on: the check must fail during the reset.
@@ -217,6 +217,19 @@ module tb_gtll;
     initial force u0.u_gta.tx_phalign_done = 1'b1;
 `endif
 
+
+    // ---------------- GT-pin protocol of SFP A's manual alignment, both ends (gtx_bypass_chk.sv) ----------------
+`define BPCHK(U) \
+    gtx_bypass_chk #(.NAME(`"U SFP A`")) chk_``U ( \
+        .gttxreset(U.u_gta.gttxreset), .txdlysreset(U.u_gta.txdlysreset), .txdlysresetdone(U.u_gta.txdlysresetdone), \
+        .txphinit(U.u_gta.txphinit), .txphinitdone(U.u_gta.txphinitdone), .txphalign(U.u_gta.txphalign), \
+        .txphaligndone(U.u_gta.txphaligndone), .txdlyen(U.u_gta.txdlyen), .tx_done(U.u_gta.tx_phalign_done), \
+        .gtrxreset(U.u_gta.gtrxreset), .rxdlysreset(U.u_gta.rxdlysreset), .rxdlysresetdone(U.u_gta.rxdlysresetdone), \
+        .rxphalign(U.u_gta.rxphalign), .rxphaligndone(U.u_gta.rxphaligndone), .rxdlyen(U.u_gta.rxdlyen), \
+        .rx_done(U.u_gta.rx_phalign_done));
+    `BPCHK(u0)
+    `BPCHK(u1)
+
     // ---------------- MODE 2: end 1's SFP A RX restart and realignment during a pull ----------------
     integer rx_restarts = 0, rx_al_falls = 0, rx_al_rises = 0;
     reg     in_event = 1'b0;
@@ -312,7 +325,8 @@ module tb_gtll;
             if (pc_max > 13.0e3) err("end 0 TX PCS clock gap > 13 ns");
             if (mmcm_drops != 0) err("end 0 TX MMCM lost lock");
         end
-        $display("stale-done violations: %0d", stale);
+        $display("stale-done violations: %0d, GT-pin protocol violations: end 0 %0d, end 1 %0d", stale, chk_u0.errs, chk_u1.errs);
+        if (chk_u0.errs || chk_u1.errs) err("GT-pin protocol violations (gtx_bypass_chk)");
         if (errs == 0) $display("PASS tb_gtll MODE %0d", `MODE);
         else $display("FAIL tb_gtll MODE %0d: %0d errors", `MODE, errs);
         $finish;

@@ -10,7 +10,7 @@ W=gtll_${MODE:-0}${TAG:-}
 mkdir -p $W && cd $W
 R=../../rtl; E=../../rtl/verilog-ethernet; G=../../ip/gtx10g; L=../../ip/gtx10g_ll; M=../../ip/gtx10g_llm/gtx10g_llm/example_design
 D="-d MODE=${MODE:-0} -d PH=${PH:-2} -d NFR=${NFR:-60} -d PPM=${PPM:-0} -d PULL_US=${PULL_US:-40} ${XDEF:-}"
-$V/xvlog -sv $D ../tb_gtll.sv $R/eth10g.v $R/gearbox.v $R/rx_lock_wd.v \
+$V/xvlog -sv $D ../tb_gtll.sv ../gtx_bypass_chk.sv $R/eth10g.v $R/gearbox.v $R/rx_lock_wd.v \
   $E/eth_phy_10g.v $E/eth_phy_10g_tx.v $E/eth_phy_10g_rx.v $E/eth_phy_10g_tx_if.v $E/eth_phy_10g_rx_if.v \
   $E/eth_phy_10g_rx_ber_mon.v $E/eth_phy_10g_rx_frame_sync.v $E/eth_phy_10g_rx_watchdog.v \
   $E/xgmii_baser_enc_64.v $E/xgmii_baser_dec_64.v $E/lfsr.v \

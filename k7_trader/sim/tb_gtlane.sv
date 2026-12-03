@@ -83,7 +83,34 @@ module tb_gtlane;
             $display("%9.3f us: STALE RX: gtrxreset %b st %0d rst %b run %b done %b fsmdone %b rxfsm %h",
                 $realtime/1e6, u_lane.gtrxreset, u_lane.u_rxal.st, u_lane.rst_rx_al, u_lane.run_rx_al, rxal, rxfsm, rxst);
     end
-    initial begin #(64'd1_000_000 * `T_US); $display("END tx done %b rx done %b", txal, rxal); $finish; end
+    // GT-pin protocol (gtx_bypass_chk.sv) and the verdict
+    gtx_bypass_chk #(.NAME("lane")) u_chk (
+        .gttxreset(u_lane.gttxreset), .txdlysreset(u_lane.txdlysreset), .txdlysresetdone(u_lane.txdlysresetdone),
+        .txphinit(u_lane.txphinit), .txphinitdone(u_lane.txphinitdone), .txphalign(u_lane.txphalign),
+        .txphaligndone(u_lane.txphaligndone), .txdlyen(u_lane.txdlyen), .tx_done(txal),
+        .gtrxreset(u_lane.gtrxreset), .rxdlysreset(u_lane.rxdlysreset), .rxdlysresetdone(u_lane.rxdlysresetdone),
+        .rxphalign(u_lane.rxphalign), .rxphaligndone(u_lane.rxphaligndone), .rxdlyen(u_lane.rxdlyen), .rx_done(rxal));
+    integer ntx = 0, nrx = 0, nstale = 0;
+    always @(posedge txal) ntx = ntx + 1;
+    always @(posedge rxal) nrx = nrx + 1;
+    always @(posedge sys) if ((u_lane.gtrxreset || u_lane.u_rxal.st != 3'd6) && cr[1] && cr[0] && (rxal || rxfsm)) nstale = nstale + 1;
+`ifndef NAL
+`define NAL 1
+`endif
+    // mutants of the RX aligner (gtx_rx_phalign), forced from here: both must FAIL
+`ifdef MUT_A
+    initial force u_lane.u_rxal.s_rd = 3'b111;          // A: does not wait for RXDLYSRESETDONE
+`endif
+`ifdef MUT_B
+    initial begin force u_lane.u_rxal.s_rd = 3'b111; force u_lane.rxdlysreset = 1'b0; end   // B: no RXDLYSRESET
+`endif
+    initial begin #(64'd1_000_000 * `T_US);
+        $display("END tx done %b rx done %b, alignments TX %0d RX %0d, protocol errors %0d, stale-done %0d",
+            txal, rxal, ntx, nrx, u_chk.errs, nstale);
+        if (u_chk.errs == 0 && nstale == 0 && ntx >= `NAL && nrx >= `NAL) $display("PASS tb_gtlane");
+        else $display("FAIL tb_gtlane (need >= %0d alignments each, no protocol / stale-done errors)", `NAL);
+        $finish;
+    end
     // SOFT_US: soft resets of TX and RX every SOFT_US after the first alignment, to rerun both aligners
 `ifdef SOFT_US
     initial begin wait (txal && rxal); forever begin #(64'd1_000_000 * `SOFT_US); $display("SOFT RESET"); force u_lane.soft_reset_tx = 1'b1; force u_lane.soft_reset_rx = 1'b1; #(1_000_000); release u_lane.soft_reset_tx; release u_lane.soft_reset_rx; end end
