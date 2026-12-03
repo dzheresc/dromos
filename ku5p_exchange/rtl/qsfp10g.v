@@ -429,7 +429,7 @@ module gt_lane #(
 
     eth_phy_10g #(
         .DATA_WIDTH(64), .HDR_WIDTH(2), .BIT_REVERSE(1), .SCRAMBLER_DISABLE(0), .PRBS31_ENABLE(0),
-        .TX_SERDES_PIPELINE(1), .RX_SERDES_PIPELINE(1),
+        .TX_SERDES_PIPELINE(0), .RX_SERDES_PIPELINE(0),
         .BITSLIP_HIGH_CYCLES(1), .BITSLIP_LOW_CYCLES(8), .COUNT_125US(125000/6.4)
     ) u_phy (
         .rx_clk(rxclk), .rx_rst(rx_rst), .tx_clk(txclk), .tx_rst(tx_rst),
