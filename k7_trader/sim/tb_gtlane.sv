@@ -48,7 +48,11 @@ module tb_gtlane;
     reg  [63:0] x = 64'h0123_4567_89AB_CDEF;
     always @(posedge txusrclk2) x <= x ^ (x << 13) ^ (x >> 7) ^ (x << 17);
     wire txp, txn, rxresetdone, txresetdone, txfsm, rxfsm, txal, rxal;
+`ifdef DV0
+    reg  dv = 1'b0;        // never data_valid: the RX FSM restarts every 100 us
+`else
     reg  dv = 1'b1;
+`endif
     gtx_ll_lane u_lane (
         .sysclk(sys), .soft_reset_tx(por), .soft_reset_rx(por),
         .tx_fsm_reset_done(txfsm), .rx_fsm_reset_done(rxfsm), .data_valid(dv),
@@ -71,6 +75,14 @@ module tb_gtlane;
         $display("%9.3f us: txfsm %h rxfsm %h txal %h rxal %h | done tx %b rx %b | qpll %b txmmcm %b rxmmcm %b cdr %b | txphaligndone %b rxdlysresetdone %b rxphaligndone %b",
             $realtime/1e6, txst, rxst, tas, ras, txal, rxal, qplllock, tx_mmcm_locked, rx_mmcm_locked, u_lane.cdrlocked,
             u_lane.txphaligndone, u_lane.rxdlysresetdone, u_lane.rxphaligndone);
+    // stale-done check as tb_gtll, with every input printed
+    reg [2:0] cr = 0;
+    always @(posedge sys) begin
+        cr <= {cr[1:0], u_lane.gtrxreset || u_lane.u_rxal.st != 3'd6};
+        if ((u_lane.gtrxreset || u_lane.u_rxal.st != 3'd6) && cr[1] && cr[0] && (rxal || rxfsm))
+            $display("%9.3f us: STALE RX: gtrxreset %b st %0d rst %b run %b done %b fsmdone %b rxfsm %h",
+                $realtime/1e6, u_lane.gtrxreset, u_lane.u_rxal.st, u_lane.rst_rx_al, u_lane.run_rx_al, rxal, rxfsm, rxst);
+    end
     initial begin #(64'd1_000_000 * `T_US); $display("END tx done %b rx done %b", txal, rxal); $finish; end
     // SOFT_US: soft resets of TX and RX every SOFT_US after the first alignment, to rerun both aligners
 `ifdef SOFT_US

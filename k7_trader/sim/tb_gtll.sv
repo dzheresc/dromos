@@ -194,17 +194,20 @@ module tb_gtll;
     // ---------------- stale-done check (SFP A, both ends) ----------------
     // TX: GTTXRESET high or the TX aligner not in PHALIGN_DONE (4'b1000) -> tx_phalign_done and tx_fsm_done[0] low;
     // RX: GTRXRESET high or the RX aligner (gtx_rx_phalign) not in DONE (3'd6) -> rx_phalign_done and rx_fsm_done[0] low.
-    // The condition must hold 3 sys cycles (the dones are registered one or two cycles after it).
+    // The condition must hold for 3 consecutive sys-clock samples, the current one included (the dones are
+    // registered one or two cycles after it; at a done's rising edge the condition has just ended).
     integer stale = 0;
 `define STALECHK(U, SYS) \
     begin : stale_``U \
         reg [2:0] ct = 0, cr = 0; \
+        wire ctn = U.u_gta.gttxreset || U.u_gta.u_txal.tx_phalign_manual_state != 4'b1000; \
+        wire crn = U.u_gta.gtrxreset || U.u_gta.u_rxal.st != 3'd6; \
         always @(posedge SYS) begin \
-            ct <= {ct[1:0], U.u_gta.gttxreset || U.u_gta.u_txal.tx_phalign_manual_state != 4'b1000}; \
-            cr <= {cr[1:0], U.u_gta.gtrxreset || U.u_gta.u_rxal.st != 3'd6}; \
-            if (&ct && (U.u_gta.tx_phalign_done || U.tx_fsm_done[0])) begin \
+            ct <= {ct[1:0], ctn}; \
+            cr <= {cr[1:0], crn}; \
+            if (ctn && ct[1] && ct[0] && (U.u_gta.tx_phalign_done || U.tx_fsm_done[0])) begin \
                 stale = stale + 1; if (stale <= 5) err($sformatf("%m: TX done while reset / not aligned (align %b fsm %b)", U.u_gta.tx_phalign_done, U.tx_fsm_done[0])); end \
-            if (&cr && (U.u_gta.rx_phalign_done || U.rx_fsm_done[0])) begin \
+            if (crn && cr[1] && cr[0] && (U.u_gta.rx_phalign_done || U.rx_fsm_done[0])) begin \
                 stale = stale + 1; if (stale <= 5) err($sformatf("%m: RX done while reset / not aligned (align %b fsm %b)", U.u_gta.rx_phalign_done, U.rx_fsm_done[0])); end \
         end \
     end
