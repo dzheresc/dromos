@@ -8,7 +8,7 @@
 #   after place       MAXSKEW: every report_pulse_width -max_skew row >= 0 (build/maxskew_place.rpt).
 #   after route       CLOCK INTERACTION: no "unsafe" / "No Common" row (all crossings in async groups or
 #                     constrained).
-# Usage, pinned to node 1:
+# Usage, pinned to one NUMA node (node 1 shown; node 0: --cpunodebind=0 --membind=0):
 #   python3 build_gate.py && numactl --cpunodebind=1 --membind=1 /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch \
 #     -nojournal -log build_build.log -source build_gate.tcl
 #   then: grep -E '^(GATE|GT CLOCK|MAXSKEW CHECK|CLOCK INTERACTION|ERROR|BUILD DONE)' build_build.log

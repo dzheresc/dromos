@@ -71,7 +71,7 @@ clock). Sim (tb_gtcore): the RX bypass saves ~16 ns of the GT core's 73.6-75.8 n
   the GTX model has no jitter. Suspect: TXUSRCLK jitter against XCLK with no TX FIFO to absorb it. Experiments on
   branch tx-k7-gtll-txexp (verif-only images).
 - **IPs.** `ip/gtx10g` (SFP B) and `ip/gtx10g_ll` (SFP A: TX buffered, RX bypassed) are 1-lane wizard IPs
-  (`ip/mk_gtx10g_ll.tcl`; `ip/gtx10g_llm` is only for the TX experiment). The 1-lane wizard only offers auto phase
+  (`ip/mk_gtx10g_ll.tcl`; `ip/gtx10g_llm` is sim-only, for tb_gtcore BYP=2 and the TX experiment branch, not in the build). The 1-lane wizard only offers auto phase
   alignment, which the GTXE2 never completes (tb_gtcore). So `rtl/gtx_ll_lane.v` builds SFP A from the gtx10g_ll
   wizard's own pieces (GT wrapper, TX/RX startup FSMs: data_valid, the 100 us RX restart and the DFE hold are the
   wizard's, as rx_lock_wd expects) with `rtl/gtx_rx_phalign.v`, the manual single-lane RX alignment: the wizard's
