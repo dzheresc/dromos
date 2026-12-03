@@ -4,7 +4,7 @@
 // tx_pcs_clk_o; the bench times the XGMII TX start (/S/ on the gated TX PCS edge that presents it) to the XGMII RX
 // start on the far end's rx_pcs_clk_a, and checks every frame (no loss, duplicate or corruption).
 //   defines: PPM (B's refclk offset, default 0), NFR (frames per direction, default 200), STAGES (per-stage
-//   breakdown 0->1, scrambler off at both ends)
+//   breakdown 0->1)
 // status_vio is stubbed (all controls 0); the 10 ms power-on reset is shortened by forcing its counter.
 `timescale 1ps / 1ps
 `default_nettype none
@@ -122,59 +122,63 @@ module tb_gtlat;
 
 `ifdef STAGES
     // ---------------- per-stage breakdown, 0->1 (define STAGES) ----------------
-    // Scrambler off at both ends (defparam; the scrambler register stays, only its XOR goes), so the start block
-    // {preamble byte 0x55, type 0x78, sync 01} is visible in clear at every stage, raw GT words included. Each
-    // probe stamps the clock edge that samples the stage's output (its consumer's edge), and only counts a
-    // frame once the previous stage has seen it (q[k-1] ahead of q[k]). Word-level probes (gearbox word, GT
-    // RXDATA, rx_word) find the 18-bit pattern at any bit offset in {cur, prev}, stamped when it completes.
-    defparam u0.ch[0].u_phy.SCRAMBLER_DISABLE = 1;  defparam u0.ch[1].u_phy.SCRAMBLER_DISABLE = 1;
-    defparam u1.ch[0].u_phy.SCRAMBLER_DISABLE = 1;  defparam u1.ch[1].u_phy.SCRAMBLER_DISABLE = 1;
+    // The start block is found in clear at the encoder and descrambler outputs; in the scrambled stages between
+    // them by its own scrambled value, recorded at the scrambler register (40 bits: hdr + 38 data bits, at any bit
+    // offset in {cur, prev} for the word-level stages). (Turning the scrambler off does not work: idle blocks then
+    // have a second valid-looking sync header 2 bits in, and the far end block-locks there.) Each probe stamps
+    // the clock edge that samples the stage's output (its consumer's edge) and only counts a frame once the
+    // previous stage has seen it (q[k-1] ahead of q[k]).
     localparam integer NS = 11;
-    localparam [17:0] PAT = {8'h55, 8'h78, 2'b01};
     real sq [0:NS-1][$];
+    reg [39:0] pq [$];
     string sname [0:NS-1] = '{"XGMII TX (tb reg) ", "encoder reg       ", "scrambler reg     ", "TX SERDES pipe    ",
         "gearbox_tx word   ", "GT TXDATA->RXDATA ", "rx_word reg       ", "gearbox_rx blk    ", "RX SERDES pipe    ",
         "descrambler reg   ", "decoder reg (XGMII)"};
     function automatic bit armed(int k); return sq[k-1].size() > sq[k].size(); endfunction
-    function automatic bit has_pat(input [127:0] w);
+    function automatic bit has_pat(input [127:0] w, input [39:0] pt);
         has_pat = 1'b0;
-        for (int o = 0; o <= 110; o++) if (w[o +: 18] == PAT) has_pat = 1'b1;
+        for (int o = 0; o <= 88; o++) if (w[o +: 40] == pt) has_pat = 1'b1;
     endfunction
-    // 0: tb drives the start (stamp = the edge the encoder samples it, i.e. one tx_pcs_clk later than t_tx)
+    function automatic [39:0] pat(int k); return pq[sq[k].size()]; endfunction
     always @(posedge txclk[0]) if (ln[0].go && xtxc[0] == 8'h01 && xtxd[0][7:0] == 8'hFB) sq[0].push_back($realtime);
     wire [7:0]  e_d = u0.ch[0].u_phy.eth_phy_10g_tx_inst.xgmii_baser_enc_inst.encoded_tx_data_reg[7:0];
     wire [1:0]  e_h = u0.ch[0].u_phy.eth_phy_10g_tx_inst.xgmii_baser_enc_inst.encoded_tx_hdr_reg;
-    wire [7:0]  s_d = u0.ch[0].u_phy.eth_phy_10g_tx_inst.eth_phy_10g_tx_if_inst.serdes_tx_data_reg[7:0];
+    wire [63:0] s_d = u0.ch[0].u_phy.eth_phy_10g_tx_inst.eth_phy_10g_tx_if_inst.serdes_tx_data_reg;
     wire [1:0]  s_h = u0.ch[0].u_phy.eth_phy_10g_tx_inst.eth_phy_10g_tx_if_inst.serdes_tx_hdr_reg;
     wire [65:0] gb_in = u0.ch[0].u_gbtx.blk;
+    reg         st2_next = 1'b0;
     always @(posedge txclk[0]) begin
-        if (armed(1) && e_d == 8'h78 && e_h == 2'b01) sq[1].push_back($realtime);
-        if (armed(2) && s_d == 8'h78 && s_h == 2'b01) sq[2].push_back($realtime);
-        if (armed(3) && gb_in[17:0] == PAT) sq[3].push_back($realtime);
+        if (armed(1) && e_d == 8'h78 && e_h == 2'b01) begin sq[1].push_back($realtime); st2_next <= 1'b1; end
+        else st2_next <= 1'b0;
+        // the scrambler register takes the start block one PCS edge after the encoder register
+        if (st2_next) begin sq[2].push_back($realtime); pq.push_back({s_d[37:0], s_h}); end
+        if (armed(3) && gb_in[39:0] == pat(3)) sq[3].push_back($realtime);
     end
-    // gearbox word (TXUSRCLK2, the GT samples it)
     reg [63:0] gw_prev = 0;
     always @(posedge u0.txusrclk2) begin
         gw_prev <= u0.ch[0].u_gbtx.word;
-        if (armed(4) && has_pat({u0.ch[0].u_gbtx.word, gw_prev})) sq[4].push_back($realtime);
+        if (armed(4) && has_pat({u0.ch[0].u_gbtx.word, gw_prev}, pat(4))) sq[4].push_back($realtime);
     end
-    // far end: GT RXDATA (sampled into rx_word), rx_word (sampled by gearbox_rx), gearbox_rx blk + valid
     reg [63:0] rd_prev = 0, rw_prev = 0;
     always @(posedge u1.rxusrclk2[0]) begin
         rd_prev <= u1.rxdata0;  rw_prev <= u1.ch[0].rx_word;
-        if (armed(5) && has_pat({u1.rxdata0, rd_prev})) sq[5].push_back($realtime);
-        if (armed(6) && has_pat({u1.ch[0].rx_word, rw_prev})) sq[6].push_back($realtime);
+        if (armed(5) && has_pat({u1.rxdata0, rd_prev}, pat(5))) sq[5].push_back($realtime);
+        if (armed(6) && has_pat({u1.ch[0].rx_word, rw_prev}, pat(6))) sq[6].push_back($realtime);
     end
     wire [63:0] r_d = u1.ch[0].u_phy.eth_phy_10g_rx_inst.eth_phy_10g_rx_if_inst.serdes_rx_data_int;
     wire [1:0]  r_h = u1.ch[0].u_phy.eth_phy_10g_rx_inst.eth_phy_10g_rx_if_inst.serdes_rx_hdr_int;
     wire [63:0] d_d = u1.ch[0].u_phy.eth_phy_10g_rx_inst.eth_phy_10g_rx_if_inst.encoded_rx_data_reg;
     wire [1:0]  d_h = u1.ch[0].u_phy.eth_phy_10g_rx_inst.eth_phy_10g_rx_if_inst.encoded_rx_hdr_reg;
-    // gearbox_rx output is consumed on the gated PCS clock (BUFGCE on valid)
     always @(posedge rxclk[1]) begin
-        if (armed(7) && u1.ch[0].u_gbrx.blk[17:0] == PAT) sq[7].push_back($realtime);
-        if (armed(8) && r_d[15:0] == {8'h55, 8'h78} && r_h == 2'b01) sq[8].push_back($realtime);
-        if (armed(9) && d_d[15:0] == {8'h55, 8'h78} && d_h == 2'b01) sq[9].push_back($realtime);
+        if (armed(7) && u1.ch[0].u_gbrx.blk[39:0] == pat(7)) sq[7].push_back($realtime);
+        if (armed(8) && {r_d[37:0], r_h} == pat(8)) sq[8].push_back($realtime);
+        if (armed(9) && d_d[7:0] == 8'h78 && d_h == 2'b01) sq[9].push_back($realtime);
         if (armed(10) && xrxc[1] == 8'h01 && xrxd[1][7:0] == 8'hFB) sq[10].push_back($realtime);
+    end
+    initial forever begin #(64'd20_000_000);
+        $display("  hb %0.0f us: rcv %0d %0d, stage counts %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d", $realtime/1e6, rcv[1], rcv[0],
+            sq[0].size(), sq[1].size(), sq[2].size(), sq[3].size(), sq[4].size(), sq[5].size(), sq[6].size(), sq[7].size(),
+            sq[8].size(), sq[9].size(), sq[10].size());
     end
     task automatic stage_report;
         int n; real d, dmin, dmax, dsum, tot;
