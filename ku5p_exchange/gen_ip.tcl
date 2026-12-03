@@ -6,8 +6,9 @@
 # gty10g_full GTY wizard, 10GBASE-R preset: QPLL0 (COMMON) + one channel. QSFP lane 1 (X0Y12).
 # gty10g_ch   the same channel without COMMON, for QSFP lanes 2-4 (X0Y13..X0Y15), fed by gty10g_full's QPLL0.
 #   10.3125 Gb/s from the 100 MHz QSFP oscillator (MGTREFCLK0_227, K7/K6): QPLL0 fractional N = 103.125.
-#   Low-latency path (tx-ex-gtll, VERSION 0x00100006): 64B66B sync gearbox with a 4-byte internal width, TX and
-#   RX buffers bypassed (the wizard's buffer-bypass controllers in the core), RXUSRCLK from RXOUTCLKPMA (the
+#   Buffered lanes (gty10g_full, gty10g_ch): 64B66B_ASYNC gearbox, TX / RX buffers, 156.25 MHz user clocks.
+# gty10g_ll_ch: low-latency lanes (tx-ex-gtll, VERSION 0x00100006, qsfp10g GTLL_LANES, default lanes 1 and 2):
+#   64B66B sync gearbox with a 4-byte internal width, TX and RX buffers bypassed (the wizard's buffer-bypass controllers in the core), RXUSRCLK from RXOUTCLKPMA (the
 #   recovered clock). 64-bit user data: TXUSRCLK2 = RXUSRCLK2 = 161.13 MHz with one paused cycle in 33
 #   (TXSEQUENCE 32 / RXDATAVALID low); qsfp10g.v runs the PCS and MAC on BUFGCE-gated copies (156.25 M edges
 #   per second). sim/tb_gtlat.sv: 101 ns XGMII to XGMII per direction against 171 ns with the 64B66B_ASYNC
@@ -73,10 +74,7 @@ set cfg [list \
   CONFIG.TX_PLL_TYPE QPLL0 CONFIG.RX_PLL_TYPE QPLL0 \
   CONFIG.TX_QPLL_FRACN_NUMERATOR $fracn CONFIG.RX_QPLL_FRACN_NUMERATOR $fracn \
   CONFIG.TX_REFCLK_FREQUENCY $refclk CONFIG.RX_REFCLK_FREQUENCY $refclk \
-  CONFIG.TX_USER_DATA_WIDTH 64 CONFIG.TX_INT_DATA_WIDTH 32 \
-  CONFIG.RX_USER_DATA_WIDTH 64 CONFIG.RX_INT_DATA_WIDTH 32 \
-  CONFIG.TX_DATA_ENCODING 64B66B CONFIG.TX_BUFFER_MODE 0 CONFIG.TX_OUTCLK_SOURCE TXPROGDIVCLK \
-  CONFIG.RX_DATA_DECODING 64B66B CONFIG.RX_BUFFER_MODE 0 CONFIG.RX_OUTCLK_SOURCE RXOUTCLKPMA \
+  CONFIG.TX_USER_DATA_WIDTH 64 CONFIG.RX_USER_DATA_WIDTH 64 \
   CONFIG.RX_EQ_MODE DFE \
   CONFIG.SECONDARY_QPLL_ENABLE false \
   CONFIG.LOCATE_RESET_CONTROLLER CORE \
@@ -85,14 +83,20 @@ set cfg [list \
   CONFIG.FREERUN_FREQUENCY 100 \
   CONFIG.DISABLE_LOC_XDC 1 \
 ]
-foreach {name locate extra} {gty10g_full CORE {gtrefclk00_in qpll0lock_out qpll0outclk_out qpll0outrefclk_out}
-                             gty10g_ch EXAMPLE_DESIGN {}} {
+# buffered (the 64B66B_ASYNC gearbox, TX / RX buffers: the preset's) and low-latency (sync gearbox, buffers bypassed)
+set buffered [list CONFIG.TX_INT_DATA_WIDTH 64 CONFIG.RX_INT_DATA_WIDTH 64]
+set lowlat [list CONFIG.TX_INT_DATA_WIDTH 32 CONFIG.RX_INT_DATA_WIDTH 32 \
+  CONFIG.TX_DATA_ENCODING 64B66B CONFIG.TX_BUFFER_MODE 0 CONFIG.TX_OUTCLK_SOURCE TXPROGDIVCLK \
+  CONFIG.RX_DATA_DECODING 64B66B CONFIG.RX_BUFFER_MODE 0 CONFIG.RX_OUTCLK_SOURCE RXOUTCLKPMA]
+foreach {name locate extra mode} {gty10g_full CORE {gtrefclk00_in qpll0lock_out qpll0outclk_out qpll0outrefclk_out} buffered
+                                  gty10g_ch EXAMPLE_DESIGN {} buffered
+                                  gty10g_ll_ch EXAMPLE_DESIGN {} lowlat} {
   file delete -force $d/ip/$name
   create_ip -name gtwizard_ultrascale -vendor xilinx.com -library ip -module_name $name -dir $d/ip
   set ip [get_ips $name]
   set_property CONFIG.preset GTY-10GBASE-R $ip
   set_property -dict [list CONFIG.TX_QPLL_FRACN_NUMERATOR $fracn CONFIG.RX_QPLL_FRACN_NUMERATOR $fracn] $ip
-  set_property -dict $cfg $ip
+  set_property -dict [concat $cfg [set $mode]] $ip   ;# one dict: the wizard offers 64B66B only with TX and RX set together
   set_property -dict [list CONFIG.CHANNEL_ENABLE X0Y12 CONFIG.TX_MASTER_CHANNEL X0Y12 CONFIG.RX_MASTER_CHANNEL X0Y12 \
     CONFIG.LOCATE_COMMON $locate CONFIG.ENABLE_OPTIONAL_PORTS [concat $ports $extra]] $ip
   generate_target all $ip

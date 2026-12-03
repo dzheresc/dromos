@@ -4,12 +4,12 @@
 // B's refclk and freerun are offset by PPM. Every lane sends frames both ways all the time (frame index in the
 // payload); the checkers time XGMII TX /S/ to far-end XGMII RX /S/ and check every word.
 // Events, all on side B (verif's adversarial list, scratchpad verif-latbench-0Rhy/adversarial.txt):
-//   NWD   rx_lock_wd manual RX datapath resets of B lane 0 (the watchdog's reset path)          C4, C6
+//   NWD   rx_lock_wd manual RX datapath resets of B lane EVLANE (the watchdog's reset path)          C4, C6
 //   NALL  wizard reset_all of side B: QPLL0, both lanes, TX and RX, buffer-bypass alignment     C4, C6
-//   NPULL cable pulls of B lane 0's RX for PULL_US (RX input held at 0): the recovered RX clock    C5
+//   NPULL cable pulls of B lane EVLANE's RX for PULL_US (RX input held at 0): the recovered RX clock    C5
 //         stops / wanders; the scaled rx_lock_wd backstop (100 us here) must recover it
 // Rules: frames may be lost or cut only on a lane being disturbed, from the event until it has carried 20 good
-// frames again; anywhere else any loss, duplicate or bad word is an error (so a B lane 0 event must not touch
+// frames again; anywhere else any loss, duplicate or bad word is an error (so a B lane EVLANE event must not touch
 // lane 1, except reset_all). The latency of every frame is recorded per receiver lock episode (each block-lock rising
 // edge starts one) (C6), printed as min / max per episode. Within one lock the 1-in-33 TX / RX pauses add 0 or 1
 // gated cycle (6.206 ns) depending on where they fall, and each PMA reset re-picks USRCLK2's phase against USRCLK
@@ -17,13 +17,15 @@
 // <= 9.4 ns within a lock and <= 13 ns across locks (whole-UI steps from the new word / block alignment included).
 // Hard checks besides: TX gate, the cut-through FIFO, the PCS in reset at every user-clock CLR, and each lane's
 // fabric TX and RX USRCLK2 (third BUFG_GTs) in phase with the GT's own after every reset.
-//   defines: LANES (1 or 2, default 2), PPM (default 0), NWD, NALL, NPULL (default 0), PULL_US (default 150),
+//   defines: GTLL_MASK (lanes on the low-latency path, default 2'b10: lane 0 buffered and owning the QPLL, lane 1
+//            low latency, as qsfp10g's GTLL_LANES), EVLANE (the B lane the events hit, default 1),
+//            LANES (1 or 2, default 2), PPM (default 0), NWD, NALL, NPULL (default 0), PULL_US (default 150),
 //            FLEN (data words per frame, default 8), GAP (idle words between frames, default 40)
 // Also checked all the time, on every lane end:
 //   TX gate: the BUFGCE CE is low exactly over TXSEQUENCE 32 (at every USRCLK2 edge, whatever the reset order),
 //            and the word the PCS presents during the pause is still there on the next cycle (nothing lost).
 //   Cut-through RX FIFO (ex_core's xpm_fifo_async, lane RX clock -> core clock, same parameters): fed with the
-//            data words B lane 0 receives (the MAC tap's beats; the gated RXDATAVALID clock is its write clock),
+//            data words B lane EVLANE receives (the MAC tap's beats; the gated RXDATAVALID clock is its write clock),
 //            read on B's 156.25 MHz core clock (B's oscillator, so +/-PPM against the write side); every word
 //            must come out once, in order, with no overflow.
 `timescale 1ps / 1ps
@@ -46,6 +48,12 @@
 `ifndef PULL_US
 `define PULL_US 150
 `endif
+`ifndef GTLL_MASK
+`define GTLL_MASK 2
+`endif
+`ifndef EVLANE
+`define EVLANE 1
+`endif
 `ifndef FLEN
 `define FLEN 8
 `endif
@@ -54,6 +62,8 @@
 `endif
 module tb_gtll;
     localparam integer L = `LANES;
+    localparam [1:0]   M = `GTLL_MASK;
+    localparam integer EV = `EVLANE;
     localparam real PA = 10000.0, PB = 10000.0 * (1.0 + `PPM * 1e-6);
     reg ra = 0, rb = 0;
     always #(PA/2) ra = ~ra;
@@ -79,7 +89,7 @@ module tb_gtll;
             wire rx_in = (s == 1 && pull_b[n]) ? 1'b0 : txp[F];
             wire q0, q1, q2;
             initial begin xtxd[I] = 64'h0707070707070707; xtxc[I] = 8'hFF; end
-            gt_lane #(.FULL(n == 0), .WD_FR_HZ(1_000_000), .WD_BACKSTOP_MS(10)) u (   // backstop 100 us (freerun is 100 MHz)
+            gt_lane #(.FULL(n == 0), .LL(M[n]), .WD_FR_HZ(1_000_000), .WD_BACKSTOP_MS(10)) u (   // backstop 100 us (freerun is 100 MHz)
                 .freerun(s ? rb : ra), .refclk(s ? rb : ra), .reset_all(s ? rst_b : rst_a), .manual(s ? man_b[n] : 1'b0),
                 .qpll0lock_o(q0), .qpll0outclk_o(q1), .qpll0outrefclk_o(q2),
                 .qpll0lock_i(ql[s]), .qpll0outclk_i(qc[s]), .qpll0outrefclk_i(qr[s]),
@@ -160,7 +170,7 @@ module tb_gtll;
     // ---- TX gate: CE low exactly over sequence 32; the paused word is held into the next cycle
     integer gate_err = 0, gate_n = 0;
     generate for (n = 0; n < L; n = n + 1) begin : tg
-        for (s = 0; s < 2; s = s + 1) begin : sd
+        for (s = 0; s < 2; s = s + 1) if (M[n]) begin : sd
             reg [63:0] held; reg chk = 1'b0;
             always @(posedge lane[n].side[s].u.txf2) begin
                 #1;   // after the update
@@ -181,7 +191,7 @@ module tb_gtll;
     //      on that clock already in reset: rx_rst / tx_rst high when rxpmaresetdone / txpmaresetdone falls
     integer clr_err = 0, clr_n = 0;
     generate for (n = 0; n < L; n = n + 1) begin : cl
-        for (s = 0; s < 2; s = s + 1) begin : sd
+        for (s = 0; s < 2; s = s + 1) if (M[n]) begin : sd
             always @(negedge lane[n].side[s].u.rxpmad) if (go) begin
                 clr_n = clr_n + 1;
                 if (!lane[n].side[s].u.rx_rst) begin clr_err = clr_err + 1; $display("ERR lane %0d side %0d: RX BUFG_GT CLR with rx_rst low at %0.3f us", n, s, $realtime/1e6); end
@@ -197,7 +207,7 @@ module tb_gtll;
     //      rise on the same edge after every reset, never half a period (3.1 ns) apart (STA treats them as one clock)
     integer ph_err = 0, ph_n = 0;
     generate for (n = 0; n < L; n = n + 1) begin : pm
-        for (s = 0; s < 2; s = s + 1) begin : sd
+        for (s = 0; s < 2; s = s + 1) if (M[n]) begin : sd
             realtime t_g = 0, t_t = 0;
             always @(posedge lane[n].side[s].u.urx2) t_g = $realtime;
             always @(posedge lane[n].side[s].u.rxf2) if (lane[n].side[s].u.rxpmad && t_g > 0) begin : chk
@@ -219,7 +229,7 @@ module tb_gtll;
             end
         end
     end endgenerate
-    // ---- ex_core's cut-through RX FIFO on B lane 0 (receiver index 1)
+    // ---- ex_core's cut-through RX FIFO on B lane EVLANE (receiver index 2*EVLANE+1)
     reg core = 0;
     always #(PB * 0.32) core = ~core;           // 156.25 MHz from B's 100 MHz (x 12.5 / 8), half period 3.2 ns x (1 + PPM)
     reg  [31:0] ct_wcnt = 0, ct_rexp = 0;
@@ -229,7 +239,7 @@ module tb_gtll;
     wire [6:0]  ct_wc;
     // data words = the MAC tap's beats; not during the FIFO's write-reset busy (xpm protocol; note: ex_core
     // writes r_beat without looking at wr_rst_busy, which only matters for a frame right after a lane RX reset)
-    wire        ct_we = !rxrst[1] && !ct_wb && xrxc[1] == 8'h00;
+    wire        ct_we = !rxrst[2*EV+1] && !ct_wb && xrxc[2*EV+1] == 8'h00;
     xpm_fifo_async #(
         .FIFO_MEMORY_TYPE("distributed"), .FIFO_WRITE_DEPTH(64), .WRITE_DATA_WIDTH(139), .READ_DATA_WIDTH(139),
         .READ_MODE("fwft"), .FIFO_READ_LATENCY(0), .USE_ADV_FEATURES("0005"), .CDC_SYNC_STAGES(2),
@@ -237,21 +247,21 @@ module tb_gtll;
         .PROG_EMPTY_THRESH(5), .PROG_FULL_THRESH(10), .RD_DATA_COUNT_WIDTH(7), .WR_DATA_COUNT_WIDTH(7),
         .SIM_ASSERT_CHK(0), .WAKEUP_TIME(0)
     ) ct (
-        .wr_clk(rxclk[1]), .rst(rxrst[1]), .wr_en(ct_we), .din({107'd0, ct_wcnt}),
+        .wr_clk(rxclk[2*EV+1]), .rst(rxrst[2*EV+1]), .wr_en(ct_we), .din({107'd0, ct_wcnt}),
         .full(), .wr_rst_busy(ct_wb), .rd_clk(core), .rd_en(~ct_e & ~ct_rb), .dout(ct_q), .empty(ct_e), .rd_rst_busy(ct_rb),
         .sleep(1'b0), .injectsbiterr(1'b0), .injectdbiterr(1'b0), .overflow(ct_ovf), .prog_full(), .wr_data_count(ct_wc),
         .almost_full(), .wr_ack(), .underflow(), .prog_empty(), .almost_empty(), .data_valid(), .sbiterr(), .dbiterr(),
         .rd_data_count()
     );
-    always @(posedge rxclk[1]) begin
-        if (rxrst[1]) ct_wcnt <= 0; else if (ct_we) ct_wcnt <= ct_wcnt + 1;
+    always @(posedge rxclk[2*EV+1]) begin
+        if (rxrst[2*EV+1]) ct_wcnt <= 0; else if (ct_we) ct_wcnt <= ct_wcnt + 1;
         if (ct_ovf) begin ct_err = ct_err + 1; $display("ERR ct fifo overflow at %0.3f us", $realtime/1e6); end
-        if (!rxrst[1] && ct_wc > ct_max) ct_max = ct_wc;
+        if (!rxrst[2*EV+1] && ct_wc > ct_max) ct_max = ct_wc;
     end
     always @(posedge core) begin
         if (ct_rb) ct_rexp <= 0;
         else if (~ct_e) begin
-            if (ct_q[31:0] != ct_rexp && !dstb[1]) begin ct_err = ct_err + 1; if (ct_err < 10) $display("ERR ct fifo: got %0d want %0d at %0.3f us", ct_q[31:0], ct_rexp, $realtime/1e6); end
+            if (ct_q[31:0] != ct_rexp && !dstb[2*EV+1]) begin ct_err = ct_err + 1; if (ct_err < 10) $display("ERR ct fifo: got %0d want %0d at %0.3f us", ct_q[31:0], ct_rexp, $realtime/1e6); end
             ct_rexp <= ct_q[31:0] + 1; ct_n = ct_n + 1;
         end
     end
@@ -281,8 +291,8 @@ module tb_gtll;
         go = 1'b1;
         #(15_000_000);
         for (i = 0; i < `NWD; i = i + 1) begin
-            ep = ep + 1; disturb(0);
-            @(posedge rb) man_b[0] = 1'b1; repeat (4) @(posedge rb); man_b[0] = 1'b0;
+            ep = ep + 1; disturb(EV);
+            @(posedge rb) man_b[EV] = 1'b1; repeat (4) @(posedge rb); man_b[EV] = 1'b0;
             wait_good; #(3_000_000);
         end
         for (i = 0; i < `NALL; i = i + 1) begin
@@ -291,8 +301,8 @@ module tb_gtll;
             wait_good; #(3_000_000);
         end
         for (i = 0; i < `NPULL; i = i + 1) begin
-            ep = ep + 1; disturb(0);
-            pull_b[0] = 1'b1; #(`PULL_US * 1_000_000); pull_b[0] = 1'b0;
+            ep = ep + 1; disturb(EV);
+            pull_b[EV] = 1'b1; #(`PULL_US * 1_000_000); pull_b[EV] = 1'b0;
             wait_good; #(3_000_000);
         end
         go = 1'b0; #(2_000_000);
@@ -315,7 +325,7 @@ module tb_gtll;
             if (hi - lo > 13000.0) begin errs = errs + 1; $display("ERR lane %0d %s: spread over locks more than 13 ns", i/2, i % 2 ? "A->B" : "B->A"); end
         end
         $display("TX gate: %0d USRCLK2 edges checked, %0d errors", gate_n, gate_err);
-        $display("cut-through RX FIFO (B lane 0): %0d words read, max fill %0d of 64, %0d errors", ct_n, ct_max, ct_err);
+        $display("cut-through RX FIFO (B lane %0d): %0d words read, max fill %0d of 64, %0d errors", EV, ct_n, ct_max, ct_err);
         $display("user-clock CLR: %0d PMA resets after go, %0d with the PCS not in reset", clr_n, clr_err);
         $display("TX / RX fabric clock phase: %0d edges checked, %0d anti-phase", ph_n, ph_err);
         errs = errs + gate_err + ct_err + clr_err + ph_err;

@@ -1,8 +1,9 @@
 // 4 x 10GBASE-R on the KU5P board's QSFP28 cage (40G-to-4x10G breakout), license-free:
 //   GTY quad 227 from the GT wizard (gen_ip.tcl: gty10g_full = QPLL0 + lane 0, gty10g_ch = lanes 1-3),
 //   10.3125 Gb/s from the 100 MHz QSFP oscillator (QPLL0 fractional N = 103.125),
-//   GTY 64B66B sync gearbox with TX/RX buffer bypass (low latency, gt_lane below): 64-bit data + 2-bit header
-//   per edge of BUFGCE-gated 161.13 MHz user clocks (32 of 33 edges, 156.25 M per second) on TX and RX,
+//   per lane (GTLL_LANES, default lanes 1 and 2) either the low-latency GTY path (gt_lane LL: 64B66B sync gearbox,
+//   TX/RX buffer bypass, 64-bit data + 2-bit header per edge of BUFGCE-gated 161.13 MHz user clocks, 32 of 33
+//   edges = 156.25 M per second) or the buffered one (64B66B_ASYNC gearbox, TX/RX buffers, 156.25 MHz),
 //   open-source PCS eth_phy_10g from verilog-ethernet (MIT, rtl/verilog-ethernet), as in Corundum.
 //
 // Lane n = QSFP Tx/Rx(n+1) = GTY X0Y(12+n) = breakout end n+1 (schematic: Rx1 -> MGT227_RX0 ... ).
@@ -15,7 +16,11 @@
 // rates (sampled once a second, held stable between samples).
 `default_nettype none
 module qsfp10g #(
-    parameter integer CLK_HZ = 250_000_000
+    parameter integer CLK_HZ = 250_000_000,
+    // low-latency lanes (gt_lane LL: sync gearbox, buffer bypass, gated 161.13 MHz clocks), the rest buffered. Lane 0
+    // owns the QPLL and stays buffered. Default lanes 1 (K7 trader) and 2 (zlab client): all four low-latency lanes
+    // did not fit the clock routing (place_design 30-678, 58cc162).
+    parameter [3:0]   GTLL_LANES = 4'b0110
 ) (
     input  wire         clk,          // register clock (PCIe user_clk)
     input  wire         rst,
@@ -116,7 +121,7 @@ module qsfp10g #(
         wire [63:0] xgmii_rxd, xgmii_txd;
         wire [7:0]  xgmii_rxc, xgmii_txc;
         wire        bad_block, tx_rst, rx_rst;
-        gt_lane #(.FULL(g == 0)) u_lane (
+        gt_lane #(.FULL(g == 0), .LL(GTLL_LANES[g])) u_lane (
             .freerun(freerun), .refclk(refclk), .reset_all(reset_all), .manual(ctl_s2[1 + g]),
             .qpll0lock_o(ql_o[g]), .qpll0outclk_o(qc_o[g]), .qpll0outrefclk_o(qr_o[g]),
             .qpll0lock_i(qpll0lock), .qpll0outclk_i(qpll0outclk), .qpll0outrefclk_i(qpll0outrefclk),
@@ -244,7 +249,8 @@ endmodule
 //   rx_lock_wd: as before, its rx_dp_reset is the wizard's RX datapath reset (rxclk is the gated RX clock).
 `default_nettype none
 module gt_lane #(
-    parameter FULL = 1,                 // 1: gty10g_full (owns QPLL0), 0: gty10g_ch (uses lane 0's QPLL0)
+    parameter FULL = 1,                 // 1: gty10g_full (owns QPLL0), 0: a channel on lane 0's QPLL0
+    parameter LL   = 0,                 // 1: low latency (gty10g_ll_ch, needs FULL 0), 0: buffered (gty10g_full / gty10g_ch)
     parameter integer WD_FR_HZ = 100_000_000, WD_BACKSTOP_MS = 100, WD_QUAL_US = 10000  // rx_lock_wd (sim scales them)
 ) (
     input  wire        freerun, refclk, reset_all, manual,
@@ -275,37 +281,41 @@ module gt_lane #(
     wire        txpmad, rxpmad;           // PMA reset done: the user-clock BUFG_GTs are held cleared until then
     wire        bb_txd, bb_rxd, bb_txe, bb_rxe;
 
-    // TX sequence counter and the TX PCS clock gate (as k7_trader's gearbox_tx: ce low over sequence 32). As on RX, the
-    // fabric runs on its own /2 BUFG_GT of the TX source clock (same CE / CLR as the wizard's USRCLK pair, which then
-    // loads only the GT: GTYE4 Max Skew); seq drives TXSEQUENCE across to the GT's own TXUSRCLK2 (in phase).
-    BUFG_GT u_txf (.I(tx_src), .CE(1'b1), .CEMASK(1'b0), .CLR(~txpmad), .CLRMASK(1'b0), .DIV(3'd1), .O(txf2));
-    reg [5:0] seq = 6'd0;
+    reg [5:0] seq = 6'd0;                // TXSEQUENCE (low-latency lanes; 0 and unused on buffered ones)
     reg       tce = 1'b1;
-    always @(posedge txf2) begin
-        seq <= (seq == 6'd32) ? 6'd0 : seq + 6'd1;
-        tce <= (seq != 6'd31);
+    if (LL) begin : llck
+        // TX sequence counter and the TX PCS clock gate (as k7_trader's gearbox_tx: ce low over sequence 32). The
+        // fabric runs on its own /2 BUFG_GT of the TX source clock (same CE / CLR as the wizard's USRCLK pair, which
+        // then loads only the GT: GTYE4 Max Skew); seq drives TXSEQUENCE across to the GT's own TXUSRCLK2 (in phase).
+        BUFG_GT u_txf (.I(tx_src), .CE(1'b1), .CEMASK(1'b0), .CLR(~txpmad), .CLRMASK(1'b0), .DIV(3'd1), .O(txf2));
+        always @(posedge txf2) begin
+            seq <= (seq == 6'd32) ? 6'd0 : seq + 6'd1;
+            tce <= (seq != 6'd31);
+        end
+        BUFGCE u_txg (.I(txf2), .CE(tce), .O(txclk));
+        // RX: the GT's RXUSRCLK / RXUSRCLK2 BUFG_GTs (in the wizard) load only the GT, so the pair stays skew-matched;
+        // the fabric gets its own /2 BUFG_GT on the same source with the same CE (1) and CLR (~rxpmaresetdone, also
+        // the wizard's), so all three leave reset phase-aligned (UG572 BUFG_GT_SYNC) after every PMA reset. A BUFGCE
+        // straight off RXUSRCLK2 pulled that net across the die (BUFGCEs are only in the IO column).
+        BUFG_GT u_rxf (.I(rx_src), .CE(1'b1), .CEMASK(1'b0), .CLR(~rxpmad), .CLRMASK(1'b0), .DIV(3'd1), .O(rxf2));
+        BUFGCE u_rxg (.I(rxf2), .CE(rxdatavalid[0]), .O(rxclk));
+    end else begin : bfck
+        // buffered: 64B66B_ASYNC gearbox, 156.25 MHz user clocks, the PCS straight on them (as before 0x00100006)
+        assign txclk = utx2; assign rxclk = urx2; assign txf2 = 1'b0; assign rxf2 = 1'b0;
+        assign bb_txd = 1'b1; assign bb_rxd = 1'b1; assign bb_txe = 1'b0; assign bb_rxe = 1'b0;
     end
-    BUFGCE u_txg (.I(txf2), .CE(tce), .O(txclk));
-    // RX: the GT's RXUSRCLK / RXUSRCLK2 BUFG_GTs (in the wizard) load only the GT, so the pair stays skew-matched
-    // (GTYE4 Max Skew); the fabric gets its own /2 BUFG_GT on the same source with the same CE (1) and CLR
-    // (~rxpmaresetdone, also the wizard's), so all three leave reset phase-aligned (UG572 BUFG_GT_SYNC) after
-    // every PMA reset. A BUFGCE straight off RXUSRCLK2 pulled that net across the die (BUFGCEs are only in the
-    // IO column) and broke the pair's skew on lanes 1 and 3.
-    BUFG_GT u_rxf (.I(rx_src), .CE(1'b1), .CEMASK(1'b0), .CLR(~rxpmad), .CLRMASK(1'b0), .DIV(3'd1), .O(rxf2));
-    BUFGCE u_rxg (.I(rxf2), .CE(rxdatavalid[0]), .O(rxclk));
 
+    if (FULL && LL) begin : bad
+        initial $fatal(1, "gt_lane: a low-latency lane cannot own the QPLL (no gty10g_ll_full); lane 0 must be buffered");
+    end
     if (FULL) begin : full
         gty10g_full u_gt (
-            .gtwiz_userclk_tx_reset_in(~txpmad),
-            .gtwiz_userclk_tx_srcclk_out(tx_src), .gtwiz_userclk_tx_usrclk_out(),
+            .gtwiz_userclk_tx_reset_in(1'b0),
+            .gtwiz_userclk_tx_srcclk_out(), .gtwiz_userclk_tx_usrclk_out(),
             .gtwiz_userclk_tx_usrclk2_out(utx2), .gtwiz_userclk_tx_active_out(tx_active),
-            .gtwiz_userclk_rx_reset_in(~rxpmad),
-            .gtwiz_userclk_rx_srcclk_out(rx_src), .gtwiz_userclk_rx_usrclk_out(),
+            .gtwiz_userclk_rx_reset_in(1'b0),
+            .gtwiz_userclk_rx_srcclk_out(), .gtwiz_userclk_rx_usrclk_out(),
             .gtwiz_userclk_rx_usrclk2_out(urx2), .gtwiz_userclk_rx_active_out(rx_active),
-            .gtwiz_buffbypass_tx_reset_in(1'b0), .gtwiz_buffbypass_tx_start_user_in(1'b0),
-            .gtwiz_buffbypass_tx_done_out(bb_txd), .gtwiz_buffbypass_tx_error_out(bb_txe),
-            .gtwiz_buffbypass_rx_reset_in(1'b0), .gtwiz_buffbypass_rx_start_user_in(1'b0),
-            .gtwiz_buffbypass_rx_done_out(bb_rxd), .gtwiz_buffbypass_rx_error_out(bb_rxe),
             .gtwiz_reset_clk_freerun_in(freerun),
             .gtwiz_reset_all_in(reset_all),
             .gtwiz_reset_tx_pll_and_datapath_in(1'b0), .gtwiz_reset_tx_datapath_in(1'b0),
@@ -318,16 +328,45 @@ module gt_lane #(
             .gtyrxn_in(rx_n), .gtyrxp_in(rx_p),
             .loopback_in(loopback), .rxgearboxslip_in(rxslip), .rxpolarity_in(rxpol),
             .txdiffctrl_in(tx_diff), .txheader_in({4'd0, phy_tx_hdr}), .txpolarity_in(txpol),
-            .txpostcursor_in(5'd0), .txprecursor_in(5'd0), .txsequence_in({1'b0, seq}),
+            .txpostcursor_in(5'd0), .txprecursor_in(5'd0), .txsequence_in(7'd0),
             .gtpowergood_out(pgood), .gtytxn_out(tx_n), .gtytxp_out(tx_p),
             .rxbufstatus_out(), .rxcdrlock_out(cdrlock),
             .rxdatavalid_out(rxdatavalid), .rxheader_out(rxheader), .rxheadervalid_out(rxheadervalid),
-            .rxpmaresetdone_out(rxpmad), .rxstartofseq_out(),
+            .rxpmaresetdone_out(rxpmad), .rxprgdivresetdone_out(), .rxstartofseq_out(),
             .txbufstatus_out(), .txpmaresetdone_out(txpmad), .txprgdivresetdone_out()
         );
-    end else begin : ch
+    end else if (!LL) begin : ch
         assign qpll0lock_o = 1'b0; assign qpll0outclk_o = 1'b0; assign qpll0outrefclk_o = 1'b0;
         gty10g_ch u_gt (
+            .gtwiz_userclk_tx_reset_in(1'b0),
+            .gtwiz_userclk_tx_srcclk_out(), .gtwiz_userclk_tx_usrclk_out(),
+            .gtwiz_userclk_tx_usrclk2_out(utx2), .gtwiz_userclk_tx_active_out(tx_active),
+            .gtwiz_userclk_rx_reset_in(1'b0),
+            .gtwiz_userclk_rx_srcclk_out(), .gtwiz_userclk_rx_usrclk_out(),
+            .gtwiz_userclk_rx_usrclk2_out(urx2), .gtwiz_userclk_rx_active_out(rx_active),
+            .gtwiz_reset_clk_freerun_in(freerun),
+            .gtwiz_reset_all_in(reset_all),
+            .gtwiz_reset_tx_pll_and_datapath_in(1'b0), .gtwiz_reset_tx_datapath_in(1'b0),
+            .gtwiz_reset_rx_pll_and_datapath_in(1'b0), .gtwiz_reset_rx_datapath_in(rx_dp_reset),
+            .gtwiz_reset_qpll0lock_in(qpll0lock_i), .gtwiz_reset_qpll0reset_out(),
+            .gtwiz_reset_rx_cdr_stable_out(),
+            .gtwiz_reset_tx_done_out(tx_done), .gtwiz_reset_rx_done_out(rx_done),
+            .gtwiz_userdata_tx_in(txdata), .gtwiz_userdata_rx_out(rxdata),
+            .qpll0clk_in(qpll0outclk_i), .qpll0refclk_in(qpll0outrefclk_i),
+            .qpll1clk_in(1'b0), .qpll1refclk_in(1'b0),
+            .gtyrxn_in(rx_n), .gtyrxp_in(rx_p),
+            .loopback_in(loopback), .rxgearboxslip_in(rxslip), .rxpolarity_in(rxpol),
+            .txdiffctrl_in(tx_diff), .txheader_in({4'd0, phy_tx_hdr}), .txpolarity_in(txpol),
+            .txpostcursor_in(5'd0), .txprecursor_in(5'd0), .txsequence_in(7'd0),
+            .gtpowergood_out(pgood), .gtytxn_out(tx_n), .gtytxp_out(tx_p),
+            .rxbufstatus_out(), .rxcdrlock_out(cdrlock),
+            .rxdatavalid_out(rxdatavalid), .rxheader_out(rxheader), .rxheadervalid_out(rxheadervalid),
+            .rxpmaresetdone_out(rxpmad), .rxprgdivresetdone_out(), .rxstartofseq_out(),
+            .txbufstatus_out(), .txpmaresetdone_out(txpmad), .txprgdivresetdone_out()
+        );
+    end else begin : chll
+        assign qpll0lock_o = 1'b0; assign qpll0outclk_o = 1'b0; assign qpll0outrefclk_o = 1'b0;
+        gty10g_ll_ch u_gt (
             .gtwiz_userclk_tx_reset_in(~txpmad),
             .gtwiz_userclk_tx_srcclk_out(tx_src), .gtwiz_userclk_tx_usrclk_out(),
             .gtwiz_userclk_tx_usrclk2_out(utx2), .gtwiz_userclk_tx_active_out(tx_active),
@@ -363,10 +402,12 @@ module gt_lane #(
     // PCS resets: held until the wizard's reset and its buffer-bypass alignment are both done
     rst_sync u_txrst (.clk(txclk), .arst(~(tx_done & bb_txd)), .rst(tx_rst));
     rst_sync u_rxrst (.clk(rxclk), .arst(~(rx_done & bb_rxd)), .rst(rx_rst));
+    // bb_err: low-latency lanes: a TX / RX buffer-bypass alignment error; buffered lanes: the async gearbox dropped
+    // RXDATAVALID (it should never; the pre-0x00100006 QSTAT [31:28] meaning)
     (* ASYNC_REG = "TRUE" *) reg [1:0] bbe_s = 2'b00;
     always @(posedge rxclk) begin
         bbe_s <= {bbe_s[0], bb_txe | bb_rxe};
-        if (rx_rst) bb_err <= 1'b0; else if (bbe_s[1]) bb_err <= 1'b1;
+        if (rx_rst) bb_err <= 1'b0; else if (LL ? bbe_s[1] : ~rxdatavalid[0]) bb_err <= 1'b1;
     end
 
     rx_lock_wd #(.FR_HZ(WD_FR_HZ), .BACKSTOP_MS(WD_BACKSTOP_MS), .QUAL_US(WD_QUAL_US)) u_wd (
