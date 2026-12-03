@@ -46,7 +46,9 @@ source $d/eth_cdc.tcl
 source $d/rate_cdc.tcl
 opt_design
 # low-latency GT lanes: USRCLK / USRCLK2 / fabric /2 BUFG_GTs share one CLR net per direction (else error)
+set d_keep $d
 source $d/gt_clr_check.tcl
+if {$d ne $d_keep} { error "build.tcl: \$d changed by gt_clr_check.tcl: $d" }
 place_design
 phys_opt_design
 route_design

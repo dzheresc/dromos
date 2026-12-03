@@ -15,6 +15,17 @@
 //   frames: every aux frame and every reply exact, no aborts.
 // Phase 5 (review-dromos): 3000 frames with random writer stalls (1..60 cycles at any beat): every frame
 //   arrives exact or bad, bad = aborts, only stalled frames go bad.
+// Phase 6 (+P6=n lane resets, default 60; review-ll / lead, tx-ex-gtllm): the lane TX reset (lane_txrst: the gate,
+//   the lane FIFO's read side, the MAC) asserted inside a frame, with the lane TX clock stopping while it is high
+//   and restarting before the release, as on a low-latency lane at reset_all (BUFG_GT CLR = ~txpmaresetdone). Half
+//   of them in the pre-fix pattern (34107f5: released 2 lane cycles at reset done, then high again for up to 400
+//   cycles, the buffer-bypass alignment). The writer (core clock) is not reset and keeps writing the frame. The
+//   frame hit (and the one before it, possibly still in the MAC) may be lost or arrive bad, never good; no other
+//   frame may be lost; no good frame may carry a headless tail (any good frame not of the k pattern fails); the
+//   frame after each reset must arrive good; nothing stuck. The peer RX MAC is not reset with the lane.
+//   Seen: the frame in the MAC at the reset goes out cut (the peer gets a bad frame), the hit frame's tail is dropped
+//   by the lane FIFO (its write side drops a frame cut by the read side's reset), and the gate does not abort
+//   (it is in reset itself), so CNT_TX_ABORT does not count lane resets. +TR6 traces phase 6.
 `timescale 1ns/1ps
 module tb_cttx;
     integer mode = 0, nfr = 1500;
@@ -30,7 +41,9 @@ module tb_cttx;
     // gated clock (mode 3): every 33rd edge held, enable changes while raw is low (glitch-free)
     integer gc = 0;  reg gen = 1'b1;
     always @(negedge raw) begin gc = (gc == 32) ? 0 : gc + 1; gen <= (mode < 3) || (gc != 32); end
-    wire lclk = raw & gen;
+    reg ren = 1'b1;                       // phase 6: the lane clock stops (ren changes while raw is low)
+    wire lclk = raw & gen & ren;
+    reg prst = 1'b1;                      // the peer RX MAC's own reset (not the lane's)
 
     reg crst = 1, lrst = 1;
     // ---------------- writer (core clock) ----------------
@@ -99,7 +112,7 @@ module tb_cttx;
         .r_tdata(), .r_tkeep(), .r_beat(), .r_tlast(), .r_tuser(), .r_tfirst(),
         .ts_clk(cclk), .ts_cyc(64'd0), .r_ts());
     wire [63:0] pd;  wire [7:0] pk;  wire pv, pl, pu;
-    axis_xgmii_rx_64 prx (.clk(lclk), .rst(lrst), .xgmii_rxd(txd), .xgmii_rxc(txc),
+    axis_xgmii_rx_64 prx (.clk(lclk), .rst(prst), .xgmii_rxd(txd), .xgmii_rxc(txc),
         .m_axis_tdata(pd), .m_axis_tkeep(pk), .m_axis_tvalid(pv), .m_axis_tlast(pl), .m_axis_tuser(pu),
         .ptp_ts(96'd0), .cfg_rx_enable(1'b1), .start_packet(), .error_bad_frame(), .error_bad_fcs());
 
@@ -120,17 +133,41 @@ module tb_cttx;
         end
     endfunction
     integer stall_k = -1, rst_k = -1, rstall = 0, nstalled = 0, st_at = 0, st_len = 0;     // the frame the writer stalls in / is reset in
+    // phase 6: lane TX resets with the lane clock stopping
+    reg     hit [int];                    // frames a lane reset hit
+    reg     rxgood [int];                 // frames that arrived good
+    integer p6 = 0, n6 = 0, n6dbl = 0, l6busy = 0, k0 = 0;
+    task lane_reset(input integer dbl);
+        begin
+            l6busy = 1;
+            if ($test$plusargs("TR6")) $display("TR6 %0t lane reset (dbl %0d) in frame being written", $time, dbl);
+            @(negedge raw) lrst <= 1'b1;  repeat ($urandom_range(0, 3)) @(posedge raw);
+            @(negedge raw) ren <= 1'b0;  repeat ($urandom_range(1, 300)) @(posedge raw);
+            @(negedge raw) ren <= 1'b1;
+            repeat ($urandom_range(3, 40)) @(posedge lclk);
+            lrst <= 1'b0;
+            if (dbl) begin                // the pre-fix pattern: out of reset 2 cycles, then the alignment
+                n6dbl = n6dbl + 1;
+                repeat (2) @(posedge lclk);  lrst <= 1'b1;
+                repeat ($urandom_range(20, 400)) @(posedge lclk);  lrst <= 1'b0;
+            end
+            if ($test$plusargs("TR6")) $display("TR6 %0t lane reset done", $time);
+            l6busy = 0;
+        end
+    endtask
     task write_frame(input integer k);
         integer i, j, len, b;  reg [63:0] w;  reg [7:0] kk;
         begin
             len = 58 + 32 * nmsg(k);
             st_len = (rstall && $urandom_range(0, 3) == 0) ? ($urandom_range(0, 1) ? $urandom_range(1, 4) : $urandom_range(5, 60)) : 0;  st_at = $urandom_range(1, len / 8);
+            if (p6 && hit.exists(k)) st_at = $urandom_range(0, (len - 1) / 8);   // any beat but after the last
             if (st_len > 0) nstalled = nstalled + 1;
             for (i = 0; i < len; i = i + 8) begin
                 w = 0;  kk = 0;
                 for (j = 0; j < 8; j = j + 1) if (i + j < len) begin w[8*j +: 8] = fbyte(k, i + j); kk[j] = 1'b1; end
                 if (k == stall_k && i == 64) begin wv <= 1'b0; repeat (40) @(posedge cclk); end
                 if (rstall && st_len > 0 && i == 8 * st_at) begin wv <= 1'b0; repeat (st_len) @(posedge cclk); end
+                if (p6 && hit.exists(k) && i == 8 * st_at) fork lane_reset(((k - k0) / 10) >= n6 / 2); join_none
                 if (k == rst_k && i == 64) begin
                     wv <= 1'b0;  crst <= 1'b1;  repeat (8) @(posedge cclk);  crst <= 1'b0;  repeat (8) @(posedge cclk);
                     i = len;                                     // the rest of this frame is gone
@@ -150,13 +187,15 @@ module tb_cttx;
         integer j, i, k, len, bad;
         for (j = 0; j < 8; j = j + 1) if (pk[j]) begin pb[plen] = pd[8*j +: 8]; plen = plen + 1; end
         if (pl) begin
+            if (p6 && $test$plusargs("TR6")) $display("TR6 %0t peer frame len %0d tuser %b k %0d", $time, plen, pu, {pb[18], pb[19]});
             if (pb[0] !== 8'h24) begin if (pu) nrepbad = nrepbad + 1; else nrep = nrep + 1; end
             else if (pu) begin nbad = nbad + 1; end
             else begin
                 k = {pb[18], pb[19]};  len = 58 + 32 * nmsg(k);  bad = (plen != len);
                 for (i = 0; i < plen && !bad; i = i + 1) if (pb[i] !== fbyte(k, i)) bad = 1;
                 if (bad) begin err = err + 1; if (err < 5) $display("FAIL good-FCS frame %0d wrong (len %0d, want %0d)", k, plen, len); end
-                if (k == stall_k || k == rst_k) begin err = err + 1; $display("FAIL frame %0d arrived good after a stall/reset", k); end
+                if (k == stall_k || k == rst_k || hit.exists(k)) begin err = err + 1; $display("FAIL frame %0d arrived good after a stall/reset", k); end
+                rxgood[k] = 1'b1;
                 if (k <= last_k) begin err = err + 1; if (err < 5) $display("FAIL frame %0d after %0d", k, last_k); end
                 last_k = k;  ngood = ngood + 1;
             end
@@ -164,9 +203,9 @@ module tb_cttx;
         end
     end
 
-    integer k, g, n1, a1;
+    integer k, g, n1, a1, i6, g6;
     initial begin
-        repeat (20) @(posedge cclk);  crst = 0;  lrst = 0;
+        repeat (20) @(posedge cclk);  crst = 0;  lrst = 0;  prst = 0;
         repeat (200) @(posedge cclk);
         // phase 1
         for (k = 0; k < nfr; k = k + 1) begin
@@ -201,6 +240,29 @@ module tb_cttx;
         rstall = 0;  repeat (4000) @(posedge cclk);
         $display("mode %0d phase 5 (random stalls): %0d frames, %0d stalled; %0d good, %0d bad, %0d aborts", mode, 3000, nstalled, ngood - n1, nbad - g, naborts - a1);
         if ((ngood - n1) + (nbad - g) != 3000 || (nbad - g) != (naborts - a1) || (nbad - g) > nstalled) begin err = err + 1; $display("FAIL phase 5"); end
+        // phase 6: lane TX resets inside frames, the lane clock stopping while the reset is high
+        if (!$value$plusargs("P6=%d", n6)) n6 = 60;
+        n1 = ngood;  a1 = naborts;  g = nbad;  p6 = 1;  i6 = nrep;
+        k0 = nfr + 4516;
+        for (k = k0; k < k0 + 10 * n6; k = k + 1) begin
+            if (k % 10 == 5) hit[k] = 1'b1;
+            write_frame(k);
+            if (hit.exists(k)) wait (l6busy == 0);
+            if ($urandom_range(0, 2)) repeat ($urandom_range(1, 30)) @(posedge cclk);
+        end
+        p6 = 0;  repeat (4000) @(posedge cclk);
+        // every frame but the hit ones and the one before each must have arrived good
+        g6 = 0;
+        for (k = k0; k < k0 + 10 * n6; k = k + 1)
+            if (!rxgood.exists(k) && !hit.exists(k) && !hit.exists(k + 1)) begin
+                g6 = g6 + 1;  if (g6 < 5) $display("FAIL phase 6: frame %0d lost", k);
+            end
+        for (k = k0; k < k0 + 10 * n6 - 1; k = k + 1) if (hit.exists(k) && !rxgood.exists(k + 1)) begin
+            g6 = g6 + 1;  if (g6 < 5) $display("FAIL phase 6: frame %0d after the reset not good", k + 1);
+        end
+        $display("mode %0d phase 6 (lane TX resets, lane clock stopped while in reset): %0d resets (%0d in the pre-fix double pattern), %0d frames: %0d good, %0d bad, %0d aborts, %0d lost/late errors, %0d good non-pattern frames",
+                 mode, n6, n6dbl, 10 * n6, ngood - n1, nbad - g, naborts - a1, g6, nrep - i6);
+        if (g6 != 0 || nrep != i6) begin err = err + 1; $display("FAIL phase 6"); end
         if (err == 0) $display("PASS cttx mode %0d: %0d frames exact, stall and reset frames sent as bad frames", mode, ngood);
         else $display("FAIL cttx mode %0d: %0d errors", mode, err);
         $finish;
