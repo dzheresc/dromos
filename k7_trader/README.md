@@ -62,6 +62,30 @@ SFP A TX <- MAC <- TX mux (orders first, whole frames) <- tr_tx <- kill gate <- 
 (32 of 33 edges, 156.25 M edges per second). Timing closes at 6.206 ns, so the HLS core targets
 6.2 ns. The protocol clock counts gated edges: `ns = cycles * 32 / 5`, truncated.
 
+**SFP A low-latency GT path (0x00110003, branch tx-k7-gtll).** SFP A's GTX runs with its TX and RX buffers
+bypassed; SFP B is buffered as before. Measured in sim (tb_gtll, XGMII start to far-end XGMII start, both ends
+this design): 134.2 ns per direction against 155.3 / 156.2 buffered (tb_gtlat), **-21 to -22 ns** per pass through a
+K7 TX + RX; GT core alone 52.2 vs 73.6-75.8 ns (tb_gtcore: TX -6..8, RX -16). Only with TRADER_PORT=A (the default):
+the trader on SFP B keeps the buffered path.
+- **IPs.** `ip/gtx10g` (SFP B) and `ip/gtx10g_ll` (SFP A) are 1-lane wizard IPs, made from the old 2-lane one by
+  `ip/mk_gtx10g_ll.tcl`. The 1-lane wizard only offers auto phase alignment, which the GTXE2 never completes
+  (TXPHALIGNDONE stays low after TXDLYSRESETDONE, tb_gtcore); the 2-lane wizard forces one multi-lane manual group,
+  wrong for two independent RX clocks. So `rtl/gtx_ll_lane.v` builds SFP A from the gtx10g_ll wizard's own pieces
+  (GT wrapper, TX/RX startup FSMs: data_valid, the 100 us RX restart and the DFE hold are the wizard's, as
+  rx_lock_wd expects) with `rtl/gtx_phalign.v`, the single-lane manual alignment (UG476: DLYSRESET, TX PHINIT,
+  PHALIGN, DLYEN), run by the startup FSMs after every TX / RX reset.
+- **Clocks.** TXUSRCLK / TXUSRCLK2 (and so the TX PCS clock, the trader's) come from SFP A's TXOUTCLK
+  (TXPLLREFCLK_DIV1 = the 156.25 MHz reference out of the GT) through a BUFG and the TX MMCM: the TX delay aligner
+  closes its loop through that path (from the reference clock pin directly it never completes). SFP B's buffered TX
+  uses the same clocks. The MMCM is reset by por, and by SFP A's TX startup FSM only until its first TX bring-up:
+  after that the TX clocks never stop short of por (a soft reset of the GTs, QPLL included, keeps TXOUTCLK
+  running: tb_gtll MODE 1). The gtx10g_ll IP's XDC is scoped to the wizard's top level, which is not used: its
+  clocks (`sfp_a_txoutclk`, `sfp_a_rxoutclk`) and synchroniser false paths are in top.xdc. `build_gate.py` checks
+  the clock structure after opt_design, Max Skew after place and clock interactions after route.
+- **Latency is not constant.** Within one lock it moves by one gated PCS cycle (as before) plus up to ~0.5 ns of
+  delay-aligner wander (tb_gtll bound 7.0 ns); across locks by the new alignment. ETH_STAT (0x020) [15:14]
+  = SFP A alignment done {RX, TX}.
+
 **GT RX lock recovery (`rtl/rx_lock_wd.v`, one per cage in `rtl/eth10g.v`).**
 - **What the wizard already does.** The GT wizard's RX startup FSM gets block lock as `data_valid`. When
   `data_valid` stays low for 100 us, the FSM restarts that cage's RX on its own: GTRXRESET (PMA, CDR, DFE,
@@ -386,6 +410,13 @@ LOG_DATA takes 32-bit reads only.
     ./timed_build.sh k7_trader 2024.2 1 upgrade_ip build           # from the repo root: build/top.bit, top.bin
     TRADER_PORT=B ./timed_build.sh k7_trader 2024.2 1 build        # the trader on SFP B (zlab ens6d1)
     numactl --cpunodebind=1 --membind=1 sh sim/run_rxwd.sh         # PASS (GT RX lock recovery, see Design)
+    vivado -mode batch -nojournal -nolog -source sim/gen_gtx10g.tcl  # GT IP output products for the GT sims below
+    MODE=0 numactl --cpunodebind=1 --membind=1 sh sim/run_gtll.sh  # SFP A low-latency GT path; MODE 1 soft reset,
+                                                                   # MODE 2 fibre pull, PPM=+-200 (~1.5 h each)
+    numactl --cpunodebind=1 --membind=1 sh sim/run_gtlat.sh        # PASS (XGMII-XGMII latency; STAGES=1 per stage)
+    BYP=2 GTDIR=... numactl --cpunodebind=1 --membind=1 sh sim/run_gtcore.sh  # GTX core latency, buffered / bypass
+    python3 build_gate.py && numactl --cpunodebind=1 --membind=1 vivado -mode batch -nojournal -log build_build.log \
+      -source build_gate.tcl                                       # the build with the GT clocking gates
 
 The build stops before `write_bitstream` (and has already deleted the previous build's top.bit/bin/ltx)
 when bus skew or any timing constraint fails: setup, hold, recovery/removal or pulse width. `ALLOW_TIMING_FAIL=1`
