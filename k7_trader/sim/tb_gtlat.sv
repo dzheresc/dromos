@@ -93,7 +93,9 @@ module tb_gtlat;
         integer w = 0, want = 0;
         initial begin rcv[g] = 0; bad[g] = 0; lmin[g] = 1e12; lmax[g] = 0; lsum[g] = 0; end
         always @(posedge rxclk[g]) begin
-            if (xrxc[g] == 8'h01 && xrxd[g][7:0] == 8'hFB) begin
+            // the PCS decodes some junk around block lock: ignore RX until the far end starts sending
+            if (!ln[1-g].go) w = 0;
+            else if (xrxc[g] == 8'h01 && xrxd[g][7:0] == 8'hFB) begin
                 real l;
                 if (ln[1-g].t_tx.size() == 0) begin bad[g] = bad[g] + 1; $display("ERR %0d: start with no frame sent", g); end
                 else begin
