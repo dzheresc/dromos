@@ -68,15 +68,17 @@ set_false_path -from [get_ports {flash_dq[*]}]
 ## Reboot (IPROG via ICAPE2) runs on STARTUPE2 CFGMCLK (nominal 65 MHz, constrained with margin)
 create_clock -period 12.000 -name cfgmclk [get_pins startup/CFGMCLK]
 
-## Async clock domains: sys clk, PCIe refclk (and its generated user clocks), SFP refclk
-## (TX PCS clocks), and one recovered RX clock per cage. Crossings use synchronisers,
+## Async clock domains: sys clk, PCIe refclk (and its generated user clocks), SFP refclk with SFP A's
+## TXOUTCLK (the TX MMCM's input since tx-k7-gtll: the TX user / PCS clocks; the gtx10g_ll IP XDC makes it a
+## primary clock), and one recovered RX clock per cage (A: gtx10g_ll, B: gtx10g). Crossings use synchronisers,
 ## Gray-coded counters, or a toggle handshake (eth10g.v, top.v).
 set_clock_groups -asynchronous \
   -group [get_clocks sys_clk] \
   -group [get_clocks -include_generated_clocks {pcie_refclk txoutclk_x0y0}] \
-  -group [get_clocks -include_generated_clocks sfp_refclk] \
+  -group [concat [get_clocks -include_generated_clocks sfp_refclk] \
+                [get_clocks -include_generated_clocks -of_objects [get_pins -hier -filter {NAME =~ *gt0_gtx10g_ll_i*gtxe2_i/TXOUTCLK}]]] \
+  -group [get_clocks -include_generated_clocks -of_objects [get_pins -hier -filter {NAME =~ *gt0_gtx10g_ll_i*gtxe2_i/RXOUTCLK}]] \
   -group [get_clocks -include_generated_clocks -of_objects [get_pins -hier -filter {NAME =~ *gt0_gtx10g_i*gtxe2_i/RXOUTCLK}]] \
-  -group [get_clocks -include_generated_clocks -of_objects [get_pins -hier -filter {NAME =~ *gt1_gtx10g_i*gtxe2_i/RXOUTCLK}]] \
   -group [get_clocks cfgmclk]
 
 ## Configuration

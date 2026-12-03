@@ -1,5 +1,6 @@
 // 10GBASE-R PCS bring-up on both SFP+ cages of the xc7k325t board, license-free:
-//   GTX from the free 7-series GT wizard (raw 64-bit, 10.3125 Gb/s, QPLL),
+//   GTX from the free 7-series GT wizard (raw 64-bit, 10.3125 Gb/s, QPLL); SFP A (the trading link) in TX and
+//   RX buffer bypass (gtx_ll_lane.v, IP gtx10g_ll), SFP B buffered (IP gtx10g),
 //   fabric gearbox (gearbox.v), and the open-source PCS eth_phy_10g from
 //   verilog-ethernet (MIT, rtl/verilog-ethernet). In k7_link both cages carry the
 //   XGMII of a MAC (link_port.v, ports *_a and *_b).
@@ -64,9 +65,8 @@ module eth10g (
     assign sfp_b_tx_disable = 1'b0;
 
     // ---------------- reference clock, QPLL ----------------
-    wire refclk, refclk_bufg;
+    wire refclk;
     IBUFDS_GTE2 u_refbuf (.I(sfp_refclk_p), .IB(sfp_refclk_n), .CEB(1'b0), .O(refclk), .ODIV2());
-    BUFG u_refbufg (.I(refclk), .O(refclk_bufg));
 
     wire qplllock, qpllrefclklost, qpllreset_req, qplloutclk, qplloutrefclk;
     GTXE2_COMMON #(
@@ -91,15 +91,25 @@ module eth10g (
         .PMARSVD(8'd0), .RCALENB(1'b1)
     );
 
-    // ---------------- TX user clocks (from refclk: 322.27 / 161.13 MHz) ----------------
-    wire txusrclk, txusrclk2, txclk2_raw, tx_mmcm_locked;
+    // ---------------- TX user clocks (322.27 / 161.13 MHz) ----------------
+    // From SFP A's TXOUTCLK (TXOUTCLKSEL = TXPLLREFCLK_DIV1: the 156.25 MHz reference, out of the GT): the TX
+    // buffer bypass needs TXUSRCLK derived from it (gtx_ll_lane.v). SFP B's TX (buffered) runs on the same
+    // clocks. MMCM reset: por, and SFP A's TX startup FSM's MMCM reset only until its first TX bring-up is done
+    // (tx_up): after that the TX clocks (the trader's clock) never stop again short of por, as before; a
+    // TX restart of SFP A (soft reset, FSM retry) keeps TXOUTCLK running (TXPLLREFCLK_DIV1 is the reference
+    // clock, outside the TX reset; sim/tb_gtll checks it).
+    wire txusrclk, txusrclk2, txclk2_raw, tx_mmcm_locked, txoutclk_a, txoutclk_a_bufg, tx_mmcm_rst_a;
+    wire [1:0] tx_fsm_done, rx_fsm_done;   // {B, A}, clk domain
+    reg  tx_up = 1'b0;
+    always @(posedge clk) if (por) tx_up <= 1'b0; else if (tx_fsm_done[0]) tx_up <= 1'b1;
+    BUFG u_txoutbufg (.I(txoutclk_a), .O(txoutclk_a_bufg));
     usrclk_mmcm #(.CLKIN_PERIOD(6.400), .MULT(33.0), .DIV(4)) u_txmmcm (
-        .clkin(refclk_bufg), .rst(por), .usrclk(txusrclk), .usrclk2(txusrclk2),
+        .clkin(txoutclk_a_bufg), .rst(por | (tx_mmcm_rst_a & ~tx_up)), .usrclk(txusrclk), .usrclk2(txusrclk2),
         .usrclk2_raw(txclk2_raw), .locked(tx_mmcm_locked));
 
     // ---------------- GTX channels (gt0 = SFP A, gt1 = SFP B) ----------------
     wire [1:0]  rxoutclk, rx_mmcm_rst, rx_mmcm_locked, rxresetdone, txresetdone;
-    wire [1:0]  tx_fsm_done, rx_fsm_done;
+    wire [1:0]  phal_done;           // SFP A buffer-bypass alignment done {RX, TX} (clk domain)
     wire [1:0]  rxusrclk, rxusrclk2, rxclk2_raw;
     wire [63:0] rxdata0, rxdata1, txdata0, txdata1;
     wire [1:0]  block_lock;
@@ -115,68 +125,59 @@ module eth10g (
     wire        esc_rst;
     wire [7:0]  esc_a, esc_b;
 
+    // SFP A: buffer bypass (manual phase alignment, wizard startup FSMs); owns the QPLL reset request
+    gtx_ll_lane u_gta (
+        .sysclk(clk), .soft_reset_tx(reset), .soft_reset_rx(reset | esc_rst),
+        .tx_fsm_reset_done(tx_fsm_done[0]), .rx_fsm_reset_done(rx_fsm_done[0]),
+        .data_valid(wd_dv[0]),
+        .tx_mmcm_lock(tx_mmcm_locked), .tx_mmcm_reset(tx_mmcm_rst_a),
+        .rx_mmcm_lock(rx_mmcm_locked[0]), .rx_mmcm_reset(rx_mmcm_rst[0]),
+        .qplllock(qplllock), .qpllrefclklost(qpllrefclklost), .qpllreset(qpllreset_req),
+        .qplloutclk(qplloutclk), .qplloutrefclk(qplloutrefclk),
+        .rxusrclk(rxusrclk[0]), .rxusrclk2(rxusrclk2[0]), .rxdata(rxdata0),
+        .gtxrxp(sfp_a_rx_p), .gtxrxn(sfp_a_rx_n), .rxoutclk(rxoutclk[0]), .rxpolarity(vio_rxpol[0]),
+        .rxresetdone(rxresetdone[0]),
+        .txusrclk(txusrclk), .txusrclk2(txusrclk2), .txdata(txdata0),
+        .gtxtxn(sfp_a_tx_n), .gtxtxp(sfp_a_tx_p), .txoutclk(txoutclk_a), .txresetdone(txresetdone[0]),
+        .txpolarity(vio_txpol[0]),
+        .tx_phalign_done(phal_done[0]), .rx_phalign_done(phal_done[1])
+    );
+
+    // SFP B: buffered, the wizard's own init (1-lane gtx10g); its QPLL reset request is not used (SFP A owns it)
     gtx10g u_gt (
         .sysclk_in(clk), .soft_reset_tx_in(reset), .soft_reset_rx_in(reset | esc_rst),
         .dont_reset_on_data_error_in(1'b0),
-        .gt0_tx_fsm_reset_done_out(tx_fsm_done[0]), .gt0_rx_fsm_reset_done_out(rx_fsm_done[0]),
-        .gt0_data_valid_in(wd_dv[0]),
+        .gt0_tx_fsm_reset_done_out(tx_fsm_done[1]), .gt0_rx_fsm_reset_done_out(rx_fsm_done[1]),
+        .gt0_data_valid_in(wd_dv[1]),
         .gt0_tx_mmcm_lock_in(tx_mmcm_locked), .gt0_tx_mmcm_reset_out(),
-        .gt0_rx_mmcm_lock_in(rx_mmcm_locked[0]), .gt0_rx_mmcm_reset_out(rx_mmcm_rst[0]),
-        .gt1_tx_fsm_reset_done_out(tx_fsm_done[1]), .gt1_rx_fsm_reset_done_out(rx_fsm_done[1]),
-        .gt1_data_valid_in(wd_dv[1]),
-        .gt1_tx_mmcm_lock_in(tx_mmcm_locked), .gt1_tx_mmcm_reset_out(),
-        .gt1_rx_mmcm_lock_in(rx_mmcm_locked[1]), .gt1_rx_mmcm_reset_out(rx_mmcm_rst[1]),
+        .gt0_rx_mmcm_lock_in(rx_mmcm_locked[1]), .gt0_rx_mmcm_reset_out(rx_mmcm_rst[1]),
 
         .gt0_drpaddr_in(9'd0), .gt0_drpclk_in(clk), .gt0_drpdi_in(16'd0), .gt0_drpdo_out(),
         .gt0_drpen_in(1'b0), .gt0_drprdy_out(), .gt0_drpwe_in(1'b0),
         .gt0_dmonitorout_out(), .gt0_loopback_in(3'd0), .gt0_rxrate_in(3'd0),
         .gt0_eyescanreset_in(1'b0), .gt0_rxuserrdy_in(1'b1), .gt0_eyescandataerror_out(),
         .gt0_eyescantrigger_in(1'b0), .gt0_rxcdrhold_in(1'b0),
-        .gt0_rxusrclk_in(rxusrclk[0]), .gt0_rxusrclk2_in(rxusrclk2[0]), .gt0_rxdata_out(rxdata0),
+        .gt0_rxusrclk_in(rxusrclk[1]), .gt0_rxusrclk2_in(rxusrclk2[1]), .gt0_rxdata_out(rxdata1),
         .gt0_rxprbserr_out(), .gt0_rxprbssel_in(3'd0), .gt0_rxprbscntreset_in(1'b0),
-        .gt0_gtxrxp_in(sfp_a_rx_p), .gt0_gtxrxn_in(sfp_a_rx_n),
+        .gt0_gtxrxp_in(sfp_b_rx_p), .gt0_gtxrxn_in(sfp_b_rx_n),
         .gt0_rxbufreset_in(1'b0), .gt0_rxbufstatus_out(), .gt0_rxdfelpmreset_in(1'b0),
         .gt0_rxmonitorout_out(), .gt0_rxmonitorsel_in(2'd0), .gt0_rxratedone_out(),
-        .gt0_rxoutclk_out(rxoutclk[0]), .gt0_rxoutclkfabric_out(),
+        .gt0_rxoutclk_out(rxoutclk[1]), .gt0_rxoutclkfabric_out(),
         .gt0_gtrxreset_in(1'b0), .gt0_rxpcsreset_in(1'b0), .gt0_rxpmareset_in(1'b0),
-        .gt0_rxlpmen_in(1'b0), .gt0_rxpolarity_in(vio_rxpol[0]), .gt0_rxslide_in(1'b0),
-        .gt0_rxresetdone_out(rxresetdone[0]),
+        .gt0_rxlpmen_in(1'b0), .gt0_rxpolarity_in(vio_rxpol[1]), .gt0_rxslide_in(1'b0),
+        .gt0_rxresetdone_out(rxresetdone[1]),
         .gt0_txpostcursor_in(5'd0), .gt0_txprecursor_in(5'd0),
         .gt0_gttxreset_in(1'b0), .gt0_txuserrdy_in(1'b1),
         .gt0_txusrclk_in(txusrclk), .gt0_txusrclk2_in(txusrclk2),
         .gt0_txprbsforceerr_in(1'b0), .gt0_txbufstatus_out(),
         .gt0_txdiffctrl_in(4'b1110), .gt0_txinhibit_in(1'b0), .gt0_txmaincursor_in(7'd0),
-        .gt0_txdata_in(txdata0), .gt0_gtxtxn_out(sfp_a_tx_n), .gt0_gtxtxp_out(sfp_a_tx_p),
+        .gt0_txdata_in(txdata1), .gt0_gtxtxn_out(sfp_b_tx_n), .gt0_gtxtxp_out(sfp_b_tx_p),
         .gt0_txoutclk_out(), .gt0_txoutclkfabric_out(), .gt0_txoutclkpcs_out(),
-        .gt0_txpcsreset_in(1'b0), .gt0_txpmareset_in(1'b0), .gt0_txresetdone_out(txresetdone[0]),
-        .gt0_txpolarity_in(vio_txpol[0]), .gt0_txprbssel_in(3'd0),
-
-        .gt1_drpaddr_in(9'd0), .gt1_drpclk_in(clk), .gt1_drpdi_in(16'd0), .gt1_drpdo_out(),
-        .gt1_drpen_in(1'b0), .gt1_drprdy_out(), .gt1_drpwe_in(1'b0),
-        .gt1_dmonitorout_out(), .gt1_loopback_in(3'd0), .gt1_rxrate_in(3'd0),
-        .gt1_eyescanreset_in(1'b0), .gt1_rxuserrdy_in(1'b1), .gt1_eyescandataerror_out(),
-        .gt1_eyescantrigger_in(1'b0), .gt1_rxcdrhold_in(1'b0),
-        .gt1_rxusrclk_in(rxusrclk[1]), .gt1_rxusrclk2_in(rxusrclk2[1]), .gt1_rxdata_out(rxdata1),
-        .gt1_rxprbserr_out(), .gt1_rxprbssel_in(3'd0), .gt1_rxprbscntreset_in(1'b0),
-        .gt1_gtxrxp_in(sfp_b_rx_p), .gt1_gtxrxn_in(sfp_b_rx_n),
-        .gt1_rxbufreset_in(1'b0), .gt1_rxbufstatus_out(), .gt1_rxdfelpmreset_in(1'b0),
-        .gt1_rxmonitorout_out(), .gt1_rxmonitorsel_in(2'd0), .gt1_rxratedone_out(),
-        .gt1_rxoutclk_out(rxoutclk[1]), .gt1_rxoutclkfabric_out(),
-        .gt1_gtrxreset_in(1'b0), .gt1_rxpcsreset_in(1'b0), .gt1_rxpmareset_in(1'b0),
-        .gt1_rxlpmen_in(1'b0), .gt1_rxpolarity_in(vio_rxpol[1]), .gt1_rxslide_in(1'b0),
-        .gt1_rxresetdone_out(rxresetdone[1]),
-        .gt1_txpostcursor_in(5'd0), .gt1_txprecursor_in(5'd0),
-        .gt1_gttxreset_in(1'b0), .gt1_txuserrdy_in(1'b1),
-        .gt1_txusrclk_in(txusrclk), .gt1_txusrclk2_in(txusrclk2),
-        .gt1_txprbsforceerr_in(1'b0), .gt1_txbufstatus_out(),
-        .gt1_txdiffctrl_in(4'b1110), .gt1_txinhibit_in(1'b0), .gt1_txmaincursor_in(7'd0),
-        .gt1_txdata_in(txdata1), .gt1_gtxtxn_out(sfp_b_tx_n), .gt1_gtxtxp_out(sfp_b_tx_p),
-        .gt1_txoutclk_out(), .gt1_txoutclkfabric_out(), .gt1_txoutclkpcs_out(),
-        .gt1_txpcsreset_in(1'b0), .gt1_txpmareset_in(1'b0), .gt1_txresetdone_out(txresetdone[1]),
-        .gt1_txpolarity_in(vio_txpol[1]), .gt1_txprbssel_in(3'd0),
+        .gt0_txpcsreset_in(1'b0), .gt0_txpmareset_in(1'b0), .gt0_txresetdone_out(txresetdone[1]),
+        .gt0_txpolarity_in(vio_txpol[1]), .gt0_txprbssel_in(3'd0),
 
         .gt0_qplllock_in(qplllock), .gt0_qpllrefclklost_in(qpllrefclklost),
-        .gt0_qpllreset_out(qpllreset_req),
+        .gt0_qpllreset_out(),
         .gt0_qplloutclk_in(qplloutclk), .gt0_qplloutrefclk_in(qplloutrefclk)
     );
 
@@ -335,7 +336,7 @@ module eth10g (
     rate_meter m7 (.cclk(rx_pcs_clk[1]), .ev(ev_rf_b),   .sclk(clk), .tick(sec_tick), .rate(r_rf_b));
 
     // ---------------- status sync to clk ----------------
-    wire [15:0] misc_raw = {2'b00, rx_mmcm_locked, rxresetdone, txresetdone,
+    wire [15:0] misc_raw = {phal_done, rx_mmcm_locked, rxresetdone, txresetdone,
                             rx_fsm_done, tx_fsm_done, tx_mmcm_locked, qplllock};
     wire [7:0]  st_a_raw = {rx_errs[0][4:0], rx_status_w[0], high_ber[0], block_lock[0]};
     wire [7:0]  st_b_raw = {rx_errs[1][4:0], rx_status_w[1], high_ber[1], block_lock[1]};
@@ -347,6 +348,7 @@ module eth10g (
     wire [15:0] misc = st_s2[15:0];
     // misc: [0] qplllock [1] tx mmcm locked [3:2] tx_fsm_done B,A [5:4] rx_fsm_done B,A
     //       [7:6] txresetdone B,A [9:8] rxresetdone B,A [11:10] rx mmcm locked B,A
+    //       [15:14] SFP A buffer-bypass phase alignment done RX, TX
     wire [7:0]  st_a = st_s2[23:16];   // [0] block lock [1] high BER [2] rx_status [7:3] error count
     wire [7:0]  st_b = st_s2[31:24];
 
