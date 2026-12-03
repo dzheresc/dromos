@@ -1,14 +1,16 @@
-// SFP A low-latency GTX lane (tx-k7-gtll): TX and RX buffers bypassed, raw 64-bit at 10.3125 Gb/s, QPLL from
-// eth10g. Replaces the wizard's own init (ip/gtx10g_ll/gtx10g_ll_init.v) one for one, with the same generated
-// pieces: the GT wrapper gtx10g_ll_multi_gt and the wizard's TX/RX startup FSMs (so the reset, data_valid,
-// 100 us RX restart and DFE-hold behaviour that rx_lock_wd relies on is the wizard's, unchanged), plus the
-// same CDR-lock wait. The only difference: manual phase alignment (TX: the wizard's FSM from the 2-lane
-// gtx10g_llm IP with one lane; RX: gtx_rx_phalign) instead of the 1-lane wizard's auto mode, which the GTX does
-// not complete (sim/tb_gtcore).
-// Clocking contract (UG476 buffer bypass): TXUSRCLK/TXUSRCLK2 come from this lane's TXOUTCLK (TXOUTCLKSEL =
-// TXPLLREFCLK_DIV1, the 156.25 MHz reference) through a BUFG and eth10g's TX MMCM; the TX delay aligner
-// closes its loop through that path (from the reference clock pin instead it never finishes, tb_gtcore).
-// RXUSRCLK/RXUSRCLK2 come from RXOUTCLK (RXOUTCLKPMA), as for the buffered lane.
+// SFP A low-latency GTX lane (tx-k7-gtll): RX buffer bypassed, TX buffered (as SFP B and as before), raw 64-bit
+// at 10.3125 Gb/s, QPLL from eth10g. Replaces the wizard's own init (ip/gtx10g_ll/gtx10g_ll_init.v) one for one,
+// with the same generated pieces: the GT wrapper gtx10g_ll_multi_gt and the wizard's TX/RX startup FSMs (the
+// reset, data_valid, 100 us RX restart and DFE-hold behaviour that rx_lock_wd relies on is the wizard's,
+// unchanged), plus the same CDR-lock wait. The difference: RX phase alignment is the manual single-lane
+// sequence (gtx_rx_phalign) instead of the 1-lane wizard's auto mode, which the GTX does not complete
+// (sim/tb_gtcore).
+// TX is buffered again since 0x00110006: with the TX buffer bypassed too (0x00110005, be14c46) the K7 sent ~60
+// bad 66b blocks per second, idle included (KU5P lane 1 badblk/s 55..70 on hardware, 0 on every other image), and
+// lost ~1e-4 of its orders; TXUSRCLK there came from TXOUTCLK through an MMCM (jitter against XCLK with no TX FIFO
+// to absorb it is the suspect; branch tx-k7-gtll-txexp). The TX is now the flash image's: TXUSRCLK from the
+// reference clock, TX FIFO, the wizard's buffered TX FSM.
+// RXUSRCLK/RXUSRCLK2 come from RXOUTCLK (RXOUTCLKPMA) through a BUFG and eth10g's RX MMCM (UG476 buffer bypass).
 // Ports: those of the wizard's top level (ip/gtx10g_ll/gtx10g_ll.v) that eth10g uses, same names without gt0_.
 `default_nettype none
 module gtx_ll_lane (
@@ -32,20 +34,18 @@ module gtx_ll_lane (
     input  wire        txusrclk, txusrclk2,
     input  wire [63:0] txdata,
     output wire        gtxtxn, gtxtxp,
-    output wire        txoutclk,
     output wire        txresetdone,
     input  wire        txpolarity,
-    // buffer-bypass status (sysclk domain): alignment done per direction (TX: since the last TX reset)
-    output wire        tx_phalign_done, rx_phalign_done
+    // RX buffer-bypass alignment done (sysclk domain)
+    output wire        rx_phalign_done
 );
     localparam integer STABLE_CLOCK_PERIOD = 10;
     localparam integer WAIT_TIME_CDRLOCK = (100000 / 10.3125) / STABLE_CLOCK_PERIOD;   // as the wizard's init
 
     wire gttxreset, gtrxreset, txuserrdy, rxuserrdy;
     wire rxdfeagchold, rxdfelfhold;
-    wire txdlysreset, txdlysresetdone, txphinit, txphinitdone, txphalign, txphaligndone, txdlyen;
     wire rxdlysreset, rxdlysresetdone, rxphalign, rxphaligndone, rxdlyen;
-    wire run_tx_al, rst_tx_al, run_rx_al, rst_rx_al;
+    wire run_rx_al, rst_rx_al;
 
     gtx10g_ll_multi_gt #(.WRAPPER_SIM_GTRESET_SPEEDUP("TRUE")) gtx10g_ll_i (
         .gt0_drpaddr_in(9'd0), .gt0_drpclk_in(sysclk), .gt0_drpdi_in(16'd0), .gt0_drpdo_out(),
@@ -69,28 +69,23 @@ module gtx_ll_lane (
         .gt0_txpostcursor_in(5'd0), .gt0_txprecursor_in(5'd0),
         .gt0_gttxreset_in(gttxreset), .gt0_txuserrdy_in(txuserrdy),
         .gt0_txusrclk_in(txusrclk), .gt0_txusrclk2_in(txusrclk2), .gt0_txprbsforceerr_in(1'b0),
-        .gt0_txdlyen_in(txdlyen), .gt0_txdlysreset_in(txdlysreset), .gt0_txdlysresetdone_out(txdlysresetdone),
-        .gt0_txphalign_in(txphalign), .gt0_txphaligndone_out(txphaligndone), .gt0_txphalignen_in(1'b1),
-        .gt0_txphdlyreset_in(1'b0), .gt0_txphinit_in(txphinit), .gt0_txphinitdone_out(txphinitdone),
         .gt0_txbufstatus_out(), .gt0_txdiffctrl_in(4'b1110), .gt0_txinhibit_in(1'b0), .gt0_txmaincursor_in(7'd0),
         .gt0_txdata_in(txdata), .gt0_gtxtxn_out(gtxtxn), .gt0_gtxtxp_out(gtxtxp),
-        .gt0_txoutclk_out(txoutclk), .gt0_txoutclkfabric_out(), .gt0_txoutclkpcs_out(),
+        .gt0_txoutclk_out(), .gt0_txoutclkfabric_out(), .gt0_txoutclkpcs_out(),
         .gt0_txpcsreset_in(1'b0), .gt0_txpmareset_in(1'b0), .gt0_txresetdone_out(txresetdone),
         .gt0_txpolarity_in(txpolarity), .gt0_txprbssel_in(3'd0),
         .gt0_qplloutclk_in(qplloutclk), .gt0_qplloutrefclk_in(qplloutrefclk)
     );
 
-    // the gtx10g_llm wizard's TX FSM (manual alignment config: MAX_WAIT_BYPASS 75264, the 1-lane auto one has 37632),
-    // so FSM and aligner are the wizard's manual pair; the RX FSMs of both IPs are identical
-    gtx10g_llm_TX_STARTUP_FSM #(.EXAMPLE_SIMULATION(0), .STABLE_CLOCK_PERIOD(STABLE_CLOCK_PERIOD),
-        .RETRY_COUNTER_BITWIDTH(8), .TX_QPLL_USED("TRUE"), .RX_QPLL_USED("TRUE"), .PHASE_ALIGNMENT_MANUAL("TRUE")
+    // TX: the wizard's buffered TX startup FSM, wired as its init wires it (no phase alignment: done tied high)
+    gtx10g_ll_TX_STARTUP_FSM #(.EXAMPLE_SIMULATION(0), .STABLE_CLOCK_PERIOD(STABLE_CLOCK_PERIOD),
+        .RETRY_COUNTER_BITWIDTH(8), .TX_QPLL_USED("TRUE"), .RX_QPLL_USED("TRUE"), .PHASE_ALIGNMENT_MANUAL("FALSE")
     ) u_txfsm (
         .STABLE_CLOCK(sysclk), .TXUSERCLK(txusrclk), .SOFT_RESET(soft_reset_tx),
         .QPLLREFCLKLOST(qpllrefclklost), .CPLLREFCLKLOST(1'b0), .QPLLLOCK(qplllock), .CPLLLOCK(1'b1),
         .TXRESETDONE(txresetdone), .MMCM_LOCK(tx_mmcm_lock), .GTTXRESET(gttxreset), .MMCM_RESET(tx_mmcm_reset),
         .QPLL_RESET(qpllreset), .CPLL_RESET(), .TX_FSM_RESET_DONE(tx_fsm_reset_done), .TXUSERRDY(txuserrdy),
-        .RUN_PHALIGNMENT(run_tx_al), .RESET_PHALIGNMENT(rst_tx_al), .PHALIGNMENT_DONE(tx_phalign_done),
-        .RETRY_COUNTER());
+        .RUN_PHALIGNMENT(), .RESET_PHALIGNMENT(), .PHALIGNMENT_DONE(1'b1), .RETRY_COUNTER());
 
     // CDR lock wait before the RX phase alignment may start (as the wizard's init)
     reg        cdrlocked = 1'b0;
@@ -111,16 +106,8 @@ module gtx_ll_lane (
         .RUN_PHALIGNMENT(run_rx_al), .RESET_PHALIGNMENT(rst_rx_al), .PHALIGNMENT_DONE(rx_phalign_done),
         .RXDFEAGCHOLD(rxdfeagchold), .RXDFELFHOLD(rxdfelfhold), .RXLPMLFHOLD(), .RXLPMHFHOLD(), .RETRY_COUNTER());
 
-    // TX: the wizard's own manual phase-alignment FSM (from the gtx10g_llm IP: same channel, 2 lanes, buffers off)
-    // with one lane, which it special-cases (master sequence DLYSRESET, PHINIT, PHALIGN, DLYEN, done; PHINITDONE
-    // through the wizard's sync_pulse). RX: gtx_rx_phalign, the same FSM's master-lane RX sequence without the
-    // multi-lane tail that hangs with one lane (see there). Wired as the wizard's init wires its master lane
-    // (PHALIGNEN = 1, PHDLYRESET = 0).
-    gtx10g_llm_TX_MANUAL_PHASE_ALIGN #(.NUMBER_OF_LANES(1), .MASTER_LANE_ID(0)) u_txal (
-        .STABLE_CLOCK(sysclk), .RESET_PHALIGNMENT(rst_tx_al), .RUN_PHALIGNMENT(run_tx_al),
-        .PHASE_ALIGNMENT_DONE(tx_phalign_done),
-        .TXDLYSRESET(txdlysreset), .TXDLYSRESETDONE(txdlysresetdone), .TXPHINIT(txphinit),
-        .TXPHINITDONE(txphinitdone), .TXPHALIGN(txphalign), .TXPHALIGNDONE(txphaligndone), .TXDLYEN(txdlyen));
+    // RX: gtx_rx_phalign, the wizard RX_MANUAL_PHASE_ALIGN's master-lane sequence (see there); wired as the
+    // wizard's init wires its master lane (RXPHALIGNEN = 1, RXPHDLYRESET = 0)
     gtx_rx_phalign u_rxal (.clk(sysclk), .rst(rst_rx_al), .run(run_rx_al), .done(rx_phalign_done),
         .dlysreset(rxdlysreset), .dlysresetdone(rxdlysresetdone), .phalign(rxphalign), .phaligndone(rxphaligndone),
         .dlyen(rxdlyen));

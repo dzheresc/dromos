@@ -7,7 +7,7 @@ fails=0; pass() { echo "PASS  $1"; }; fail() { echo "FAIL  $1: $2"; fails=$((fai
 python3 - <<'PY'
 import struct
 b = bytearray(4096)
-struct.pack_into('<II', b, 0, 0x4B375043, 0x00110005)
+struct.pack_into('<II', b, 0, 0x4B375043, 0x00110006)
 struct.pack_into('<I', b, 0xE0C, 0x1FF)
 struct.pack_into('<IIIII', b, 0xE10, 0, 100, 1, 0x5500020 + 0x1, 0x024B)   # KILL, USER, RATE, EX_MAC_LO/HI
 struct.pack_into('<I', b, 0xE1C, 0x55000201)

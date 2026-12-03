@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # Writes build_gate.tcl next to build.tcl: build.tcl plus clocking gates for the SFP A buffer bypass (tx-k7-gtll),
 # as ku5p_exchange's build_gate.py. Always regenerate from the current build.tcl. The gates:
-#   after opt_design  GT CLOCK CHECK: SFP A's GTXE2 (gt0_gtx10g_ll_i) TXUSRCLK / TXUSRCLK2 are driven by the TX MMCM's
-#                     two BUFGs (eth/u_txmmcm/u_b0, u_b1), whose MMCM input is one BUFG fed by that same GTXE2's
-#                     TXOUTCLK (the TX delay aligner's loop); RXUSRCLK / RXUSRCLK2 by eth/rxclk[0].u_mmcm's BUFGs,
-#                     whose input BUFG is fed by its RXOUTCLK. SFP B's GTXE2 shares the TX BUFGs.
+#   after opt_design  GT CLOCK CHECK: both GTXE2s' TXUSRCLK / TXUSRCLK2 are driven by the TX MMCM's two BUFGs
+#                     (eth/u_txmmcm/u_b0, u_b1), whose input is the reference clock BUFG (eth/u_refbufg, from the
+#                     IBUFDS_GTE2: TX buffered, as the flash image); SFP A's RXUSRCLK / RXUSRCLK2 by
+#                     eth/rxclk[0].u_mmcm's BUFGs, whose input BUFG is fed by its RXOUTCLK (RX buffer bypass).
 #   after place       MAXSKEW: every report_pulse_width -max_skew row >= 0 (build/maxskew_place.rpt).
 #   after route       CLOCK INTERACTION: no "unsafe" / "No Common" row (all crossings in async groups or
-#                     constrained), and exactly one clock on SFP A's TXOUTCLK.
+#                     constrained).
 # Usage, pinned to node 1:
 #   python3 build_gate.py && numactl --cpunodebind=1 --membind=1 /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch \
 #     -nojournal -log build_build.log -source build_gate.tcl
@@ -39,7 +39,7 @@ proc gate_gt_clocks {} {
     set c [gate_drv_cell $gb/$pin]
     if {$c ne $want} { error "GATE FAIL: GT CLOCK CHECK: $gb/$pin driven by $c, want $want" }
   }
-  foreach {mmcm bufg src} [list eth/u_txmmcm/u_mmcm eth/u_txoutbufg $ga/TXOUTCLK \
+  foreach {mmcm bufg src} [list eth/u_txmmcm/u_mmcm eth/u_refbufg eth/u_refbuf/O \
                                 {eth/rxclk[0].u_mmcm/u_mmcm} {eth/rxclk[0].u_bufg} $ga/RXOUTCLK] {
     set c [gate_drv_cell $mmcm/CLKIN1]
     if {$c ne $bufg} { error "GATE FAIL: GT CLOCK CHECK: $mmcm/CLKIN1 driven by $c, want $bufg" }
@@ -47,7 +47,7 @@ proc gate_gt_clocks {} {
     set p [get_pins -quiet -leaf -of_objects $n -filter {DIRECTION == OUT}]
     if {$p ne $src} { error "GATE FAIL: GT CLOCK CHECK: $bufg/I driven by $p, want $src" }
   }
-  puts "GT CLOCK CHECK ok: SFP A TX/RX user clocks from its own TXOUTCLK / RXOUTCLK through BUFG + MMCM + BUFGs"
+  puts "GT CLOCK CHECK ok: TX user clocks from the reference clock, SFP A RX user clocks from its RXOUTCLK, BUFG + MMCM + BUFGs"
 }
 gate_gt_clocks
 ''')
@@ -75,8 +75,6 @@ set cibad 0
 foreach l [split $cir "\n"] {
   if {[regexp {unsafe|No Common Clock} $l]} { incr cibad; puts "CLOCK INTERACTION BAD $l" }
 }
-set txo [get_clocks -quiet -of_objects [get_pins -hier -filter {NAME =~ *gt0_gtx10g_ll_i*gtxe2_i/TXOUTCLK}]]
-if {[llength $txo] != 1} { incr cibad; puts "CLOCK INTERACTION BAD: SFP A TXOUTCLK clocks: $txo" }
 puts "CLOCK INTERACTION: $cibad unsafe rows"
 if {$cibad} { error "GATE FAIL: $cibad unsafe clock interactions (report_clock_interaction)" }
 write_bitstream -force build/top.bit

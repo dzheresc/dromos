@@ -65,8 +65,9 @@ module eth10g (
     assign sfp_b_tx_disable = 1'b0;
 
     // ---------------- reference clock, QPLL ----------------
-    wire refclk;
+    wire refclk, refclk_bufg;
     IBUFDS_GTE2 u_refbuf (.I(sfp_refclk_p), .IB(sfp_refclk_n), .CEB(1'b0), .O(refclk), .ODIV2());
+    BUFG u_refbufg (.I(refclk), .O(refclk_bufg));
 
     wire qplllock, qpllrefclklost, qpllreset_req, qplloutclk, qplloutrefclk;
     GTXE2_COMMON #(
@@ -91,58 +92,18 @@ module eth10g (
         .PMARSVD(8'd0), .RCALENB(1'b1)
     );
 
-    // ---------------- TX user clocks (322.27 / 161.13 MHz) ----------------
-    // From SFP A's TXOUTCLK (TXOUTCLKSEL = TXPLLREFCLK_DIV1: the 156.25 MHz reference, out of the GT): the TX
-    // buffer bypass needs TXUSRCLK derived from it (gtx_ll_lane.v). SFP B's TX (buffered) runs on the same
-    // clocks. MMCM reset: por, and SFP A's TX startup FSM's MMCM reset until the MMCM has first locked after
-    // that FSM released it (tx_up; TXPLLREFCLK_DIV1 does not depend on the GT's reset or alignment, so a lane
-    // that never aligns does not keep resetting the TX clocks). After that the TX clocks (the trader's clock)
-    // run through every GT soft reset / FSM retry (tb_gtll MODE 1 checks TXOUTCLK, the MMCM lock and the PCS
-    // clock through one). A lost MMCM lock after tx_up: the wizard's TX FSM has no lock monitor once done, so a
-    // watchdog here (tx_wd) resets the MMCM itself: lock low for 20 us -> a 1 us reset pulse -> up to 100 us for
-    // the relock, then again (tb_gtll MODE 3). The FSM's own MMCM reset also passes while the lock is low.
-    wire txusrclk, txusrclk2, txclk2_raw, tx_mmcm_locked, txoutclk_a, txoutclk_a_bufg, tx_mmcm_rst_a;
+    // ---------------- TX user clocks (from refclk: 322.27 / 161.13 MHz) ----------------
+    // As the flash image (0x00110004): both cages' TX are buffered. (0x00110005 took them from SFP A's TXOUTCLK for
+    // a TX buffer bypass, which made SFP A's TX send bad blocks on hardware; see gtx_ll_lane.v.)
+    wire txusrclk, txusrclk2, txclk2_raw, tx_mmcm_locked;
     wire [1:0] tx_fsm_done, rx_fsm_done;   // {B, A}, clk domain
-    (* ASYNC_REG = "TRUE" *) reg [1:0] txmlk_s = 2'b00;
-    reg  tx_seen = 1'b0, tx_rel = 1'b0, tx_up = 1'b0;   // FSM MMCM reset seen high, then released; locked since
-    always @(posedge clk) begin
-        txmlk_s <= {txmlk_s[0], tx_mmcm_locked};
-        if (por) begin tx_seen <= 1'b0; tx_rel <= 1'b0; tx_up <= 1'b0; end
-        else begin
-            if (tx_mmcm_rst_a) tx_seen <= 1'b1;
-            if (tx_seen && !tx_mmcm_rst_a) tx_rel <= 1'b1;
-            if (tx_rel && txmlk_s[1]) tx_up <= 1'b1;
-        end
-    end
-    reg  [1:0]  twd_st = 2'd0;          // 0 watch, 1 reset pulse, 2 wait for relock
-    reg  [13:0] twd_cnt = 14'd0;
-    reg         twd_rst = 1'b0;
-    reg  [7:0]  tx_wd_n = 8'd0;         // watchdog MMCM resets since por, saturating (status / tb)
-    always @(posedge clk) begin
-        if (por || !tx_up) begin twd_st <= 2'd0; twd_cnt <= 14'd0; twd_rst <= 1'b0; if (por) tx_wd_n <= 8'd0; end
-        else case (twd_st)
-            2'd0: if (txmlk_s[1]) twd_cnt <= 14'd0;
-                  else if (twd_cnt == 14'd1999) begin
-                      twd_st <= 2'd1; twd_cnt <= 14'd0; twd_rst <= 1'b1;
-                      if (tx_wd_n != 8'hFF) tx_wd_n <= tx_wd_n + 8'd1;
-                  end else twd_cnt <= twd_cnt + 14'd1;
-            2'd1: if (twd_cnt == 14'd99) begin twd_st <= 2'd2; twd_cnt <= 14'd0; twd_rst <= 1'b0; end
-                  else twd_cnt <= twd_cnt + 14'd1;
-            default: if (txmlk_s[1] || twd_cnt == 14'd9999) begin twd_st <= 2'd0; twd_cnt <= 14'd0; end
-                     else twd_cnt <= twd_cnt + 14'd1;
-        endcase
-    end
-    // registered, so the reset cannot glitch
-    reg  tx_mmcm_rst = 1'b1;
-    always @(posedge clk) tx_mmcm_rst <= por | (tx_mmcm_rst_a & ~(tx_up & txmlk_s[1])) | twd_rst;
-    BUFG u_txoutbufg (.I(txoutclk_a), .O(txoutclk_a_bufg));
     usrclk_mmcm #(.CLKIN_PERIOD(6.400), .MULT(33.0), .DIV(4)) u_txmmcm (
-        .clkin(txoutclk_a_bufg), .rst(tx_mmcm_rst), .usrclk(txusrclk), .usrclk2(txusrclk2),
+        .clkin(refclk_bufg), .rst(por), .usrclk(txusrclk), .usrclk2(txusrclk2),
         .usrclk2_raw(txclk2_raw), .locked(tx_mmcm_locked));
 
     // ---------------- GTX channels (gt0 = SFP A, gt1 = SFP B) ----------------
     wire [1:0]  rxoutclk, rx_mmcm_rst, rx_mmcm_locked, rxresetdone, txresetdone;
-    wire [1:0]  phal_done;           // SFP A buffer-bypass alignment done {RX, TX} (clk domain)
+    wire        rx_phal_done_a;      // SFP A RX buffer-bypass alignment done (clk domain)
     wire [1:0]  rxusrclk, rxusrclk2, rxclk2_raw;
     wire [63:0] rxdata0, rxdata1, txdata0, txdata1;
     wire [1:0]  block_lock;
@@ -163,7 +124,7 @@ module eth10g (
         .sysclk(clk), .soft_reset_tx(reset), .soft_reset_rx(reset | esc_rst),
         .tx_fsm_reset_done(tx_fsm_done[0]), .rx_fsm_reset_done(rx_fsm_done[0]),
         .data_valid(wd_dv[0]),
-        .tx_mmcm_lock(tx_mmcm_locked), .tx_mmcm_reset(tx_mmcm_rst_a),
+        .tx_mmcm_lock(tx_mmcm_locked), .tx_mmcm_reset(),
         .rx_mmcm_lock(rx_mmcm_locked[0]), .rx_mmcm_reset(rx_mmcm_rst[0]),
         .qplllock(qplllock), .qpllrefclklost(qpllrefclklost), .qpllreset(qpllreset_req),
         .qplloutclk(qplloutclk), .qplloutrefclk(qplloutrefclk),
@@ -171,9 +132,9 @@ module eth10g (
         .gtxrxp(sfp_a_rx_p), .gtxrxn(sfp_a_rx_n), .rxoutclk(rxoutclk[0]), .rxpolarity(vio_rxpol[0]),
         .rxresetdone(rxresetdone[0]),
         .txusrclk(txusrclk), .txusrclk2(txusrclk2), .txdata(txdata0),
-        .gtxtxn(sfp_a_tx_n), .gtxtxp(sfp_a_tx_p), .txoutclk(txoutclk_a), .txresetdone(txresetdone[0]),
+        .gtxtxn(sfp_a_tx_n), .gtxtxp(sfp_a_tx_p), .txresetdone(txresetdone[0]),
         .txpolarity(vio_txpol[0]),
-        .tx_phalign_done(phal_done[0]), .rx_phalign_done(phal_done[1])
+        .rx_phalign_done(rx_phal_done_a)
     );
 
     // SFP B: buffered, the wizard's own init (1-lane gtx10g); its QPLL reset request is not used (SFP A owns it)
@@ -226,10 +187,7 @@ module eth10g (
 
     // ---------------- TX: one gearbox timing shared by both channels ----------------
     wire tx_gb_rst;
-    // The TX PCS (both cages, and the trader on its clock) starts once the MMCM is locked and either cage's TX is
-    // up: neither SFP B nor the trader waits on SFP A's alignment (or the other way round), and one cage's TX
-    // FSM retry does not reset the other's PCS or the trader.
-    rst_sync u_txgbrst (.clk(txusrclk2), .arst(~(tx_mmcm_locked & (tx_fsm_done[0] | tx_fsm_done[1]))), .rst(tx_gb_rst));
+    rst_sync u_txgbrst (.clk(txusrclk2), .arst(~(tx_mmcm_locked & tx_fsm_done[0] & tx_fsm_done[1])), .rst(tx_gb_rst));
 
     // Gated PCS clock: 32 of every 33 cycles of 161.13 MHz = 156.25 MHz average.
     wire tx_ce, tx_pcs_clk, tx_pcs_rst;
@@ -361,7 +319,7 @@ module eth10g (
     rate_meter m7 (.cclk(rx_pcs_clk[1]), .ev(ev_rf_b),   .sclk(clk), .tick(sec_tick), .rate(r_rf_b));
 
     // ---------------- status sync to clk ----------------
-    wire [15:0] misc_raw = {phal_done, rx_mmcm_locked, rxresetdone, txresetdone,
+    wire [15:0] misc_raw = {2'b00, rx_phal_done_a, 1'b0, rx_mmcm_locked, rxresetdone, txresetdone,
                             rx_fsm_done, tx_fsm_done, tx_mmcm_locked, qplllock};
     wire [7:0]  st_a_raw = {rx_errs[0][4:0], rx_status_w[0], high_ber[0], block_lock[0]};
     wire [7:0]  st_b_raw = {rx_errs[1][4:0], rx_status_w[1], high_ber[1], block_lock[1]};
@@ -373,9 +331,10 @@ module eth10g (
     wire [15:0] misc = st_s2[15:0];
     // misc: [0] qplllock [1] tx mmcm locked [3:2] tx_fsm_done B,A [5:4] rx_fsm_done B,A
     //       [7:6] txresetdone B,A [9:8] rxresetdone B,A [11:10] rx mmcm locked B,A
-    //       [15:14] SFP A buffer-bypass phase alignment done RX, TX
+    //       [13] SFP A RX buffer-bypass phase alignment done, [12] 0 (TX buffered since 0x00110006; 0x00110005 had the
+    //       TX alignment there, not at [15:14] as documented then), [15:14] 0
     //       note: SFP A's RX FSM (manual alignment) drives RX_FSM_RESET_DONE = its PHALIGNMENT_DONE input, so [4]
-    //       (A) is the RX alignment done (= [15]); [5] (B, buffered) is the wizard's RX FSM done, as before
+    //       (A) is the RX alignment done (= [13]); [5] (B, buffered) is the wizard's RX FSM done, as before
     wire [7:0]  st_a = st_s2[23:16];   // [0] block lock [1] high BER [2] rx_status [7:3] error count
     wire [7:0]  st_b = st_s2[31:24];
 

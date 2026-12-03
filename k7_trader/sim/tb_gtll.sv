@@ -12,7 +12,7 @@
 //           PULL_US >= 150 (past the wizard's 100 us data_valid timer) end 1's SFP A RX must restart: its RX
 //           startup FSM resets the RX MMCM and the RX alignment done falls and rises again (checked); shorter
 //           pulls relock without a restart.
-//   MODE 3: between phases end 0's TX MMCM loses lock: its input clock (TXOUTCLK's BUFG) stops for 5 us and its
+//   MODE 3 (TX bypass builds only, define TXBYP: tx-k7-gtll-txexp): between phases end 0's TX MMCM loses lock: its input clock (TXOUTCLK's BUFG) stops for 5 us and its
 //           LOCKED is held low for 30 us, so whatever the model does on its own, eth10g's TX MMCM watchdog
 //           (20 us without lock -> reset pulse) must fire; then the TX clocks relock and traffic resumes (checked:
 //           watchdog count, an MMCM reset seen, every frame). The TX clock continuity checks are off in this mode.
@@ -165,29 +165,32 @@ module tb_gtll;
     // ---------------- end 0 TX clock continuity (after its first TX bring-up) ----------------
     real t_oc = 0, t_pc = 0, oc_min = 1e12, oc_max = 0, pc_max = 0;
     integer mmcm_drops = 0;
-    always @(posedge u0.txoutclk_a_bufg) begin
-        if (u0.tx_up && t_oc > 0) begin
+    // tx_up (tb side): end 0's TX MMCM has locked once after por (the TX clocks must not stop after that)
+    reg tx_up = 1'b0;
+    always @(posedge u0.tx_mmcm_locked) if (!u0.por) tx_up = 1'b1;
+    always @(posedge u0.u_txmmcm.clkin) begin
+        if (tx_up && t_oc > 0) begin
             if ($realtime - t_oc < oc_min) oc_min = $realtime - t_oc;
             if ($realtime - t_oc > oc_max) oc_max = $realtime - t_oc;
         end
         t_oc = $realtime;
     end
     always @(posedge txclk[0]) begin
-        if (u0.tx_up && t_pc > 0 && $realtime - t_pc > pc_max) pc_max = $realtime - t_pc;
+        if (tx_up && t_pc > 0 && $realtime - t_pc > pc_max) pc_max = $realtime - t_pc;
         t_pc = $realtime;
     end
-    always @(negedge u0.tx_mmcm_locked) if (u0.tx_up) mmcm_drops = mmcm_drops + 1;
+    always @(negedge u0.tx_mmcm_locked) if (tx_up) mmcm_drops = mmcm_drops + 1;
     // a clock that stops entirely shows up as no edges: also sample the gap from the testbench side
-    always #(64'd1_000_000) if (u0.tx_up && `MODE != 3) begin
-        if ($realtime - t_oc > 20_000) err("end 0 TXOUTCLK stopped");
+    always #(64'd1_000_000) if (tx_up && `MODE != 3) begin
+        if ($realtime - t_oc > 20_000) err("end 0 TX MMCM input clock stopped");
         if ($realtime - t_pc > 20_000) err("end 0 TX PCS clock stopped");
     end
 
     // progress: every 20 us of simulated time (the GT model runs a few us per wall-clock minute)
     initial forever begin #(64'd20_000_000);
         $display("  hb %0.0f us: end0 qpll %b txmmcm %b txfsm %b rxfsm %b align %b lock %b | end1 qpll %b txmmcm %b txfsm %b rxfsm %b align %b lock %b | rcv %0d %0d",
-            $realtime/1e6, u0.qplllock, u0.tx_mmcm_locked, u0.tx_fsm_done, u0.rx_fsm_done, u0.phal_done, u0.block_lock,
-            u1.qplllock, u1.tx_mmcm_locked, u1.tx_fsm_done, u1.rx_fsm_done, u1.phal_done, u1.block_lock, rcv[1], rcv[0]);
+            $realtime/1e6, u0.qplllock, u0.tx_mmcm_locked, u0.tx_fsm_done, u0.rx_fsm_done, u0.rx_phal_done_a, u0.block_lock,
+            u1.qplllock, u1.tx_mmcm_locked, u1.tx_fsm_done, u1.rx_fsm_done, u1.rx_phal_done_a, u1.block_lock, rcv[1], rcv[0]);
     end
 
 
@@ -200,13 +203,19 @@ module tb_gtll;
 `define STALECHK(U, SYS) \
     begin : stale_``U \
         reg [2:0] ct = 0, cr = 0; \
+`ifdef TXBYP \
         wire ctn = U.u_gta.gttxreset || U.u_gta.u_txal.tx_phalign_manual_state != 4'b1000; \
+        wire tdn = U.u_gta.tx_phalign_done || U.tx_fsm_done[0]; \
+`else \
+        wire ctn = U.u_gta.gttxreset; \
+        wire tdn = U.tx_fsm_done[0]; \
+`endif \
         wire crn = U.u_gta.gtrxreset || U.u_gta.u_rxal.st != 3'd6; \
         always @(posedge SYS) begin \
             ct <= {ct[1:0], ctn}; \
             cr <= {cr[1:0], crn}; \
-            if (ctn && ct[1] && ct[0] && (U.u_gta.tx_phalign_done || U.tx_fsm_done[0])) begin \
-                stale = stale + 1; if (stale <= 5) err($sformatf("%m: TX done while reset / not aligned (align %b fsm %b)", U.u_gta.tx_phalign_done, U.tx_fsm_done[0])); end \
+            if (ctn && ct[1] && ct[0] && tdn) begin \
+                stale = stale + 1; if (stale <= 5) err($sformatf("%m: TX done while reset / not aligned (fsm %b)", U.tx_fsm_done[0])); end \
             if (crn && cr[1] && cr[0] && (U.u_gta.rx_phalign_done || U.rx_fsm_done[0])) begin \
                 stale = stale + 1; if (stale <= 5) err($sformatf("%m: RX done while reset / not aligned (align %b fsm %b)", U.u_gta.rx_phalign_done, U.rx_fsm_done[0])); end \
         end \
@@ -214,16 +223,21 @@ module tb_gtll;
     if (1) `STALECHK(u0, sys0)
     if (1) `STALECHK(u1, sys1)
 `ifdef MUT_STALE
-    initial force u0.u_gta.tx_phalign_done = 1'b1;
+    initial force u0.tx_fsm_done[0] = 1'b1;
 `endif
 
 
     // ---------------- GT-pin protocol of SFP A's manual alignment, both ends (gtx_bypass_chk.sv) ----------------
-`define BPCHK(U) \
-    gtx_bypass_chk #(.NAME(`"U SFP A`")) chk_``U ( \
-        .gttxreset(U.u_gta.gttxreset), .txdlysreset(U.u_gta.txdlysreset), .txdlysresetdone(U.u_gta.txdlysresetdone), \
+`ifdef TXBYP
+`define BPTX(U) .gttxreset(U.u_gta.gttxreset), .txdlysreset(U.u_gta.txdlysreset), .txdlysresetdone(U.u_gta.txdlysresetdone), \
         .txphinit(U.u_gta.txphinit), .txphinitdone(U.u_gta.txphinitdone), .txphalign(U.u_gta.txphalign), \
-        .txphaligndone(U.u_gta.txphaligndone), .txdlyen(U.u_gta.txdlyen), .tx_done(U.u_gta.tx_phalign_done), \
+        .txphaligndone(U.u_gta.txphaligndone), .txdlyen(U.u_gta.txdlyen), .tx_done(U.u_gta.tx_phalign_done),
+`else
+`define BPTX(U) .gttxreset(1'b0), .txdlysreset(1'b0), .txdlysresetdone(1'b0), .txphinit(1'b0), .txphinitdone(1'b0), \
+        .txphalign(1'b0), .txphaligndone(1'b0), .txdlyen(1'b0), .tx_done(1'b0),
+`endif
+`define BPCHK(U) \
+    gtx_bypass_chk #(.NAME(`"U SFP A`")) chk_``U ( `BPTX(U) \
         .gtrxreset(U.u_gta.gtrxreset), .rxdlysreset(U.u_gta.rxdlysreset), .rxdlysresetdone(U.u_gta.rxdlysresetdone), \
         .rxphalign(U.u_gta.rxphalign), .rxphaligndone(U.u_gta.rxphaligndone), .rxdlyen(U.u_gta.rxdlyen), \
         .rx_done(U.u_gta.rx_phalign_done));
@@ -236,17 +250,17 @@ module tb_gtll;
     integer wd0 = 0, mrst = 0;
     always @(posedge u0.u_txmmcm.rst) if (in_event) mrst = mrst + 1;
     always @(posedge u1.rx_mmcm_rst[0]) if (in_event) rx_restarts = rx_restarts + 1;
-    always @(negedge u1.phal_done[1]) if (in_event) rx_al_falls = rx_al_falls + 1;
-    always @(posedge u1.phal_done[1]) if (in_event) rx_al_rises = rx_al_rises + 1;
+    always @(negedge u1.rx_phal_done_a) if (in_event) rx_al_falls = rx_al_falls + 1;
+    always @(posedge u1.rx_phal_done_a) if (in_event) rx_al_rises = rx_al_rises + 1;
 
     // ---------------- phases ----------------
     wire up = u0.block_lock[0] && u1.block_lock[0] && u0.block_lock[1] && u1.block_lock[1]
-              && (&u0.phal_done) && (&u1.phal_done);
+              && u0.rx_phal_done_a && u1.rx_phal_done_a;
     task automatic wait_up(input string what);
         real t0; t0 = $realtime;
         while (!up && $realtime - t0 < 2e9) #100_000;
         if (!up) begin err($sformatf("%s: no relock in 2 ms (lock A %b%b B %b%b, align %b %b)", what,
-            u1.block_lock[0], u0.block_lock[0], u1.block_lock[1], u0.block_lock[1], u1.phal_done, u0.phal_done)); end
+            u1.block_lock[0], u0.block_lock[0], u1.block_lock[1], u0.block_lock[1], u1.rx_phal_done_a, u0.rx_phal_done_a)); end
         else $display("  %0.3f us: %s: all locked and aligned", $realtime / 1e6, what);
     endtask
     task automatic run_phase(input integer p);
@@ -283,11 +297,12 @@ module tb_gtll;
                     $display("  %0.3f us: soft reset of end 0", $realtime / 1e6);
                     force u0.vio_rst = 1'b1;
 `ifdef MUT_STALE2
-                    force u0.u_gta.tx_phalign_done = 1'b1;
+                    force u0.tx_fsm_done[0] = 1'b1;
 `endif
                     #(2_000_000); release u0.vio_rst;
                     // wait until the restart has really started before waiting for the relock
                     #(5_000_000);
+`ifdef TXBYP
                 end else if (`MODE == 3) begin
                     $display("  %0.3f us: end 0 TX MMCM: input stopped 5 us, LOCKED held low 30 us", $realtime / 1e6);
                     wd0 = u0.tx_wd_n; mrst = 0; in_event = 1'b1;
@@ -299,6 +314,7 @@ module tb_gtll;
                     $display("  end 0 TX MMCM watchdog resets %0d, MMCM resets seen %0d, locked %b", u0.tx_wd_n - wd0, mrst, u0.tx_mmcm_locked);
                     if (u0.tx_wd_n == wd0 || mrst == 0) err("end 0 TX MMCM watchdog did not reset the MMCM");
                     if (!u0.tx_mmcm_locked) err("end 0 TX MMCM did not relock");
+`endif
                 end else if (`MODE == 2) begin
                     $display("  %0.3f us: pull 0->1 SFP A for %0d us", $realtime / 1e6, `PULL_US);
                     rx_restarts = 0; rx_al_falls = 0; rx_al_rises = 0; in_event = 1'b1;
@@ -311,7 +327,7 @@ module tb_gtll;
                     in_event = 1'b0;
                     $display("  end 1 SFP A RX during the pull: %0d RX MMCM resets (FSM restarts), alignment done fell %0d rose %0d",
                         rx_restarts, rx_al_falls, rx_al_rises);
-                    if (`PULL_US >= 150 && (rx_restarts == 0 || rx_al_falls == 0 || rx_al_rises == 0 || !u1.phal_done[1]))
+                    if (`PULL_US >= 150 && (rx_restarts == 0 || rx_al_falls == 0 || rx_al_rises == 0 || !u1.rx_phal_done_a))
                         err("PULL_US >= 150 but end 1's SFP A RX did not restart and realign");
                 end
             end

@@ -9,7 +9,7 @@ file mkdir build
 # no image of an earlier build may survive a failed (or gated) one
 file delete -force build/top.bit build/top.bin build/top.ltx build/top.prm
 create_project -in_memory -part xc7k325tffg676-2
-read_ip [list $d/ip/gtx10g/gtx10g.xci $d/ip/gtx10g_ll/gtx10g_ll.xci $d/ip/gtx10g_llm/gtx10g_llm.xci $d/ip/status_vio/status_vio.xci \
+read_ip [list $d/ip/gtx10g/gtx10g.xci $d/ip/gtx10g_ll/gtx10g_ll.xci $d/ip/status_vio/status_vio.xci \
               $d/ip/pcie_x4/pcie_x4.xci $d/ip/jtag_axi_m/jtag_axi_m.xci]
 set_property generate_synth_checkpoint false [get_files *.xci]
 generate_target all [get_ips]

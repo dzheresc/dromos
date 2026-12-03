@@ -2,8 +2,9 @@
 //
 // Register map (32-bit words, byte offsets):
 //   0x000 ID       RO  0x4B375043 ("K7PC")
-//   0x004 VERSION  RO  0x00110005 (k7_trader; minor 1: log DMA at 0x100..0x17F; 2: FCS speculation; 3: reserved (GTX buffer bypass);
-//                                4: PHY pipeline trim; 5: SFP A GTX TX/RX buffer bypass on top of 4)
+//   0x004 VERSION  RO  0x00110006 (k7_trader; minor 1: log DMA at 0x100..0x17F; 2: FCS speculation; 3: reserved (GTX buffer bypass);
+//                                4: PHY pipeline trim; 5: SFP A GTX TX/RX buffer bypass (bad TX on HW);
+//                                6: SFP A GTX RX buffer bypass only, on top of 4)
 //   0x008 STATUS   RO  [0] busy  [1] CS asserted
 //   0x00C CTRL     RW  [7:0] SCK half period in clk cycles (min 4, reset 8 = 15.6 MHz at 250 MHz)
 //   0x010 XFER     WO  [10:0] byte count (1..1024), [31] keep CS asserted after
@@ -16,8 +17,9 @@
 //   0x020 ETH_STAT RO  10GBASE-R status, live:
 //                      [0] QPLL lock [1] TX MMCM lock [3:2] TX FSM done B,A [5:4] RX FSM done B,A
 //                      [7:6] TX reset done B,A [9:8] RX reset done B,A [11:10] RX MMCM lock B,A
-//                      [15:14] SFP A buffer-bypass phase alignment done RX, TX (since 0x00110005);
-//                      [4] (A) is its RX FSM's done = its RX alignment done (= [15]); [5] (B) as before
+//                      [13] SFP A RX buffer-bypass phase alignment done (since 0x00110006; [12] 0, [15:14] 0;
+//                      0x00110005 had RX, TX alignment done at [13:12]);
+//                      [4] (A) is its RX FSM's done = its RX alignment done (= [13]); [5] (B) as before
 //                      [23:16] SFP A, [31:24] SFP B: [0] block lock [1] high BER [2] rx_status
 //                      [7:3] PCS error count (low bits)
 //   0x024..0x040 ETH rates RO, updated once a second: 0x024 TX PCS clock Hz, 0x028 SFP A RX
@@ -102,7 +104,7 @@ module spi_regs (
       case (addr[11:10])
         2'b00: case (addr[9:2])
           8'h00: rdata <= 32'h4B375043;
-          8'h01: rdata <= 32'h00110005;   // k7_trader, log DMA, FCS speculation, PHY trim, SFP A GT buffer bypass
+          8'h01: rdata <= 32'h00110006;   // k7_trader, log DMA, FCS speculation, PHY trim, SFP A GT RX buffer bypass
           8'h02: rdata <= {30'd0, ~spi_cs_n, busy_o};
           8'h03: rdata <= {24'd0, half};
           8'h05: rdata <= scratch;
