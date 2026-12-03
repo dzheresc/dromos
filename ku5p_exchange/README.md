@@ -472,7 +472,8 @@ image size against the v2 update slot in case it comes back.
 HLS core (`cd hls/match_engine && NODE=0 ./run.sh csynth && NODE=0 ./run.sh package`). build.tcl reads the
 packaged IP (ip_repo_paths, `match_engine_0`) and reports build/top.bin's size against the MultiBoot
 update slot (v2 layout, golden = ku5p_pcie: 0x500000-0xFFFFFF, 11534336 bytes): `SIZE WARNING` if it is
-larger, but the build does not fail (a warning only since #59). The build does fail, with no bitstream (the previous
+larger, but the build does not fail (a warning only since #59). The warning is expected while MultiBoot is shelved: the
+image is a single one at 0 in the 16 MB flash (a96edbb, 0x0010000A: 11564092 bytes, 29756 over the slot). The build does fail, with no bitstream (the previous
 build's top.bit/ltx/bin are deleted at its start), when bus skew or any timing constraint fails: setup, hold,
 recovery/removal or pulse width. `ALLOW_TIMING_FAIL=1` (exactly `1`, bring-up only) writes it anyway and says so
 on a WARNING line and on `BUILD DONE ... TIMING FAILED (overridden)`. The first full build
