@@ -1,14 +1,14 @@
 #!/bin/sh
 # K7 GT + PCS latency bench (tb_gtlat.sv): two eth10g instances, GTXE2 simulation model, xsim 2024.2.
 # Needs the gtx10g output products: vivado -mode batch -nojournal -nolog -source sim/gen_gtx10g.tcl
-#   PPM=0 NFR=200     Run pinned: numactl --cpunodebind=1 --membind=1 sh k7_trader/sim/run_gtlat.sh
+#   PPM=0 NFR=200 STAGES=1     Run pinned: numactl --cpunodebind=1 --membind=1 sh k7_trader/sim/run_gtlat.sh
 set -e
 cd "$(dirname "$0")"
 V=${VIVADO_BIN:-/opt/Xilinx/Vivado/2024.2/bin}
-W=gtlat_${PPM:-0}
+W=gtlat_${PPM:-0}${STAGES:+_st}
 mkdir -p $W && cd $W
 R=../../rtl; E=../../rtl/verilog-ethernet; G=../../ip/gtx10g
-$V/xvlog -sv -d PPM=${PPM:-0} -d NFR=${NFR:-200} ../tb_gtlat.sv $R/eth10g.v $R/gearbox.v $R/rx_lock_wd.v \
+$V/xvlog -sv -d PPM=${PPM:-0} -d NFR=${NFR:-200} ${STAGES:+-d STAGES} ../tb_gtlat.sv $R/eth10g.v $R/gearbox.v $R/rx_lock_wd.v \
   $E/eth_phy_10g.v $E/eth_phy_10g_tx.v $E/eth_phy_10g_rx.v $E/eth_phy_10g_tx_if.v $E/eth_phy_10g_rx_if.v \
   $E/eth_phy_10g_rx_ber_mon.v $E/eth_phy_10g_rx_frame_sync.v $E/eth_phy_10g_rx_watchdog.v \
   $E/xgmii_baser_enc_64.v $E/xgmii_baser_dec_64.v $E/lfsr.v \
@@ -16,5 +16,5 @@ $V/xvlog -sv -d PPM=${PPM:-0} -d NFR=${NFR:-200} ../tb_gtlat.sv $R/eth10g.v $R/g
   $V/../data/verilog/src/glbl.v > xvlog.log 2>&1 || { tail -20 xvlog.log; exit 1; }
 $V/xelab -debug off -L unisims_ver -L secureip tb_gtlat glbl -s snap > xelab.log 2>&1 || { tail -20 xelab.log; exit 1; }
 $V/xsim snap -R > xsim.log 2>&1 || true
-grep -E "block lock|->|ERR|PASS|FAIL" xsim.log | head -40
+grep -E "block lock|->|ERR|PASS|FAIL|STAGE" xsim.log | head -60
 grep -q "^PASS" xsim.log
