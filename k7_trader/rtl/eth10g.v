@@ -1,6 +1,6 @@
 // 10GBASE-R PCS bring-up on both SFP+ cages of the xc7k325t board, license-free:
-//   GTX from the free 7-series GT wizard (raw 64-bit, 10.3125 Gb/s, QPLL); SFP A (the trading link) in TX and
-//   RX buffer bypass (gtx_ll_lane.v, IP gtx10g_ll), SFP B buffered (IP gtx10g),
+//   GTX from the free 7-series GT wizard (raw 64-bit, 10.3125 Gb/s, QPLL); SFP A (the trading link) with its RX
+//   buffer bypassed and its TX buffered (gtx_ll_lane.v, IP gtx10g_ll), SFP B buffered (IP gtx10g),
 //   fabric gearbox (gearbox.v), and the open-source PCS eth_phy_10g from
 //   verilog-ethernet (MIT, rtl/verilog-ethernet). In k7_link both cages carry the
 //   XGMII of a MAC (link_port.v, ports *_a and *_b).
@@ -119,7 +119,8 @@ module eth10g (
     wire        esc_rst;
     wire [7:0]  esc_a, esc_b;
 
-    // SFP A: buffer bypass (manual phase alignment, wizard startup FSMs); owns the QPLL reset request
+    // SFP A: RX buffer bypass (manual RX phase alignment, wizard startup FSMs), TX buffered; owns the QPLL reset
+    // request
     gtx_ll_lane u_gta (
         .sysclk(clk), .soft_reset_tx(reset), .soft_reset_rx(reset | esc_rst),
         .tx_fsm_reset_done(tx_fsm_done[0]), .rx_fsm_reset_done(rx_fsm_done[0]),

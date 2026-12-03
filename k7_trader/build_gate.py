@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Writes build_gate.tcl next to build.tcl: build.tcl plus clocking gates for the SFP A buffer bypass (tx-k7-gtll),
+# Writes build_gate.tcl next to build.tcl: build.tcl plus clocking gates for the SFP A RX buffer bypass (tx-k7-gtll),
 # as ku5p_exchange's build_gate.py. Always regenerate from the current build.tcl. The gates:
 #   after opt_design  GT CLOCK CHECK: both GTXE2s' TXUSRCLK / TXUSRCLK2 are driven by the TX MMCM's two BUFGs
 #                     (eth/u_txmmcm/u_b0, u_b1), whose input is the reference clock BUFG (eth/u_refbufg, from the
