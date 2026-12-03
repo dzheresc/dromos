@@ -69,6 +69,7 @@ ila_*.csv
 /ku5p_pcie/ip/
 /ku5pf_ddr/ip/
 /ku5p_10g/ip/
+/ku5p_exchange/ip/
 # Vivado congestion reports from place/route
 cong/
 # Project-mode folders made by create_project.tcl / proj_build.tcl

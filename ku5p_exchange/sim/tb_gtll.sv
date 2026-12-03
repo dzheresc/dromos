@@ -14,7 +14,7 @@
 // release, its block lock rising and the far end's tx_rst release) (C6), printed as min / max per episode. Within one lock the 1-in-33 TX / RX pauses add 0 or 1
 // gated cycle (6.206 ns) depending on where they fall, and each PMA reset re-picks USRCLK2's phase against USRCLK
 // (the user-clock BUFG_GTs are cleared on ~pmaresetdone, PG182), which adds half-cycle (3.103 ns) steps: PASS needs
-// <= 6.3 ns (one gated cycle) within a lock and <= 13 ns across locks (whole-UI steps from the new word / block alignment included).
+// <= 6.3 ns (one gated cycle) within a lock and <= 15.92 ns across locks (derived bound 15.418 ns + 0.5, see the check).
 // Hard checks besides: TX gate, the cut-through FIFO, the PCS in reset at every user-clock CLR, and each lane's
 // fabric TX and RX USRCLK2 (third BUFG_GTs) in phase with the GT's own after every reset.
 //   defines: GTLL_MASK (lanes on the low-latency path, default 2'b10: lane 0 buffered and owning the QPLL, lane 1
@@ -370,9 +370,23 @@ module tb_gtll;
                 // the split at rx_rst release every episode of wd20 / NWD=6 is <= 6.206 ns, review-ll 2026-12-03)
                 if (emax[i][j] - emin[i][j] > 6300.0) begin errs = errs + 1; $display("ERR lane %0d %s episode %0d: spread more than one gated cycle", i/2, i % 2 ? "A->B" : "B->A", j); end
             end
-            // across locks: a relock takes a new word / block alignment, so the latency moves by whole UI (97 ps),
-            // up to one 32-bit internal word (3.1 ns): cycle + word + margin
-            if (hi - lo > 13000.0) begin errs = errs + 1; $display("ERR lane %0d %s: spread over locks more than 13 ns", i/2, i % 2 ? "A->B" : "B->A"); end
+            // across locks, low-latency lane, one direction (UI = 1/10.3125 GHz = 96.97 ps, P = one USRCLK2 / gated
+            // cycle = 64 UI = 6.206 ns, USRCLK = 32-bit internal word = P/2). The bench stamps /S/ on the sender's gated
+            // TX edge and on the receiver's gated RX edge; the receiver's RX clock is recovered from the sender's TX, so
+            // within a lock the two edge grids keep a fixed phase (any PPM) and every latency is L0 or L0 + P.
+            //   TX, per relock: USRCLK2's phase against USRCLK (BUFG_GT CLR on ~pmaresetdone)        0 or P/2
+            //   TX, per frame:  where the 1-in-33 TXSEQUENCE pause lands (sync gearbox sawtooth, 2 UI
+            //                   per block, 0..62 UI) together with the RX gearbox's RXDATAVALID pause:
+            //                   both grids are locked, so the sum is one gated cycle                   0 or P
+            //   RX, per relock: the deserializer's 32-bit word boundary against the arriving blocks
+            //                   (the slip position, whole UI, 0..31 UI) and the fabric RX USRCLK2's
+            //                   half-cycle phase pick (0 or 32 UI): the RX gated grid can sit at any of
+            //                   the 64 UI positions against the block, so the wait for the edge        0 .. P - 1 UI
+            // worst case: P/2 + P + (P - 1 UI) = 2.5 P - 1 UI = 15.418 ns; limit = that + 0.5 ns = 15.918 ns.
+            // (13 ns until 2026-12-03 was an observed value: main d87b5d7 measured 14.642 ns with NALL=12.)
+            // The buffered lanes (0 / 3: elastic buffers, async gearbox) are not covered by this derivation; they
+            // measure <= 8.15 ns in every run so far and are held to the same limit.
+            if (hi - lo > 15918.0) begin errs = errs + 1; $display("ERR lane %0d %s: spread over locks more than 15.918 ns", i/2, i % 2 ? "A->B" : "B->A"); end
         end
         $display("TX gate: %0d USRCLK2 edges checked, %0d errors", gate_n, gate_err);
         $display("cut-through RX FIFO (B lane %0d): %0d words read, max fill %0d of 64, %0d errors", EV, ct_n, ct_max, ct_err);
