@@ -22,7 +22,9 @@ read_xdc $d/top.xdc
 set tp [expr {[info exists env(TRADER_PORT)] ? $env(TRADER_PORT) : "A"}]
 if {$tp ni {A B}} { error "TRADER_PORT must be A or B" }
 puts "TRADER_PORT $tp"
-synth_design -top top -include_dirs $d/rtl -generic TRADER_PORT=\"$tp\"
+set vd [expr {[info exists env(TXCLK_PLL)] && $env(TXCLK_PLL) eq "1" ? {-verilog_define TXCLK_PLL} : {}}]
+puts "TXCLK_PLL [expr {$vd ne {} ? 1 : 0}]"
+synth_design -top top -include_dirs $d/rtl -generic TRADER_PORT=\"$tp\" {*}$vd
 # verilog-ethernet CDCs: bus-skew bounds on the async FIFO pointers, ASYNC_REG (shared file, see header)
 source $d/eth_cdc.tcl
 write_checkpoint -force build/synth.dcp

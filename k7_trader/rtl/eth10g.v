@@ -57,7 +57,7 @@ module eth10g (
         por <= (por_cnt != 20'hFFFFF);
     end
     wire       vio_rst;
-    wire       vio_bitrev;     // unused since 0x00110004 (was: reverse bit order of each 64-bit GT word)
+    wire       vio_txhold;     // tx-k7-gtll-txexp: 1 = SFP A TXDLYEN low once the TX is aligned (delay aligner held)
     wire [1:0] vio_rxpol, vio_txpol;
     wire       reset = por | vio_rst;
 
@@ -136,7 +136,11 @@ module eth10g (
     reg  tx_mmcm_rst = 1'b1;
     always @(posedge clk) tx_mmcm_rst <= por | (tx_mmcm_rst_a & ~(tx_up & txmlk_s[1])) | twd_rst;
     BUFG u_txoutbufg (.I(txoutclk_a), .O(txoutclk_a_bufg));
-    usrclk_mmcm #(.CLKIN_PERIOD(6.400), .MULT(33.0), .DIV(4)) u_txmmcm (
+`ifdef TXCLK_PLL
+    usrclk_pll u_txmmcm (                 // tx-k7-gtll-txexp E2: PLLE2 (M 33, D 4) instead of the MMCM
+`else
+    usrclk_mmcm #(.CLKIN_PERIOD(6.400), .MULT(33.0), .DIV(4), .BW("HIGH")) u_txmmcm (   // E1: BANDWIDTH HIGH
+`endif
         .clkin(txoutclk_a_bufg), .rst(tx_mmcm_rst), .usrclk(txusrclk), .usrclk2(txusrclk2),
         .usrclk2_raw(txclk2_raw), .locked(tx_mmcm_locked));
 
@@ -172,7 +176,7 @@ module eth10g (
         .rxresetdone(rxresetdone[0]),
         .txusrclk(txusrclk), .txusrclk2(txusrclk2), .txdata(txdata0),
         .gtxtxn(sfp_a_tx_n), .gtxtxp(sfp_a_tx_p), .txoutclk(txoutclk_a), .txresetdone(txresetdone[0]),
-        .txpolarity(vio_txpol[0]),
+        .txpolarity(vio_txpol[0]), .txdly_hold(vio_txhold),
         .tx_phalign_done(phal_done[0]), .rx_phalign_done(phal_done[1])
     );
 
@@ -405,7 +409,7 @@ module eth10g (
         .probe_in0(misc), .probe_in1(st_a), .probe_in2(st_b), .probe_in3(hz_tx),
         .probe_in4(hz_rx_a), .probe_in5(r_idle_a), .probe_in6(r_lf_a), .probe_in7(r_rf_a),
         .probe_in8(r_idle_b), .probe_in9(r_lf_b), .probe_in10(r_rf_b),
-        .probe_out0(vio_rst), .probe_out1(vio_bitrev), .probe_out2(vio_rxpol), .probe_out3(vio_txpol)
+        .probe_out0(vio_rst), .probe_out1(vio_txhold), .probe_out2(vio_rxpol), .probe_out3(vio_txpol)
     );
 endmodule
 
@@ -413,19 +417,39 @@ endmodule
 module usrclk_mmcm #(
     parameter real    CLKIN_PERIOD = 6.4,
     parameter real    MULT = 33.0,
-    parameter integer DIV  = 4
+    parameter integer DIV  = 4,
+    parameter         BW   = "OPTIMIZED"
 ) (
     input  wire clkin, input wire rst,
     output wire usrclk, output wire usrclk2, output wire usrclk2_raw, output wire locked
 );
     wire fb, c0, c1;
     MMCME2_BASE #(
-        .CLKIN1_PERIOD(CLKIN_PERIOD), .CLKFBOUT_MULT_F(MULT), .DIVCLK_DIVIDE(DIV),
+        .CLKIN1_PERIOD(CLKIN_PERIOD), .CLKFBOUT_MULT_F(MULT), .DIVCLK_DIVIDE(DIV), .BANDWIDTH(BW),
         .CLKOUT0_DIVIDE_F(4.0), .CLKOUT1_DIVIDE(8)
     ) u_mmcm (
         .CLKIN1(clkin), .CLKFBIN(fb), .CLKFBOUT(fb), .CLKFBOUTB(),
         .CLKOUT0(c0), .CLKOUT0B(), .CLKOUT1(c1), .CLKOUT1B(),
         .CLKOUT2(), .CLKOUT2B(), .CLKOUT3(), .CLKOUT3B(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
+        .LOCKED(locked), .PWRDWN(1'b0), .RST(rst)
+    );
+    BUFG u_b0 (.I(c0), .O(usrclk));
+    BUFG u_b1 (.I(c1), .O(usrclk2));
+    assign usrclk2_raw = c1;
+endmodule
+
+// tx-k7-gtll-txexp E2: PLLE2 version of usrclk_mmcm for the TX (156.25 MHz in, 322.27 / 161.13 MHz out).
+module usrclk_pll (
+    input  wire clkin, input wire rst,
+    output wire usrclk, output wire usrclk2, output wire usrclk2_raw, output wire locked
+);
+    wire fb, c0, c1;
+    PLLE2_BASE #(
+        .CLKIN1_PERIOD(6.400), .CLKFBOUT_MULT(33), .DIVCLK_DIVIDE(4), .BANDWIDTH("OPTIMIZED"),
+        .CLKOUT0_DIVIDE(4), .CLKOUT1_DIVIDE(8)
+    ) u_mmcm (
+        .CLKIN1(clkin), .CLKFBIN(fb), .CLKFBOUT(fb),
+        .CLKOUT0(c0), .CLKOUT1(c1), .CLKOUT2(), .CLKOUT3(), .CLKOUT4(), .CLKOUT5(),
         .LOCKED(locked), .PWRDWN(1'b0), .RST(rst)
     );
     BUFG u_b0 (.I(c0), .O(usrclk));

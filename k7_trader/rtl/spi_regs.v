@@ -102,7 +102,11 @@ module spi_regs (
       case (addr[11:10])
         2'b00: case (addr[9:2])
           8'h00: rdata <= 32'h4B375043;
-          8'h01: rdata <= 32'h00110005;   // k7_trader, log DMA, FCS speculation, PHY trim, SFP A GT buffer bypass
+`ifdef TXCLK_PLL
+          8'h01: rdata <= 32'h00110008;   // tx-k7-gtll-txexp E2 (verif only): TX+RX bypass, TX clocks from a PLLE2
+`else
+          8'h01: rdata <= 32'h00110007;   // tx-k7-gtll-txexp E1 (verif only): TX+RX bypass, TX MMCM BANDWIDTH HIGH
+`endif
           8'h02: rdata <= {30'd0, ~spi_cs_n, busy_o};
           8'h03: rdata <= {24'd0, half};
           8'h05: rdata <= scratch;

@@ -35,6 +35,7 @@ module gtx_ll_lane (
     output wire        txoutclk,
     output wire        txresetdone,
     input  wire        txpolarity,
+    input  wire        txdly_hold,             // txexp: drop TXDLYEN once the TX is aligned (async, static)
     // buffer-bypass status (sysclk domain): alignment done per direction (TX: since the last TX reset)
     output wire        tx_phalign_done, rx_phalign_done
 );
@@ -69,7 +70,7 @@ module gtx_ll_lane (
         .gt0_txpostcursor_in(5'd0), .gt0_txprecursor_in(5'd0),
         .gt0_gttxreset_in(gttxreset), .gt0_txuserrdy_in(txuserrdy),
         .gt0_txusrclk_in(txusrclk), .gt0_txusrclk2_in(txusrclk2), .gt0_txprbsforceerr_in(1'b0),
-        .gt0_txdlyen_in(txdlyen), .gt0_txdlysreset_in(txdlysreset), .gt0_txdlysresetdone_out(txdlysresetdone),
+        .gt0_txdlyen_in(txdlyen & ~(txdly_hold & tx_phalign_done)), .gt0_txdlysreset_in(txdlysreset), .gt0_txdlysresetdone_out(txdlysresetdone),
         .gt0_txphalign_in(txphalign), .gt0_txphaligndone_out(txphaligndone), .gt0_txphalignen_in(1'b1),
         .gt0_txphdlyreset_in(1'b0), .gt0_txphinit_in(txphinit), .gt0_txphinitdone_out(txphinitdone),
         .gt0_txbufstatus_out(), .gt0_txdiffctrl_in(4'b1110), .gt0_txinhibit_in(1'b0), .gt0_txmaincursor_in(7'd0),
