@@ -29,6 +29,8 @@ module top #(
   // QSFP28 (quad 227, 100 MHz refclk on K7/K6; control pins on bank 86, 3.3 V)
   input  wire              qsfp_refclk_p,
   input  wire              qsfp_refclk_n,
+  input  wire              sys_clk_p,      // 100 MHz system oscillator, H23 / H24 (bank 66), DIFF_SSTL12
+  input  wire              sys_clk_n,
   input  wire [3:0]        qsfp_rx_p,
   input  wire [3:0]        qsfp_rx_n,
   output wire [3:0]        qsfp_tx_p,
@@ -217,7 +219,7 @@ module top #(
                              user_lnk_up, neg_width, 2'b00, cur_speed, 2'b00, ltssm};
 
   // user_clk is 250 MHz here: reset SCK half period 8 -> 15.6 MHz (as on the K7)
-  spi_regs #(.ID(32'h4B555043), .VERSION(32'h00100008), .FEAT(FEAT), .HALF_RESET(8'd8)) regs (
+  spi_regs #(.ID(32'h4B555043), .VERSION(32'h00100009), .FEAT(FEAT), .HALF_RESET(8'd8)) regs (
     .clk(user_clk), .rst(por),
     .req(r_req), .we(r_we), .addr(r_addr), .wdata(r_wdata), .ack(bus_ack), .rdata(spi_rdata),
     .link_status(link_status),
@@ -281,8 +283,8 @@ module top #(
   // 0xC04 QSTAT  RO [0] QPLL0 lock  [1] ModPrsL (0 = module present)  [2] IntL
   //                 [7:4] gtpowergood  [11:8] tx reset done  [15:12] rx reset done
   //                 [19:16] tx usrclk active  [23:20] rx usrclk active  [27:24] CDR lock
-  //                 [31:28] rx datavalid dropped (sticky)
-  // 0xC08 TXHZ   RO TX PCS clock, Hz (156.25 MHz expected)
+  //                 [31:28] TX or RX buffer-bypass alignment error (sticky until that lane's next RX reset)
+  // 0xC08 TXHZ   RO TX PCS clock, Hz (gated 161.13 MHz: 156.25 M edges/s expected)
   // 0xC0C QID    RO 0x51534650 ("QSFP")
   // 0xC20 + 0x20*n, lane n = 0..3 (breakout end n+1, GTY X0Y(12+n)):
   //   +0x00 status [0] block lock  [1] high BER  [2] rx_status (lock and no high BER)
@@ -293,7 +295,7 @@ module top #(
   //                without lock, or 100 ms without lock), bring-up included, saturating at 255
   //   +0x04 RX PCS clock Hz   +0x08 idle words/s   +0x0C local fault/s   +0x10 remote fault/s
   //   +0x14 bad blocks/s      +0x18 frame starts/s
-  // Rates update once a second (window timed from the QSFP 100 MHz oscillator).
+  // Rates update once a second (window timed from the 100 MHz system oscillator, H23/H24).
   //
   // 0xD00 + 0x40*n, port n = lane n (MAC + ARP/ping/UDP-7 responder, see link_port.v/echo_core.v):
   //   +0x00 RX_GOOD  +0x04 RX_BAD_FCS  +0x08 RX_BAD_FRAME  +0x0C RX_FIFO_OVERFLOW
@@ -316,7 +318,13 @@ module top #(
   wire [31:0] q_stat, q_txhz;
   wire [127:0] q_lane;
   wire [32*6*4-1:0] q_rates;
-  wire q_freerun;
+  // free-running 100 MHz: the board's system oscillator (H23/H24, checked on the card 2026-12-02: MMCM lock, -1.5 ppm
+  // against the QSFP oscillator). It used to be the QSFP refclk through a BUFG_GT; quad 227's region needs all 24 of
+  // its BUFG_GTs for the four lanes' user clocks (qsfp10g.v gt_lane). Drives the GT reset controllers, rx_lock_wd,
+  // the per-second rate window and the core MMCM.
+  wire q_freerun, sys_clk_ib;
+  IBUFDS u_sysclk (.I(sys_clk_p), .IB(sys_clk_n), .O(sys_clk_ib));
+  BUFG   u_sysbuf (.I(sys_clk_ib), .O(q_freerun));
   qsfp10g #(.CLK_HZ(250_000_000)) qsfp (
     .clk(user_clk), .rst(por),
     .refclk_p(qsfp_refclk_p), .refclk_n(qsfp_refclk_n),
@@ -329,7 +337,7 @@ module top #(
     .r_tdata(x_rd), .r_tkeep(x_rk), .r_beat(x_rb), .r_tlast(x_rl), .r_tuser(x_ru), .r_ts(x_rts),
     .r_tfirst(x_rf), .lane_rxclk(lane_rxclk), .lane_rxrst(lane_rxrst), .lane_txufl(x_uf),
     .ts_clk(core_clk), .ts_cyc(x_ts),
-    .stat(q_stat), .lane_stat(q_lane), .lane_rates(q_rates), .tx_hz(q_txhz), .freerun_o(q_freerun)
+    .stat(q_stat), .lane_stat(q_lane), .lane_rates(q_rates), .tx_hz(q_txhz), .freerun(q_freerun)
   );
   assign qsfp_lpmode   = qctrl[24];
   assign qsfp_reset_n  = ~qctrl[25];

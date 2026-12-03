@@ -15,7 +15,7 @@ file delete -force {*}[glob -nocomplain build/top.bit build/top.ltx build/top*.b
 set dual [expr {[lsearch $argv dual] >= 0}]
 set leds [expr {[lsearch $argv noleds] < 0}]
 create_project -in_memory -part xcku5p-ffvb676-1-e
-read_ip [list $d/ip/pcie_ku/pcie_ku.xci $d/ip/jtag_axi_m/jtag_axi_m.xci $d/ip/gty10g_full/gty10g_full.xci $d/ip/gty10g_ch/gty10g_ch.xci]
+read_ip [list $d/ip/pcie_ku/pcie_ku.xci $d/ip/jtag_axi_m/jtag_axi_m.xci $d/ip/gty10g_full/gty10g_full.xci $d/ip/gty10g_ch/gty10g_ch.xci $d/ip/gty10g_ll_ch/gty10g_ll_ch.xci]
 set part [get_property PART [lindex [get_ips pcie_ku] 0]]
 if {$part ne "" && $part ne [get_property PART [current_project]]} { set_property PART $part [current_project] }
 # the HLS matching engine from its IP catalog package

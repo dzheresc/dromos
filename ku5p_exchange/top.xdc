@@ -70,6 +70,12 @@ set_false_path -to [get_cells {reboot/req_s_reg[0]}]
 set_property PACKAGE_PIN K7 [get_ports qsfp_refclk_p]
 set_property PACKAGE_PIN K6 [get_ports qsfp_refclk_n]
 create_clock -period 10.000 -name qsfp_refclk [get_ports qsfp_refclk_p]
+
+## 100 MHz system oscillator (Y1), bank 66 (HP, 1.2 V), GC pair, AC-coupled and biased on the board: the free-running
+## clock (top.v). DIFF_SSTL12 checked on the card 2026-12-02 (probe: MMCM lock, 99.99985 MHz vs the QSFP oscillator).
+set_property -dict {PACKAGE_PIN H23 IOSTANDARD DIFF_SSTL12} [get_ports sys_clk_p]
+set_property -dict {PACKAGE_PIN H24 IOSTANDARD DIFF_SSTL12} [get_ports sys_clk_n]
+create_clock -period 10.000 -name sys_clk [get_ports sys_clk_p]
 set_property PACKAGE_PIN D2 [get_ports {qsfp_rx_p[0]}]
 set_property PACKAGE_PIN C4 [get_ports {qsfp_rx_p[1]}]
 set_property PACKAGE_PIN B2 [get_ports {qsfp_rx_p[2]}]

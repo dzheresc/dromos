@@ -1,8 +1,8 @@
 `timescale 1ns / 1ps
 // ku5p_exchange shell top: everything between qsfp10g's lanes and the PCIe register bus.
 //
-// Clocks: core_clk = 156.25 MHz from an MMCM on the QSFP 100 MHz oscillator (freerun, BUFG_GT in
-// qsfp10g): 100 x 12.5 / 8. Engine, front ends, back end, logger and the protocol clock
+// Clocks: core_clk = 156.25 MHz from an MMCM on the 100 MHz system oscillator (freerun, IBUFDS + BUFG in
+// top.v, H23/H24; the QSFP oscillator before 0x00100009): 100 x 12.5 / 8. Engine, front ends, back end, logger and the protocol clock
 // (now_cyc, now_ns = cycles * 32 / 5) run on it. Each lane keeps its own TX/RX clocks; RX taps
 // (cut-through, straight from the MAC RX, bad frames included) cross lane RX clock -> core in async FIFOs, frames to the lanes cross core -> lane TX clock in
 // frame FIFOs (link_port's aux TX port then sends whole frames between responder frames).
@@ -13,7 +13,7 @@
 //   ex_tap + ex_rx + ex_merge + ex_tx + ex_regs records -> ex_log -> BAR0 (ex_regs)
 `default_nettype none
 module ex_core (
-    input  wire         freerun,          // 100 MHz, QSFP oscillator
+    input  wire         freerun,          // 100 MHz, system oscillator (top.v)
     input  wire         por_async,        // reset request (any clock)
     output wire         core_clk,
     output wire         core_locked,

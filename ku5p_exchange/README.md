@@ -147,9 +147,45 @@ the same way.
 Built on ku5p_10g (`rtl/top.v`, `qsfp10g.v`, `link_port.v`): PCIe endpoint, flash SPI and REBOOT
 unchanged (pcie_cq_pio.v, spi_regs.v, fpga_reboot.v are byte-identical to ku5p_pcie's), the 4 QSFP lanes
 with their MAC + ARP/ping/UDP-7 responders, the BAR0 map below 0xE00. ku5p_10g's latency generator is
-removed; 0xE00..0xFFC is the trading map above. VERSION 0x00100008 (cut-through TX; 0x00100007 RX reset-window fix; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
+removed; 0xE00..0xFFC is the trading map above. VERSION 0x00100009 (main 0x00100008 + the low-latency GTY lanes of tx-ex-gtll, see "GT lanes" below; 0x00100008 cut-through TX; 0x00100007 RX reset-window fix; 0x00100006 low-latency GTY lanes on tx-ex-gtll only; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
 0x00100000 before the log DMA),
 MAGIC "EXCH".
+
+**GT lanes (`rtl/qsfp10g.v` gt_lane, VERSION 0x00100006 on tx-ex-gtll, 0x00100009 merged onto main).** Per lane, qsfp10g's GTLL_LANES (default 4'b0110)
+picks the low-latency path (lanes 1 = K7 trader and 2 = zlab client) or the buffered one (lanes 0 and 3: gty10g_full
+/ gty10g_ch, 64B66B_ASYNC gearbox, TX/RX buffers, 156.25 MHz user clocks, as before 0x00100006). Lane 0 owns the QPLL
+and must stay buffered. All four low-latency lanes do not fit the clock routing (58cc162: place_design 30-678, 6
+BUFG_GT + 2 BUFGCE per lane); the free-running 100 MHz is the system oscillator (H23/H24) since 58cc162.
+Low-latency lanes: GTY wizard gty10g_ll_ch (gen_ip.tcl): 64B66B
+sync gearbox with a 4-byte internal width, TX and RX buffers bypassed (the wizard's buffer-bypass controllers
+realign after every reset), RXUSRCLK from the recovered clock. TXUSRCLK2 / RXUSRCLK2 are 161.13 MHz with one
+paused cycle in 33 (TXSEQUENCE 32 / RXDATAVALID low); the PCS, the MAC (link_port) and everything on
+lane_txclk / lane_rxclk run on BUFGCE-gated copies, 32 edges in 33 = 156.25 M edges per second (as k7_trader),
+so they close at 6.206 ns. The GT's RX USRCLK / USRCLK2 BUFG_GTs load only the GT (their Max Skew check); the
+fabric's RX clock is a third /2 BUFG_GT on the same source with the same CLR (~rxpmaresetdone, PG182), so all
+three leave every PMA reset phase-aligned (UG572). TX takes its BUFGCE straight off TXUSRCLK2 (each USRCLK pair
+in a CLOCK_DELAY_GROUP, clock_groups.tcl).
+Latency, XGMII to XGMII per direction (sim, no cable): about 101 ns mean against 171.2 ns with the earlier
+64B66B_ASYNC gearbox and TX / RX buffers (`sim/tb_gtlat.sv`; the PCS alone is 44.8 ns). It is not constant:
+within one lock a frame sees 0 or 1 extra gated cycle (6.2 ns) from where the 1-in-33 TX / RX pauses fall, and
+each PMA reset re-picks USRCLK2's phase against USRCLK (half-cycle, 3.1 ns steps) and the word / block alignment
+(whole UI): up to 9.3 ns within a lock and 12.7 ns across locks in `sim/tb_gtll.sv`, which runs the production
+gt_lane through watchdog resets, wizard resets (QPLL relock), cable pulls and +/-200 ppm. QSTAT [31:28] is now
+a sticky buffer-bypass alignment error per lane (it was the async gearbox's datavalid drop).
+
+**gtll status and handoff (2026-12-03).** Branch tx-ex-gtll on tx-ex-oeclose d19579f. Reference build of 5fb9a42
+(~/work/ku5p_builds/ku5pex-5fb9a42-ref, REFERENCE ONLY, NEVER FLASH: d19579f predates the RX reset-window fix):
+WNS +0.004, WHS +0.001, Max Skew after place: GT USRCLK pairs +0.467..+0.789 (PCIe PIPECLK +0.155 / CORECLK +0.201,
+as in every build). Left to do: merge onto main (conflicts expected in README.md, rtl/top.v, sim/tb_pcie.v; rtl's
+cut-through TX adds a lane_txufl port and .tx_ufl on link_port in qsfp10g.v, outside gt_lane), then a fresh VERSION,
+the gated build and the hardware A/B (latency, C1/C5/C8 on the card). Merged onto main (7edc771 features: cut-through RX/TX, OE
+close, RX reset-window fix, CNT_TX_ABORT) as branch tx-ex-gtllm, VERSION 0x00100009; the cut-through TX gate and the
+MAC underflow count run on the gated lane TX clock of lanes 1 and 2 (tb_cttx3 is that clock). Simulation:
+`numactl --cpunodebind=1 --membind=1 sh sim/run_gtll.sh` with env LANES, GTLL_MASK (2 = lane 1 low latency), EVLANE,
+NWD / NALL / NPULL / PULL_US, PPM, FLEN / GAP (run set used: wd20 NWD=20, all5 NALL=5, pull2 NPULL=2, +/-200 ppm with
+FLEN=180 GAP=1 NWD=3, buf0 EVLANE=0; all PASS). Build with the Max Skew gate: `python3 build_gate.py` (writes
+build_gate.tcl from build.tcl), then `numactl --cpunodebind=1 --membind=1 vivado -mode batch -nojournal -log
+build_build.log -source build_gate.tcl`; check `grep -E '^(GATE FAIL|ERROR|BUILD DONE)' build_build.log`.
 
 **Log DMA (v2 log transport, `rtl/ex_logdma.v`, BAR0 0x100..0x17F).** The register block, ring and host
 contract are in [doc/logdma.md](doc/logdma.md) (shared with k7_trader). ex_logdma runs on the PCIe user
@@ -202,8 +238,9 @@ episodes once per outage after a qualified lock, not during bring-up nor for 2..
 an outage, a 600-rxclk drop without a reset request restarting the qualification and a 200-rxclk one
 not (the HB_GAP threshold), both counts saturating); mutants FAIL, HB_GAP 1000 and 100 included.
 
-**Clocks.** core_clk = 156.25 MHz from an MMCM on the QSFP 100 MHz oscillator (100 x 12.5 / 8), the same
-oscillator as the GTs, so no drift; not a lane's TXUSRCLK2, because the four TX user clocks come from
+**Clocks.** core_clk = 156.25 MHz from an MMCM on the 100 MHz system oscillator (H23/H24, 100 x 12.5 / 8; since
+0x00100006 on tx-ex-gtll, 0x00100009 on main: it was the QSFP oscillator, whose BUFG_GT site the lanes now need; -1.5 ppm apart on the card, so the
+lane / core FIFOs see the same small offset as from the far end); not a lane's TXUSRCLK2, because the four TX user clocks come from
 separate TXOUTCLK dividers with no fixed phase and a lane reset would stop the core. The engine, the front
 and back ends, the logger and the protocol clock (cycles; ns = cycles * 32 / 5) run on it. Lane TX/RX
 clocks stay per lane; every crossing is an async FIFO or a Gray counter. `clock_groups.tcl` (sourced after
@@ -327,7 +364,8 @@ Not changed, and still the largest items:
   - Mutants that FAIL it: no prefill (gated mode: 142 of 400 frames aborted), no abort, rest of an
     aborted frame not dropped, and tuser not passed.
 
-The core clock and the lane TX clocks come from the same QSFP oscillator. So a cut-through TX FIFO,
+The core clock (system oscillator since 0x00100009 on main) and the lane TX clocks (QSFP oscillator) are about
+1.5 ppm apart on the card, far inside the +-200 ppm tb_cttx covers. So a cut-through TX FIFO,
 with no frame store, could save most of the frame time there, but only if ex_tx is shown to write
 frames without gaps. Outputs caused by a CTRL input (CLEAR's 'C' 'K') have aux 0.
 
