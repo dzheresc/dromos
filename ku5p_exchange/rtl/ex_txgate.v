@@ -6,10 +6,11 @@
 //
 // Why a short prefill is enough: ex_tx only starts a frame when its whole datagram is in its buffer, and
 // then writes one beat per core cycle, without gaps (it waits only for TX FIFO room, which a 4096-beat
-// FIFO in front of a 10G lane never runs out of in practice). The core clock (MMCM) and the lane TX clock
-// (GT, 156.25 MHz, or rtl-2's gated 161.13 MHz with one edge in 33 held: 156.25 M edges/s) come from the
-// same 100 MHz QSFP oscillator, so they have no ppm offset; the lane side can only run ahead of the core
-// inside a gated-clock burst, by at most one beat per 32. A frame therefore starts once
+// FIFO in front of a 10G lane never runs out of in practice). The core clock (MMCM on the 100 MHz system
+// oscillator since 0x00100009) and the lane TX clock (GT on the QSFP oscillator: 156.25 MHz on buffered lanes,
+// the gated 161.13 MHz with one edge in 33 held on the low-latency lanes 1 and 2: 156.25 M edges/s) are
+// about 1.5 ppm apart on the card (a frame of 200 beats drifts 0.0003 beat); the lane side otherwise runs
+// ahead of the core only inside a gated-clock burst, by at most one beat per 32. A frame therefore starts once
 //     beats buffered here >= PRE + 2 + (IPv4 total length >> 8)   (>= PRE + frame_beats / 32 + 1; the
 //                                                                  length is in beat 2; PRE covers the
 //                                                                  CDC jitter)
