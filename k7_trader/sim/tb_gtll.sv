@@ -168,6 +168,13 @@ module tb_gtll;
         if ($realtime - t_pc > 20_000) err("end 0 TX PCS clock stopped");
     end
 
+    // progress: every 20 us of simulated time (the GT model runs a few us per wall-clock minute)
+    initial forever begin #(64'd20_000_000);
+        $display("  hb %0.0f us: end0 qpll %b txmmcm %b txfsm %b rxfsm %b align %b lock %b | end1 qpll %b txmmcm %b txfsm %b rxfsm %b align %b lock %b | rcv %0d %0d",
+            $realtime/1e6, u0.qplllock, u0.tx_mmcm_locked, u0.tx_fsm_done, u0.rx_fsm_done, u0.phal_done, u0.block_lock,
+            u1.qplllock, u1.tx_mmcm_locked, u1.tx_fsm_done, u1.rx_fsm_done, u1.phal_done, u1.block_lock, rcv[1], rcv[0]);
+    end
+
     // ---------------- phases ----------------
     wire up = u0.block_lock[0] && u1.block_lock[0] && u0.block_lock[1] && u1.block_lock[1]
               && (&u0.phal_done) && (&u1.phal_done);
