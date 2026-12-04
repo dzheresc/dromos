@@ -21,7 +21,7 @@ for mode in ${1:-stub hls rtl}; do
     /opt/Xilinx/Vivado/2024.2/data/verilog/src/glbl.v > xvlog_t2t.out 2>&1 || { cat xvlog_t2t.out; echo "run_t2t: FAIL $mode (xvlog)"; f=1; continue; }
   $V/xelab -debug off -L xpm -generic_top "HLS=$G" tb_t2t glbl -s tb_t2t > xelab_t2t.out 2>&1 || { cat xelab_t2t.out; echo "run_t2t: FAIL $mode (xelab)"; f=1; continue; }
   rc=0; $V/xsim tb_t2t -R > xsim_t2t_$mode.out 2>&1 || rc=$?
-  grep -E "^(T2T|FAIL|TEST)" xsim_t2t_$mode.out
+  grep -E "^(T2T|FAIL|TEST|RESET log)" xsim_t2t_$mode.out
   if [ $rc -eq 0 ] && grep -q "TEST PASSED" xsim_t2t_$mode.out && ! grep -Eq "^(ERROR|FATAL|Fatal|Error|FAIL)" xsim_t2t_$mode.out; then
     echo "run_t2t: PASS $mode"
   else

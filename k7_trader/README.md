@@ -470,6 +470,15 @@ nothing moves), KILL engaged while an order is pending, T2T_COUNT without killed
 speculation logic (no kill, no bad verdict, gate open, EARLY 12, no synthetic 'C', marker without gap, no dep in
 stub / core, pending = good, every close good, no marker, seq advanced on failure, no pend timeout) all fail it or
 run_t2t.sh (which fails on any killed good order).
+**Log records across a shell reset (`rtl/tr_log.v`, next image after 0x0011000B).** The log FIFO (xpm, 4096
+records) is reset with the shell, and its write side stays busy (wr_rst_busy) for a while after it. tr_log used
+to write records into it anyway, so they were dropped: every vio_rst / GT soft reset lost the first records after it,
+which are the parameter replay's (verif-am on hardware: 2-3 per reset with the HLS core, 5 with the RTL core, a
+LOG_DROPS step and a log_seq gap each time; the parameters themselves were applied). Now the arbiter takes nothing
+from the source queues while the write side is busy; they hold their records and their writers wait on room. tb_t2t
+checks the log across its reset (no log_seq gap, LOG_DROPS unchanged, all 19 S_PARAM records) and LOG_DROPS = 0 at
+the end of the run (every reset race included); MUT_LOG_NOHOLD (the old behaviour) fails both.
+
 **Parameters after a shell reset (`rtl/tr_shell.v`, since 0x00110009).** The strategy core keeps its own
 parameter copy, fed by one beat per host write, and is reset with the shell (tr_rst = the TX PCS reset: power-up, or
 a GT soft reset such as the debug VIO's vio_rst). The shell's copies (what BAR0 0xE40.. reads back) survive it.

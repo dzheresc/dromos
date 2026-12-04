@@ -130,6 +130,13 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
             if (shell.g_core.u_core.l_valid & shell.g_core.u_core.l_ready & (shell.g_core.u_core.l_rec[79:72] == 8'h20)
                 & (shell.g_core.u_core.l_rec[111:96] == 16'd4)) begin n_done++; done_aux = shell.g_core.u_core.l_rec[255:224]; end
     end endgenerate
+    // the log as it leaves the FIFO (this bench ties the DMA take high: every record is taken at the head)
+    typedef bit [511:0] rec_t;
+    rec_t logq[$];
+    always @(posedge uclk) if (shell.u_log.rd_en && shell.u_log.have && !shell.u_log.mark_head) logq.push_back(shell.u_log.dout);
+    task automatic drain_log(ref rec_t q[$]);
+        q = logq;  logq.delete();
+    endtask
     task automatic wr(input [11:0] a, input [31:0] d);
         @(posedge uclk); req <= 1; we <= 1; addr <= a[11:2]; wdata <= d;
         @(posedge uclk); req <= 0; we <= 0;
@@ -295,8 +302,31 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
             end
             repeat (500) @(posedge clk);
             pbeats.delete();
-            @(posedge clk); rst <= 1;  repeat (20) @(posedge clk);  rst <= 0;
-            repeat (300) @(posedge clk);
+            // the log across the reset: no record dropped, no log_seq gap, every replayed item's S_PARAM record
+            // there (verif-am, HW: the first replay records were lost after each vio_rst). MUT_LOG_NOHOLD must FAIL.
+            begin
+                rec_t lq[$];  bit [31:0] d0, d1, s_last;  int nparam;
+                repeat (2000) @(posedge uclk);
+                drain_log(lq);  rd(12'hE08, d0);
+                s_last = lq.size() ? lq[$][159:128] : 32'd0;
+                @(posedge clk); rst <= 1;  repeat (20) @(posedge clk);  rst <= 0;
+                repeat (300) @(posedge clk);
+                repeat (2000) @(posedge uclk);
+                lq.delete();  drain_log(lq);  rd(12'hE08, d1);
+                nparam = 0;
+                begin bit gap; gap = 0;
+                    foreach (lq[i]) begin
+                        if (!gap && lq[i][159:128] != s_last + 1 + i) begin
+                            $display("FAIL reset log: record %0d has log_seq %0d, want %0d (a gap: records lost)", i, lq[i][159:128], s_last + 1 + i);
+                            errors++;  gap = 1;
+                        end
+                        if (lq[i][79:72] == 8'h20 && lq[i][111:96] == 16'd1) nparam++;
+                    end
+                end
+                if (d1 != d0) begin $display("FAIL reset log: LOG_DROPS %0d -> %0d across the reset (%0d records after it, first seq %0d, last before %0d)", d0, d1, lq.size(), lq.size() ? lq[0][159:128] : 0, s_last); errors++; end
+                if (HLS != 0 && nparam != 19) begin $display("FAIL reset log: %0d S_PARAM records after the reset, want 19", nparam); errors++; end
+                if (d1 == d0) $display("RESET log: %0d records after the reset, log_seq from %0d without a gap, LOG_DROPS %0d unchanged, %0d S_PARAM", lq.size(), s_last + 1, d1, nparam);
+            end
             // the replay at the core's parameter input: each of the 19 items exactly once, with the host's value
             for (int i = 0; i < 20; i++) for (int j = 0; j < 4; j++) begin cnt[i][j] = 0; got[i][j] = 0; end
             nb = pbeats.size();
@@ -424,6 +454,10 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
             else $display("RESET race: %0d orders, all with the host's USER", nfire);
         end
 
+        // no log record lost anywhere in the run, all the reset races included (tr_log holds its sources while
+        // the FIFO's write side is busy after a reset; MUT_LOG_NOHOLD fails here and in the reset section)
+        begin bit [31:0] d; rd(12'hE08, d); if (d != 0) begin $display("FAIL LOG_DROPS %0d at the end of the run", d); errors++; end
+              else $display("RESET log: LOG_DROPS 0 at the end of the run (every reset race included)"); end
         if (errors == 0) $display("TEST PASSED");
         else $display("TEST FAILED (%0d errors)", errors);
         $finish;
