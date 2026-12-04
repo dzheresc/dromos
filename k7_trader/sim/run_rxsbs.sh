@@ -4,8 +4,9 @@
 # the header beats, bad FCS on 1-message frames, rst mid-frame). MODE 0: both readers always ready: entry sequences
 # equal, every new entry no later than the base's, every held entry visible only after its frame's good last beat;
 # MODE 1: one shared random reader; MODE 2: a slow, bursty reader (buffer full). Default: MODE 0 / 1, SPEC 1 / 0, seeds
-# 1..3. MODE 2 (CFGS="2:1 2:0") is equal to the base only with OUTREG = 1: with OUTREG = 0 (the default) the buffer
-# holds one entry fewer before the read side (no output register), so a full buffer drops one entry earlier.
+# 1..3. MODE 2 (CFGS="2:1 2:0") is equal to the base only for SPEC = 1 with OUTREG = 1 (review-am; SPEC = 0 still
+# differs, e.g. at entry 15432: the earlier release frees buffer room earlier); with OUTREG = 0 (the default) the
+# buffer also holds one entry fewer before the read side, so a full buffer drops one entry earlier.
 #   numactl --cpunodebind=1 --membind=1 sh k7_trader/sim/run_rxsbs.sh      [XDEFS="-d MUT_X"] [SEEDS="1 2 3"]
 cd "$(dirname "$0")"
 V=${VIVADO_BIN:-/opt/Xilinx/Vivado/2024.2/bin}
