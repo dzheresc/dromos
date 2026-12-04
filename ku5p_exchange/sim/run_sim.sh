@@ -39,7 +39,7 @@ R=../rtl; E=../rtl/verilog-ethernet; H=../hls/match_engine/work/hls/impl/ip/hdl/
 f=0
 for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_front tb_cut tb_rxrst tb_rr tb_rrfull tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_cttx4 tb_cttx5 tb_ex tb_model}; do
   echo "== $tb"
-  DEFS=""; XA=""; src=$tb
+  DEFS="${XDEFS:-}"; XA=""; src=$tb   # XDEFS: extra defines for every bench (mutants)
   case $tb in
     tb_cttx[0-5]) XA="-testplusarg MODE=${tb#tb_cttx}"; src=tb_cttx ;;
     tb_rrfull) XA="-testplusarg STALL -testplusarg NRST=1000"; src=tb_rr ;;
@@ -60,7 +60,7 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_fro
     tb_p90)   # not in the default list (long): trader-order latency sweeps with limits + OE dgram-id checks
       [ -d "$H" ] || { echo "run_sim: FAIL tb_p90 (no HLS IP in $H)"; f=1; continue; }
       cp $H/*.dat . 2>/dev/null || true
-      DEFS="${P90DEFS--d CT}"
+      DEFS="${P90DEFS--d CT} ${XDEFS:-}"
       SRC="tb_p90.sv $R/ex_core.v $R/ex_rxcdc.v $R/ex_txgate.v $R/ex_rx.v $R/ex_merge.v $R/ex_tap.v $R/ex_tx.v $R/ex_log.v $R/ex_regs.v $R/ex_lfifo.v
            $R/link_port.v $R/echo_core.v $E/eth_mac_10g_fifo.v $E/eth_mac_10g.v $E/axis_xgmii_rx_64.v $E/axis_xgmii_tx_64.v
            $E/lfsr.v $E/axis_fifo.v $E/axis_async_fifo.v $E/axis_async_fifo_adapter.v $E/axis_adapter.v $E/ptp_clock_cdc.v

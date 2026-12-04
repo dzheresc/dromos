@@ -125,10 +125,18 @@ module ex_rx #(
 
     reg         cm = 1'b0;
     reg [AW:0]  cm_wp = 0;
-    // cp delayed by one cycle: the header entry (written the cycle after cm) is in memory then
-    reg [AW:0]  cp_q = 0;
-    always @(posedge clk) cp_q <= rst ? {(AW+1){1'b0}} : cp;
     reg [288:0] cm_hdr = 289'd0;
+    // Release in 2 cycles after the frame's last beat (ku5p-fcsrel; it was 4): messages are written into the buffer on
+    // their own beat (no write register), and the header entry, whose content does not depend on the FCS, is written
+    // early into its reserved slot, on the first cycle after the header's second word in which no message is written.
+    // At the last beat with a good FCS, cp (what the read side may take) moves at once: the read side takes the header
+    // the next cycle. Nothing reaches the merge before the verdict: cp only moves on s_last with s_user = 0.
+    // If the header could not be written early (a frame that ends right after it), the commit takes the old path:
+    // cm, the header written the next cycle together with cp.
+    reg         h_ready = 1'b0;          // hdr holds both header words (after k == 1)
+    reg         h_done = 1'b0;           // the header entry is in its slot
+    wire [288:0] hdr_e = {1'b1, src_mac, sport, src_ip, ts_first, hdr};
+    wire        h_wr = cand & h_ready & ~h_done & ~mw_now;   // early header write, this cycle
     reg         fe_v = 1'b0;
     reg [15:0]  fe_code = 16'd0;
     reg [31:0]  fe_aux = 32'd0;
@@ -142,6 +150,7 @@ module ex_rx #(
         if (abandon && cand) wp <= hp;     // drop its uncommitted entries (before this frame's b = 4)
         if (s_v) begin
             in_frame <= ~s_last;
+            if (s_last) h_ready <= 1'b0;                  // the frame is over: no early header write after it
             bi <= s_last ? 11'd0 : (&b ? b : b + 1'b1);
             if (s_last) ev_frame <= 1'b1;
             case (b)
@@ -149,7 +158,7 @@ module ex_rx #(
                     ts_first <= s_ts;
                     mac_ok <= {B(s_data,0),B(s_data,1),B(s_data,2),B(s_data,3),B(s_data,4),B(s_data,5)} == local_mac;
                     src_mac[47:32] <= {B(s_data,6), B(s_data,7)};
-                    cand <= 1'b0;  portdrop <= 1'b0;  err <= 16'd0;  err_aux <= 32'd0;
+                    cand <= 1'b0;  portdrop <= 1'b0;  err <= 16'd0;  err_aux <= 32'd0;  h_ready <= 1'b0;  h_done <= 1'b0;
                     nmsg <= 6'd0;  ovf <= 1'b0;  count <= 6'd0;  hdr <= 128'd0;  m0 <= 128'd0;
                 end
                 11'd1: begin
@@ -207,6 +216,7 @@ module ex_rx #(
                     end
                 end else if (k == 11'd1) begin
                     hdr[127:64] <= aw;
+                    h_ready <= ~s_last;
                 end else if (k <= 11'd161) begin
                     if (k == 11'd2) m0[63:0] <= aw;
                     if (k == 11'd3) m0[127:64] <= aw;
@@ -216,7 +226,7 @@ module ex_rx #(
                         nmsg <= nmsg + 1'b1;
                     end
                     if (mw_now) begin
-                        mwe <= 1'b1;  mwa <= wp;  mwd <= {1'b0, 32'd0, aw, mbuf[255:64]};
+                        mem[wp[AW-1:0]] <= {1'b0, 32'd0, aw, mbuf[255:64]};   // on its own beat
                         wp <= wp + 1'b1;
                     end
                 end
@@ -227,7 +237,11 @@ module ex_rx #(
                 reg [15:0] e;  reg [31:0] ea;  reg [127:0] h;
                 e = err;  ea = err_aux;
                 h = (cand && b == 11'd7) ? {aw, hdr[63:0]} : hdr;
+`ifdef MUT_REL_NOFCS
+                if (1'b0)                                        e = 16'hFFFF;        // mutant: released without the FCS verdict
+`else
                 if (s_user)                                      e = 16'hFFFF;        // bad frame: silent
+`endif
                 else if (portdrop)                               begin e = E_PORT; ea = {16'd0, dport}; end
                 else if (e == 16'd0 && b < 11'd7)                begin e = E_LENGTH; ea = {16'd0, ulen}; end
                 else if (e == 16'd0 && (~ulen_ok || {1'b0, nbytes} < need)) begin e = E_LENGTH; ea = {16'd0, ulen}; end
@@ -239,8 +253,15 @@ module ex_rx #(
                         fe_v <= 1'b1;  fe_code <= e;  fe_aux <= ea;
                         fe_msg <= {m0, h};
                     end
+                end else if (h_done || h_wr) begin
+`ifdef MUT_REL_NOLAST
+                    cp <= wp;                                 // mutant: released without this beat's message
+`else
+                    cp <= wp + mw_now;                        // released now (header in place, messages written)
+`endif
+                    ev_dgram <= 1'b1;
                 end else begin
-                    cm <= 1'b1;
+                    cm <= 1'b1;                               // header not written yet: the old 2-step commit
                     cm_wp <= wp + mw_now;
                     cm_hdr <= {1'b1, src_mac, sport, src_ip, ts_first, h};
                 end
@@ -253,18 +274,15 @@ module ex_rx #(
             lg_push <= 1'b1;
             lg_rec  <= lrec(K_ERROR, LANE, fe_code, 16'd0, src_ip, sport, fe_aux, fe_msg);
         end
-        if (cm) begin
-            mwe <= 1'b1;  mwa <= hp;  mwd <= cm_hdr;
-            ev_dgram <= 1'b1;
-        end
-        if (cm) cp <= cm_wp;   // header and messages are in memory by the next cycle (write below)
-        if (mwe) mem[mwa[AW-1:0]] <= mwd;
+        // the header entry: early (h_wr), or on the old path the cycle after the frame end (cm), with cp
+        if (h_wr) begin mem[hp[AW-1:0]] <= hdr_e;  h_done <= 1'b1; end
+        else if (cm) begin mem[hp[AW-1:0]] <= cm_hdr;  cp <= cm_wp;  ev_dgram <= 1'b1; end
 
         // read side: one output register, first word fall-through. cp moves one cycle after the
         // header write is issued, so the header is in mem before any read can reach it.
         if (rst) begin
             e_valid <= 1'b0;
-        end else if ((cp_q != rp) && (~e_valid || e_pop)) begin
+        end else if ((cp != rp) && (~e_valid || e_pop)) begin
             e_data <= mem[rp[AW-1:0]];
             rp <= rp + 1'b1;
             e_valid <= 1'b1;
@@ -276,7 +294,7 @@ module ex_rx #(
         if (rst) begin
             synced <= 1'b0;
             in_frame <= 1'b0;  bi <= 11'd0;  cand <= 1'b0;  portdrop <= 1'b0;
-            wp <= 0;  cp <= 0;  rp <= 0;  hp <= 0;  cm <= 1'b0;  mwe <= 1'b0;  fe_v <= 1'b0;
+            wp <= 0;  cp <= 0;  rp <= 0;  hp <= 0;  cm <= 1'b0;  mwe <= 1'b0;  fe_v <= 1'b0;  h_ready <= 1'b0;  h_done <= 1'b0;
         end
     end
 endmodule
