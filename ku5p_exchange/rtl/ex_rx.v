@@ -136,7 +136,15 @@ module ex_rx #(
     reg         h_ready = 1'b0;          // hdr holds both header words (after k == 1)
     reg         h_done = 1'b0;           // the header entry is in its slot
     wire [288:0] hdr_e = {1'b1, src_mac, sport, src_ip, ts_first, hdr};
-    wire        h_wr = cand & h_ready & ~h_done & ~mw_now;   // early header write, this cycle
+    wire        h_wr = cand & h_ready & ~h_done & ~mw_now & ~cm;   // early header write, this cycle
+    // single write port: message (mw_now), early header (h_wr), or the old-path header (cm)
+    wire        mem_we = mw_now | h_wr | cm;
+    wire [AW:0] mem_wa = mw_now ? wp : hp;
+    wire [288:0] mem_wd = mw_now ? {1'b0, 32'd0, aw, mbuf[255:64]} : h_wr ? hdr_e : cm_hdr;
+    // synthesis translate_off
+    always @(posedge clk) if ((mw_now + h_wr + cm) > 1)
+        $display("ERROR: ex_rx: two buffer writes in one cycle (msg %b hdr %b cm %b) at %0t", mw_now, h_wr, cm, $time);
+    // synthesis translate_on
     reg         fe_v = 1'b0;
     reg [15:0]  fe_code = 16'd0;
     reg [31:0]  fe_aux = 32'd0;
@@ -226,7 +234,7 @@ module ex_rx #(
                         nmsg <= nmsg + 1'b1;
                     end
                     if (mw_now) begin
-                        mem[wp[AW-1:0]] <= {1'b0, 32'd0, aw, mbuf[255:64]};   // on its own beat
+                        // written on its own beat (through the single write port below)
                         wp <= wp + 1'b1;
                     end
                 end
@@ -275,8 +283,11 @@ module ex_rx #(
             lg_rec  <= lrec(K_ERROR, LANE, fe_code, 16'd0, src_ip, sport, fe_aux, fe_msg);
         end
         // the header entry: early (h_wr), or on the old path the cycle after the frame end (cm), with cp
-        if (h_wr) begin mem[hp[AW-1:0]] <= hdr_e;  h_done <= 1'b1; end
-        else if (cm) begin mem[hp[AW-1:0]] <= cm_hdr;  cp <= cm_wp;  ev_dgram <= 1'b1; end
+        if (h_wr) h_done <= 1'b1;
+        else if (cm) begin cp <= cm_wp;  ev_dgram <= 1'b1; end
+        // the buffer's single write port (it must stay one port so the buffer infers block RAM): a message on its
+        // beat, the early header entry, or the header on the old commit path; the three are exclusive by design
+        if (mem_we) mem[mem_wa[AW-1:0]] <= mem_wd;
 
         // read side: one output register, first word fall-through. cp moves one cycle after the
         // header write is issued, so the header is in mem before any read can reach it.
