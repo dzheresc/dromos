@@ -208,7 +208,7 @@ module tb_ex;
     always @(posedge lclk[2]) if (arm && p_mac == 0 && ln[2].port.u_mac.rx_fifo_axis_tvalid) p_mac = $realtime;
     always @(posedge core_clk) if (arm) begin
         if (p_rxin == 0 && dut.rv[1]) p_rxin = $realtime;
-        if (p_cm == 0 && dut.fe[1].u.cm) p_cm = $realtime;
+        if (p_cm == 0 && dut.fe[1].u.ev_dgram) p_cm = $realtime;   // the commit (ev_dgram: both commit paths)
         if (p_msg == 0 && (dut.u_merge.fwe | dut.u_merge.byp)) p_msg = $realtime;   // FIFO write, or the bypass into the output register (0x0010000D)
         if (p_ein == 0 && dut.ei_v && dut.ei_r) p_ein = $realtime;
         if (p_eout == 0 && dut.eo_v && dut.eo_r) p_eout = $realtime;
