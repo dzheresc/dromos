@@ -274,3 +274,27 @@ port. `hls_config_cosim.cfg` sets `-DME_CTRL_HS` and builds into `work_cosim/`. 
 Run: `./run.sh csim|csynth|cosim|package|all|regress`, with `ME_N`, `ME_SEED` and `ME_GENWRAP` for
 the TB and
 `NODE=0|1` for pinning.
+
+## ME_FAST (2026-12-04, VERSION 0x0010000C)
+
+`ME_FAST` (default 1; `-DME_FAST=0` restores the v0 schedule) changes the schedule only, not the output streams
+(word for word identical, C-sim against both references and co-sim):
+- every helper is inlined (each was a sub-FSM with call / return states; FF 20.1k -> 10.8k);
+- an `'O'`'s `'A'` is written at once with `last` computed up front (`!cross && tif != IOC`), instead of waiting
+  in the one-deep output buffer for the next OE word (the first fill, or the end of the message);
+- the slot the next allocation takes and its generation are kept in registers (`pf_s` / `pf_g`), refreshed at the
+  end of every accepted `'O'` / `'X'` and CLEAR, so the `'A'` needs no free-list or order-table read.
+
+In handshake -> first OE word (engine-only bench, hls-profile `lat/`, cycles):
+
+| input | v0 | ME_FAST |
+|---|---|---|
+| passive `'O'` (`'A'`) | 24 | 4 |
+| IOC `'O'` (`'A'`, the trader's first response) | 16 | 4 |
+| IOC, aggressor `'E'` | 29 | 26 |
+| `'X'` (`'C'`) | 23 | 13 |
+| reject (`'J'`) | 10 | 5 |
+| issue interval passive / 1 fill | 24 / 29 | 23 / 28 |
+
+Mutants that FAIL the C-sim TB: `ME_MUT_LAST` (`last` ignores IOC), `ME_MUT_DG` (`'A'` without the dgram_id),
+`ME_MUT_PF` (no prefetch refresh after a cancel).
