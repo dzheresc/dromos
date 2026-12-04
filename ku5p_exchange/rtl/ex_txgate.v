@@ -8,14 +8,16 @@
 // then writes one beat per core cycle, without gaps (it waits only for TX FIFO room, which a 4096-beat
 // FIFO in front of a 10G lane never runs out of in practice). The core clock (MMCM on the 100 MHz system
 // oscillator since 0x00100009) and the lane TX clock (GT on the QSFP oscillator: 156.25 MHz on buffered lanes,
-// the gated 161.13 MHz with one edge in 33 held on the low-latency lanes 1 and 2: 156.25 M edges/s) are
-// about 1.5 ppm apart on the card (a frame of 200 beats drifts 0.0003 beat); the lane side otherwise runs
-// ahead of the core only inside a gated-clock burst, by at most one beat per 32. A frame therefore starts once
-//     beats buffered here >= PRE + 2 + (IPv4 total length >> 8)   (>= PRE + frame_beats / 32 + 1; the
-//                                                                  length is in beat 2; PRE covers the
-//                                                                  CDC jitter; 0 since 0x0010000D)
-// or once its last beat is here (a frame shorter than that). tb_cttx checks this at +-200 ppm and with
-// the gated clock.
+// the gated 161.13 MHz with one edge in 33 held on the low-latency lanes 1 and 2: 156.25 M edges/s) have the
+// same mean rate. The lane side's lead over the writer is bounded, not cumulative: inside one 33-edge burst of
+// the gated clock it gains at most one beat, which the held edge gives back (review-am, PR #18), and the
+// oscillators' offset (1.5 ppm on the card, +-200 ppm in tb_cttx) drifts 0.03 beat over the longest frame
+// (1338 B) even at +-200 ppm. So the prefill does not grow with the frame length (the IPv4-length term,
+// PRE + 2 + (length >> 8) until 0x0010000D, is gone since 0x0010000E). A frame starts once
+//     beats buffered here >= 3        (PRE + 2 with PRE = 0, and at least 3: see the floor below)
+// or once its last beat is here (a shorter frame), or once the 16-beat buffer is full. tb_cttx checks it at
+// +-200 ppm and with the gated clock: the lowest level before a running frame's last beat is 2 beats or more
+// in every mode.
 //
 // If the head frame still runs dry (a writer stall mid-frame, which should not happen), the gate ends it
 // at once with a beat that has tlast and tuser = 1: the MAC sends it with an /E/ (bad FCS) and never a
@@ -55,13 +57,18 @@ module ex_txgate #(
     reg        fin = 1'b0;                // sending the abort beat
     wire [73:0] h = mem[rp[3:0]];
     wire [73:0] h2 = mem[rp[3:0] + 4'd2];
-    // frame_beats / 32 + 1 <= IP total length[15:8] + 2 (= byte 16 + 2; frame bytes = total length + 14):
-    // one add on 3 bits keeps the lane-clock logic shallow. Frames over 2 KB (byte 16 >= 8, never sent
-    // by ex_tx) wait for their last beat or a full buffer (16 beats; so nothing can wait forever).
+    // The floor cnt >= 3: the start still reads the frame's IPv4 total length (byte 16, in beat 2) so that a frame
+    // over 2 KB (byte 16 >= 8, never sent by ex_tx) waits for its last beat or a full buffer; with PRE = 0 this
+    // floor, not `need`, sets the start of every frame that is not complete yet (3 beats: lowest tb_cttx level 2).
     wire [7:0]  len_hi = h2[7:0];                                 // frame byte 16
-    wire [4:0]  need = PRE + 5'd2 + {2'b00, len_hi[2:0]};
+    wire [4:0]  need = PRE + 5'd2;
+`ifdef MUT_LEN_TERM
+    wire [4:0]  need_m = need + {2'b00, len_hi[2:0]};             // mutant: the old length term (0x0010000D)
+`else
+    wire [4:0]  need_m = need;
+`endif
     wire        go = ~act & ~fin & (cnt != 0) &
-                     ((nlast != 0) | (cnt == 5'd16) | ((cnt >= 5'd3) & (len_hi[7:3] == 5'd0) & (cnt >= need)));
+                     ((nlast != 0) | (cnt == 5'd16) | ((cnt >= 5'd3) & (len_hi[7:3] == 5'd0) & (cnt >= need_m)));
     wire        run = act | go;
     assign      dry = act & (cnt == 0);   // started and nothing to send: end it with an error beat
 

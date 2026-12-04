@@ -62,8 +62,13 @@ module link_port #(
         // the RX frame FIFO, so they are whole and stream without gaps; the exchange's aux frames are
         // gated in ex_core (ex_txgate.v), which also ends a frame that runs dry with tuser (/E/).
         // No TX FIFO at all since 0x0010000D (TX_FIFO_BYPASS, a local eth_mac_10g_fifo change): it was an async
-        // FIFO with tx_clk on both sides, about 3 cycles of pointer sync for nothing; both sources already
-        // stream a frame without gaps, and the MAC's tready stalls them directly.
+        // FIFO with tx_clk on both sides, about 5 cycles of pointer sync. Its latency looked like prefill but was
+        // not: it sat behind the gate, which read into it at line rate (it was always ready), so the beats in
+        // flight in it had already left the gate's buffer, and a gap at the gate reached the MAC 5 cycles later
+        // unchanged; while the MAC held tready low (IFG) it even let the gate's buffer drain ahead. Without it the
+        // MAC's tready stalls the gate directly, and the gate keeps >= 2 beats before a running frame's last
+        // beat in every tb_cttx mode (same clock, +-200 ppm, gated, gated +-200 ppm; 0 aborts). The responder's
+        // frames come whole from the RX frame FIFO and stream without gaps.
         .TX_FIFO_DEPTH(16384), .TX_FRAME_FIFO(0), .TX_FIFO_BYPASS(1),
         .RX_FIFO_DEPTH(16384), .RX_FRAME_FIFO(1),
         .PTP_TS_ENABLE(1), .PTP_TS_FMT_TOD(0), .PTP_TS_WIDTH(64), .TX_PTP_TAG_ENABLE(0)

@@ -2,6 +2,7 @@
 # ku5p_exchange simulations with Vivado 2024.2 xsim. Each prints PASS or FAIL.
 #   tb_lfifo  ex_lfifo filled to full past a pointer wrap
 #   tb_logdrop ex_rx drop records + ex_log under backpressure: LOG_DROPS == every refused push
+#   tb_logrst ex_log across a core reset: records pushed right after it all logged, no seq gap, LOG_DROPS 0
 #   tb_txorder ex_tx datagram order (MD per lane, OE per session) under random traffic + backpressure
 #   tb_rxwd   rx_lock_wd (GT RX lock recovery): PHY requests, backstop, manual, Gray retry count
 #   tb_logdma ex_log + ex_logdma (v2 log DMA, doc/logdma.md) against an RQ sink and a host model
@@ -36,7 +37,7 @@ judge() {  # judge <xsim log> <xsim exit code> <pass regex> <fail regex> <name>
 }
 R=../rtl; E=../rtl/verilog-ethernet; H=../hls/match_engine/work/hls/impl/ip/hdl/verilog
 f=0
-for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut tb_rxrst tb_rr tb_rrfull tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_cttx4 tb_cttx5 tb_ex tb_model}; do
+for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_front tb_cut tb_rxrst tb_rr tb_rrfull tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_cttx4 tb_cttx5 tb_ex tb_model}; do
   echo "== $tb"
   DEFS=""; XA=""; src=$tb
   case $tb in
@@ -46,6 +47,7 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut 
   case $src in
     tb_lfifo) SRC="tb_lfifo.sv $R/ex_lfifo.v" ;;
     tb_logdrop) SRC="tb_logdrop.sv $R/ex_rx.v $R/ex_log.v $R/ex_lfifo.v $V/../data/verilog/src/glbl.v" ;;
+    tb_logrst) SRC="tb_logrst.sv $R/ex_log.v $R/ex_lfifo.v $V/../data/verilog/src/glbl.v" ;;
     tb_txorder) SRC="tb_txorder.sv $R/ex_tx.v" ;;
     tb_rxwd) SRC="tb_rxwd.sv $R/rx_lock_wd.v" ;;
     tb_logdma) SRC="tb_logdma.sv $R/ex_log.v $R/ex_logdma.v $R/ex_lfifo.v $V/../data/verilog/src/glbl.v" ;;
@@ -89,7 +91,7 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logdma tb_front tb_cut 
   SV=-sv; [ $tb = tb_reboot ] && SV=""                      # as in ku5p_pcie: plain Verilog
   $V/xvlog $SV $DEFS -i $R $SRC > xvlog.out 2>&1 || { grep -E "ERROR" xvlog.out | head; exit 1; }
   top=$src; [ $tb = tb_pcie ] && top=tb
-  G=""; [ $src = tb_rr -o $src = tb_cttx -o $tb = tb_rxrst -o $tb = tb_p90 -o $tb = tb_ex -o $tb = tb_pcie -o $tb = tb_model -o $tb = tb_logdrop -o $tb = tb_logdma ] && G=glbl
+  G=""; [ $src = tb_rr -o $src = tb_cttx -o $tb = tb_rxrst -o $tb = tb_p90 -o $tb = tb_ex -o $tb = tb_pcie -o $tb = tb_model -o $tb = tb_logdrop -o $tb = tb_logrst -o $tb = tb_logdma ] && G=glbl
   L="-L unisims_ver -L xpm"; [ $tb = tb_reboot ] && L=""     # tb_reboot has its own ICAPE3 stub
   $V/xelab -debug off $L $top $G -s $tb > xelab.out 2>&1 || { grep -E "ERROR" xelab.out | head; exit 1; }
   rc=0; $V/xsim $tb -R $XA ${XSIM_ARGS:-} > xsim.out 2>&1 || rc=$?

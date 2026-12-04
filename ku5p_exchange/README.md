@@ -148,7 +148,7 @@ the same way.
 Built on ku5p_10g (`rtl/top.v`, `qsfp10g.v`, `link_port.v`): PCIe endpoint, flash SPI and REBOOT
 unchanged (pcie_cq_pio.v, spi_regs.v, fpga_reboot.v are byte-identical to ku5p_pcie's), the 4 QSFP lanes
 with their MAC + ARP/ping/UDP-7 responders, the BAR0 map below 0xE00. ku5p_10g's latency generator is
-removed; 0xE00..0xFFC is the trading map above. VERSION 0x0010000D (0x0010000C + TX / merge trims, see "TX trims" below: gate PRE 0, merge FIFO bypass, no MAC TX FIFO; trader order -> first response 339.2 -> 288.0 ns in tb_p90; 0x0010000C 0x0010000B + match engine latency options, ME_FAST: the 'A' 4 cycles after the engine takes the order, was 16 IOC / 24 passive; engine streams identical, but the 'A' of an IOC no-cross / self-cross now goes in its own OE datagram, one extra frame and header log record per such input; see hls/match_engine/README.md "ME_FAST"; 0x0010000B 0x0010000A + PHY pipeline trim: eth_phy_10g TX / RX_SERDES_PIPELINE 0, one PCS clock less each way, about -12.4 ns per direction in tb_gtll; 0x0010000A 0x00100009 + review-ll fixes: LL buffer-bypass reset, one CLR net per GT direction; 0x00100009 main 0x00100008 + the low-latency GTY lanes of tx-ex-gtll, see "GT lanes" below; 0x00100008 cut-through TX; 0x00100007 RX reset-window fix; 0x00100006 low-latency GTY lanes on tx-ex-gtll only; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
+removed; 0xE00..0xFFC is the trading map above. VERSION 0x0010000E (0x0010000D + ex_log holds while the log FIFO is write-busy after a reset (tb_logrst), and the gate's length term dropped, see "TX trims"; 0x0010000D 0x0010000C + TX / merge trims, see "TX trims" below: gate PRE 0, merge FIFO bypass, no MAC TX FIFO; trader order -> first response 339.2 -> 288.0 ns in tb_p90; 0x0010000C 0x0010000B + match engine latency options, ME_FAST: the 'A' 4 cycles after the engine takes the order, was 16 IOC / 24 passive; engine streams identical, but the 'A' of an IOC no-cross / self-cross now goes in its own OE datagram, one extra frame and header log record per such input; see hls/match_engine/README.md "ME_FAST"; 0x0010000B 0x0010000A + PHY pipeline trim: eth_phy_10g TX / RX_SERDES_PIPELINE 0, one PCS clock less each way, about -12.4 ns per direction in tb_gtll; 0x0010000A 0x00100009 + review-ll fixes: LL buffer-bypass reset, one CLR net per GT direction; 0x00100009 main 0x00100008 + the low-latency GTY lanes of tx-ex-gtll, see "GT lanes" below; 0x00100008 cut-through TX; 0x00100007 RX reset-window fix; 0x00100006 low-latency GTY lanes on tx-ex-gtll only; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
 0x00100000 before the log DMA),
 MAGIC "EXCH".
 
@@ -389,6 +389,16 @@ Not changed, and still the largest items:
   tb_cttx0..5 phase 1 (1500 frames each, 0 aborts): lowest level before a running frame's last beat 3 / 2 / 3 / 2 /
   2 / 2 beats (modes 0..5; with PRE 2: 4 / 4 / 4 / 3 / 3 / 3). A mutant without the len term does not fail
   tb_cttx1 / 3 (level still 2): the term is kept for the analysis' sake, not because a bench needs it.
+  **Since 0x0010000E the term is gone** (review-am: the gated lane's lead is bounded per 33-edge burst, not
+  cumulative; +-200 ppm drifts 0.03 beat over 1338 B). Every frame not yet complete starts at 3 beats (the
+  `cnt >= 3` floor, which reads the length for the over-2 KB guard). tb_cttx0..5: lowest levels unchanged
+  (3 / 2 / 3 / 2 / 2 / 2, `MUT_LEN_TERM` restores the term and gives the same), 0 aborts. Start wait of frames of
+  256 B or more (multi-message OE, MD bursts; tb_cttx phase 1, lane cycles with the frame at the head, not
+  started): mean 3.3-3.4 -> 1.9, max 6-7 -> 2-3, i.e. -1.5 cycles (-9 ns) mean and up to -4 cycles (-26 ns).
+  Counted from the frame's first beat entering the gate instead (independent of when it reaches the head):
+  >= 256 B mean 4.66-4.76 -> 3.01-3.07, max 8 -> 5; < 256 B mean 3.21-3.29 -> 3.01-3.11, max 7 -> 5 (a short frame
+  behind a long one waits less too). The head-based count shows short frames 0.2 cycles slower only because they
+  reach the head earlier.
 - **Merge FIFO bypass** (`ex_merge.v`, `BYPASS` = 1). An entry written while the input FIFO is empty, with no
   write in flight (`fwe`) and the output register free or being taken, goes straight into the output register:
   no fmem write and registered read, -2 core cycles per OE / CTRL input. Nothing can be ahead of it, so the
