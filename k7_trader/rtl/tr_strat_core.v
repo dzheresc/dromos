@@ -1,3 +1,4 @@
+`timescale 1ns / 1ps
 // tr_strat_core: the k7_trader fair-value strategy in hand-written RTL, bit-exact with the HLS core
 // (hls/strategy/strategy.cpp v0.4) and so with tr::Strategy (k7_trader/model). Design and review:
 // ~/work/e2e_results/hls_profile_0948/K7_RTL_STRATEGY_DESIGN.md (approved 2026-12-04).
@@ -177,6 +178,8 @@ module tr_strat_core (
     // timeouts (T1), on the state before this event
 `ifdef MUT_TMO_GE
     wire [3:0]   hit = {4{ack_ns != 64'd0}} & o_act & {age[3] >= ack_ns, age[2] >= ack_ns, age[1] >= ack_ns, age[0] >= ack_ns};
+`elsif MUT_ACK0
+    wire [3:0]   hit = o_act & {age[3] > ack_ns, age[2] > ack_ns, age[1] > ack_ns, age[0] > ack_ns};
 `else
     wire [3:0]   hit = {4{ack_ns != 64'd0}} & o_act & {age[3] > ack_ns, age[2] > ack_ns, age[1] > ack_ns, age[0] > ack_ns};
 `endif
@@ -205,7 +208,11 @@ module tr_strat_core (
     wire         c_clipq = c_clip < c_qty;                                 // clip < qty
     wire         c_rq    = c_room < $signed({32'd0, c_qty});               // room < qty
     wire         c_rc    = c_room < $signed({32'd0, c_clip});              // room < clip
+`ifdef MUT_WIN_NORESET
+    wire         c_newwin = !win_ok;
+`else
     wire         c_newwin = !win_ok || ms_l != window;
+`endif
     // registered compare results
     reg          r_buy = 0, r_sell = 0, r_clipq = 0, r_rq = 0, r_rc = 0, r_newwin = 0, r_auxv = 0;
     reg  [31:0]  r_qty = 0, r_clip = 0, r_apx = 0, r_bpx = 0;
@@ -242,10 +249,20 @@ module tr_strat_core (
         else if (!p_en[r_s] || r_clip == 32'd0 || tdis[r_s])    d_code = D_DISABLED;
 `endif
 `endif
+`ifdef MUT_PRIO_OUTST
+        else if (!r_buy && !r_sell)                              d_code = D_EDGE;
+        else if (o_act[r_s])                                     d_code = D_OUTST;
+`else
         else if (o_act[r_s])                                     d_code = D_OUTST;
         else if (!r_buy && !r_sell)                              d_code = D_EDGE;
+`endif
+`ifdef MUT_PRIO_RATE
+        else if (d_rate)                                         d_code = D_RATE;
+        else if (d_qle0)                                         d_code = D_POS;
+`else
         else if (d_qle0)                                         d_code = D_POS;
         else if (d_rate)                                         d_code = D_RATE;
+`endif
         else                                                     d_code = D_FIRED;
     end
     wire [7:0]   d_side = r_buy ? "B" : "S";
@@ -286,11 +303,19 @@ module tr_strat_core (
 `endif
         end else if (x_late && x_known) begin
             x_pre = 1'b1; x_pkind = K_ERR; x_pcode = E_LATE; x_paux = x_exec ? m_q : 32'd0;
+`ifdef MUT_LATE_FV
+            x_fill = x_exec; x_sell = l_sell[e_s]; x_fv = p_fv[e_s];
+`else
             x_fill = x_exec; x_sell = l_sell[e_s]; x_fv = l_fv[e_s];
+`endif
         end else if (!x_live || !x_known) begin
             x_pre = 1'b1; x_pkind = K_ERR; x_pcode = E_UNMATCHED;
         end else if (x_exec) begin
+`ifdef MUT_LIVE_FV
+            x_fill = 1'b1; x_sell = o_sell[e_s]; x_fv = p_fv[e_s]; x_post = m_lv == 32'd0;
+`else
             x_fill = 1'b1; x_sell = o_sell[e_s]; x_fv = o_fv[e_s]; x_post = m_lv == 32'd0;
+`endif
         end else if (e_type == "C" || e_type == "J") begin
             x_pre = 1'b1; x_pkind = K_STATE; x_pcode = S_DONE; x_paux = o_filled[e_s];
         end
@@ -361,7 +386,11 @@ module tr_strat_core (
             gap_pend <= 1'b0;
             ev_mask <= 4'd0;
             if (e_prm) begin
+`ifdef MUT_DEP_PARAM0
+                r_dep <= 9'd0;  r_aux <= 32'd0;  r_auxv <= 1'b0;
+`else
                 r_dep <= last_dep;  r_aux <= 32'd0;  r_auxv <= 1'b0;
+`endif
                 if (!p_bad) begin
                     if (p_per) begin
                         case (e_pid)
@@ -378,7 +407,11 @@ module tr_strat_core (
                                             room_s[p_s] <= $signed({32'd0, p_v}) + pos64[p_s];
 `endif
                                       end
+`ifdef MUT_ENABLE_RAW
+                            default:  begin p_en[p_s] <= e_pv[0];
+`else
                             default:  begin p_en[p_s] <= p_v[0];
+`endif
 `ifndef MUT_ENABLE_TDIS
                                             tdis[p_s] <= 1'b0;
 `endif
@@ -400,7 +433,11 @@ module tr_strat_core (
                 last_dep <= e_dep;
                 gap_pend <= e_gap || e_ep;
                 for (i = 0; i < 4; i = i + 1)
+`ifdef MUT_GAP_KEEP
+                    known[i] <= (e_isq && i == e_s) || known[i];
+`else
                     known[i] <= (e_isq && i == e_s) || (known[i] && !e_gap && !e_ep);
+`endif
                 if (e_isq) top[e_s] <= e_tq;
                 // non-'Q' MD without records: done
                 st <= hit != 4'd0 ? ST_TO : (e_gap || e_ep) ? ST_GAP : e_isq ? ST_DEC : ST_IDLE;
@@ -412,7 +449,11 @@ module tr_strat_core (
         ST_TO: begin   // one timeout record per cycle, ascending symbol
             begin : to_rec
                 reg [1:0] k;
+`ifdef MUT_TMO_ORDER
+                k = to_pend[3] ? 2'd3 : to_pend[2] ? 2'd2 : to_pend[1] ? 2'd1 : 2'd0;
+`else
                 k = to_pend[0] ? 2'd0 : to_pend[1] ? 2'd1 : to_pend[2] ? 2'd2 : 2'd3;
+`endif
                 rq_push = 1'b1;  rq_kind = K_ERR;  rq_code = E_TIMEOUT;  rq_w20 = l_tok[k];  rq_w24 = {14'd0, k};
                 rq_aux = o_filled[k];
                 to_pend[k] <= 1'b0;
@@ -447,7 +488,11 @@ module tr_strat_core (
             // evaluate(): decide, order, window / token / outstanding, the 0x10 record, the ev beat. Held while
             // the order register is still full (a global parameter write can fire more than one order).
             ev_v <= 1'b1;  ev_code <= d_code;
+`ifdef MUT_WIN_ANY
+            begin win_ok <= 1'b1;  window <= ms_l;  in_window <= d_inw; end
+`else
             if (d_rlog) begin win_ok <= 1'b1;  window <= ms_l;  in_window <= d_inw; end
+`endif
             if (d_fire) begin
 `ifdef MUT_RATE_NOINC
                 in_window <= d_inw;
@@ -462,6 +507,8 @@ module tr_strat_core (
             end
 `ifdef MUT_NO_DEDUP
             if (1'b1) begin
+`elsif MUT_DEDUP_FIRE
+            if (d_code != last_dec[r_s]) begin
 `else
             if (d_fire || d_code != last_dec[r_s]) begin
 `endif
@@ -532,7 +579,10 @@ module tr_strat_core (
 
         if (rst) begin
             st <= ST_IDLE;  o_valid <= 1'b0;  lp_v <= 1'b0;  lcnt <= 5'd0;  ev_v <= 1'b0;
-            p_en <= 4'd0;  tdis <= 4'd0;  known <= 4'd0;  kill <= 1'b0;  user <= 16'd100;  rate <= 32'd1;
+`ifndef MUT_RST_EN
+            p_en <= 4'd0;
+`endif
+            tdis <= 4'd0;  known <= 4'd0;  kill <= 1'b0;  user <= 16'd100;  rate <= 32'd1;
             ack_ns <= 64'd1000000;  o_act <= 4'd0;  o_sell <= 4'd0;  l_act <= 4'd0;  l_sell <= 4'd0;
             win_ok <= 1'b0;  window <= 64'd0;  in_window <= 32'd0;  next_token <= 32'd1;  last_dep <= 9'd0;
             n_timeouts <= 32'd0;  n_late <= 32'd0;  n_unmatched <= 32'd0;  to_pend <= 4'd0;  ev_mask <= 4'd0;

@@ -9,7 +9,8 @@
 //       4 SFP B link           5 SFP B activity
 `default_nettype none
 module top #(
-  parameter TRADER_PORT = "A"     // "A" or "B": the SFP cage that carries the trader
+  parameter TRADER_PORT = "A",    // "A" or "B": the SFP cage that carries the trader
+  parameter integer STRAT_CORE = 2 // strategy core: 2 RTL (tr_strat_rtl), 1 HLS, 0 stub (tr_shell HLS_CORE)
 ) (
   input  wire       sys_clk,        // 100 MHz board oscillator
   output wire [5:0] led,
@@ -262,7 +263,7 @@ module top #(
   wire [31:0] rdata_tr;
   wire         ld_mode, ld_ready, ld_take;
   wire [511:0] ld_data;
-  tr_shell #(.LOCAL_MAC(TR_MAC), .LOCAL_IP(TR_IP), .EX_IP(EX_IP)) trader (
+  tr_shell #(.LOCAL_MAC(TR_MAC), .LOCAL_IP(TR_IP), .EX_IP(EX_IP), .HLS_CORE(STRAT_CORE)) trader (
     .clk(tx_pcs_clk), .rst_i(tr_rst),
     .rb_valid(rb_valid), .rb_data(rb_data), .rb_keep(rb_keep), .rb_last(rb_last), .rb_user(rb_user),
     .ot_valid(ot_valid), .ot_ready(ot_ready), .ot_data(ot_data), .ot_keep(ot_keep), .ot_last(ot_last), .ot_user(ot_user),

@@ -1,3 +1,4 @@
+`timescale 1ns / 1ps
 // The hand-written RTL strategy core (tr_strat_core.v) behind the same ports as tr_strat_hls / tr_strat_stub
 // (tr_shell HLS_CORE = 2). Bit-exact with the HLS core. The core itself writes each log record's dgram id (the
 // id of the input that caused it, 0 for a parameter write), which tr_strat_hls adds outside the HLS core.

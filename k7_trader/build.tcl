@@ -1,5 +1,6 @@
 # Non-project build: vivado -mode batch -source build.tcl   (Vivado 2024.2)
-# env: TRADER_PORT=A|B (default A); ALLOW_TIMING_FAIL=1 writes a bitstream even if timing fails (bring-up only);
+# env: TRADER_PORT=A|B (default A); STRAT=rtl|hls|stub, the strategy core (default rtl: tr_strat_rtl; hls needs
+#      hls/strategy/run.sh csynth first); ALLOW_TIMING_FAIL=1 writes a bitstream even if timing fails (bring-up only);
 #      PLACE_DIRECTIVE / ROUTE_DIRECTIVE: Vivado directives for place_design / route_design
 #      (default ExtraTimingOpt / AggressiveExplore; "Default" = Vivado's default)
 # ip/*.xci started as copies from k7_cap (2017.4) and were upgraded by upgrade_ip.tcl.
@@ -13,16 +14,26 @@ read_ip [list $d/ip/gtx10g/gtx10g.xci $d/ip/gtx10g_ll/gtx10g_ll.xci $d/ip/status
               $d/ip/pcie_x4/pcie_x4.xci $d/ip/jtag_axi_m/jtag_axi_m.xci]
 set_property generate_synth_checkpoint false [get_files *.xci]
 generate_target all [get_ips]
-# the HLS strategy core: generate it first with hls/strategy/run.sh csynth
-set hv [glob -nocomplain $d/hls/strategy/work/hls/syn/verilog/*.v]
-if {[llength $hv] == 0} { error "no HLS core: run hls/strategy/run.sh csynth first" }
-read_verilog [concat [glob $d/rtl/*.v] [glob $d/rtl/verilog-ethernet/*.v] $hv]
+# the strategy core: STRAT=rtl (tr_strat_rtl, default), hls (generate it first with hls/strategy/run.sh csynth), stub
+set strat [expr {[info exists env(STRAT)] ? $env(STRAT) : "rtl"}]
+if {$strat ni {rtl hls stub}} { error "STRAT must be rtl, hls or stub" }
+set sc [dict get {rtl 2 hls 1 stub 0} $strat]
+set hv {}
+if {$strat eq "hls"} {
+  set hv [glob -nocomplain $d/hls/strategy/work/hls/syn/verilog/*.v]
+  if {[llength $hv] == 0} { error "no HLS core: run hls/strategy/run.sh csynth first" }
+}
+puts "STRAT $strat (tr_shell HLS_CORE $sc)"
+# tr_strat_hls.v instantiates the HLS core's `strategy`: read it only with that core
+set rv [lsearch -all -inline -not [glob $d/rtl/*.v] *tr_strat_hls.v]
+if {$strat eq "hls"} { lappend rv $d/rtl/tr_strat_hls.v }
+read_verilog [concat $rv [glob $d/rtl/verilog-ethernet/*.v] $hv]
 read_xdc $d/top.xdc
 # TRADER_PORT=A|B in the environment picks the cage that carries the trader (default A)
 set tp [expr {[info exists env(TRADER_PORT)] ? $env(TRADER_PORT) : "A"}]
 if {$tp ni {A B}} { error "TRADER_PORT must be A or B" }
 puts "TRADER_PORT $tp"
-synth_design -top top -include_dirs $d/rtl -generic TRADER_PORT=\"$tp\"
+synth_design -top top -include_dirs $d/rtl -generic TRADER_PORT=\"$tp\" -generic STRAT_CORE=$sc
 # verilog-ethernet CDCs: bus-skew bounds on the async FIFO pointers, ASYNC_REG (shared file, see header)
 source $d/eth_cdc.tcl
 write_checkpoint -force build/synth.dcp
