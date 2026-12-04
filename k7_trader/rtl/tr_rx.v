@@ -41,7 +41,9 @@ module tr_rx #(
     parameter [15:0] MD_PORT   = 16'd9100,
     parameter [15:0] OE_PORT   = 16'd9200,
     parameter integer AW       = 7,      // buffer 2^AW entries (>= 41 + what the core may lag)
-    parameter integer SPEC     = 1       // 1: MD datagrams are released before their FCS (see above)
+    parameter integer SPEC     = 1,      // 1: MD datagrams are released before their FCS (see above)
+    parameter integer OUTREG   = 0       // 1: an output register on the committed entries (one cycle later; as before
+                                         //    k7-fcsrel), 0: the head entry straight from the (LUTRAM) buffer
 ) (
     input  wire         clk, rst,
     input  wire [63:0]  now_cyc, now_ns,
@@ -52,8 +54,8 @@ module tr_rx #(
     input  wire         s_last,
     input  wire         s_user,          // bad frame / FCS, on the last beat
     // committed entries, first word fall-through
-    output reg          e_valid = 1'b0,
-    output reg  [281:0] e_data,
+    output wire         e_valid,
+    output wire [281:0] e_data,
     input  wire         e_pop,
     // datagram id: one is taken in the cycle id_req is high
     output wire         id_req,
@@ -137,6 +139,10 @@ module tr_rx #(
     localparam integer D = 1 << AW;
     reg [281:0] mem [0:D-1];
     reg [AW:0]  wp = 0, cp = 0, rp = 0, hp = 0;
+    reg         ro_v = 1'b0;
+    reg [281:0] ro_d = 282'd0;
+    assign e_valid = OUTREG != 0 ? ro_v : (cp != rp);
+    assign e_data  = OUTREG != 0 ? ro_d : mem[rp[AW-1:0]];
     reg         mwe = 1'b0, mw_rel = 1'b0;   // mw_rel: release the entry as it is written (speculative)
     reg [AW:0]  mwa = 0;
     reg [281:0] mwd;
@@ -288,8 +294,9 @@ module tr_rx #(
                         nmsg <= nmsg + 1'b1;
                     end
                     if (mw_now) begin
-                        mwe <= 1'b1;  mwa <= wp;  mwd <= {9'd0, 1'b0, 16'd0, aw, mbuf[255:64]};
-                        mw_rel <= spec;
+                        // written on its own beat (k7-fcsrel: no write register); a speculative one is released now
+                        mem[wp[AW-1:0]] <= {9'd0, 1'b0, 16'd0, aw, mbuf[255:64]};
+                        if (spec) cp <= wp + 1'b1;
                         wp <= wp + 1'b1;
                     end
                 end
@@ -311,7 +318,11 @@ module tr_rx #(
             if (s_last && cand && b != 11'd0) begin : fin
                 reg [15:0] e;
                 e = err;
+`ifdef MUT_REL_NOFCS
+                if (1'b0)                                             e = E_BAD_FCS;   // mutant: no FCS verdict
+`else
                 if (s_user)                                           e = E_BAD_FCS;
+`endif
                 else if (e == 16'd0 && b < 11'd7)                     e = E_LENGTH;   // header incomplete
                 else if (e == 16'd0 && (~ulen_ok || ~tl_ok || {1'b0, nbytes} < need)) e = E_LENGTH;
                 else if (e == 16'd0 && ovf_now)                       e = E_RX_OVF;
@@ -401,10 +412,16 @@ module tr_rx #(
                 if (o_s1) oe_ts1 <= cm_hdr[127:80];
                 if (o_gap | o_rst) lq_kind <= o_rst ? LQ_OE_RESTART : LQ_OE_GAP;
             end
-            mwe <= 1'b1;  mwa <= hp;
-            mwd <= {9'd0, 1'b1, cm_md ? {cm_ep_flags(c_ep, c_snap, c_gap, c_ech)} : 16'd0,
-                    id_in, cm_port, cm_ip, cm_ts, cm_hdr};
-            cm2 <= 1'b1;  cm2_wp <= cm_wp;
+            // the header entry into its reserved slot and the release in the same cycle (k7-fcsrel: the messages
+            // are in memory already, written on their beats; before, the header went through the write register
+            // and cp moved one cycle later)
+            mem[hp[AW-1:0]] <= {9'd0, 1'b1, cm_md ? {cm_ep_flags(c_ep, c_snap, c_gap, c_ech)} : 16'd0,
+                                id_in, cm_port, cm_ip, cm_ts, cm_hdr};
+`ifdef MUT_REL_NOLAST
+            cp <= cm_wp - 1'b1;                  // mutant: released without the last message
+`else
+            cp <= cm_wp;
+`endif
             ev_md <= cm_md;  ev_oe <= ~cm_md;  ev_nmsg <= cm_n;
             if (cm_md) begin
                 have_ep <= 1'b1;  cur_ep <= c_ep;
@@ -435,19 +452,23 @@ module tr_rx #(
             default: ;
         endcase
 
-        if (cm2) cp <= cm2_wp;            // the header entry is in memory from now on
         if (mwe & mw_rel) cp <= mwa + 1'b1;   // speculative entries: released as written
         if (mwe) mem[mwa[AW-1:0]] <= mwd;
 
-        // read side (first word fall-through through one output register)
-        if (rst) begin
-            e_valid <= 1'b0;
-        end else if ((cp != rp) && (~e_valid || e_pop)) begin
-            e_data <= mem[rp[AW-1:0]];
+        // read side (first word fall-through): OUTREG = 1 through one output register, else the head entry is read
+        // straight from the buffer (e_valid = cp != rp) and popped by e_pop
+        if (OUTREG != 0) begin
+            if (rst) begin
+                ro_v <= 1'b0;
+            end else if ((cp != rp) && (~ro_v || e_pop)) begin
+                ro_d <= mem[rp[AW-1:0]];
+                rp <= rp + 1'b1;
+                ro_v <= 1'b1;
+            end else if (e_pop) begin
+                ro_v <= 1'b0;
+            end
+        end else if (e_pop && cp != rp) begin
             rp <= rp + 1'b1;
-            e_valid <= 1'b1;
-        end else if (e_pop) begin
-            e_valid <= 1'b0;
         end
 
         if (rst) begin
