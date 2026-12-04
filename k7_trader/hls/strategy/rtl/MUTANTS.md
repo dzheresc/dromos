@@ -3,7 +3,7 @@
 Run: `rtl/mutants_hand.sh` (each against tb_rtl.sv on seed-1 model vectors, isolated + stress `+longbp`; tb_sbs.sv
 n=2000, all 7 phases incl. the mid-stream resets (phase 5) and the log FIFO limit (phase 6); and a short tb_sbs
 `+freeclk=6` run for the white-box now-latch check). A run with missing result lines prints ERROR.
-Result 2026-12-04 (review-am's #17 should-fixes): 35 of 36 caught; MUT_WIN_ANY is equivalent (below).
+Result 2026-12-04 (review-am's #17 should-fixes and re-review): 37 of 38 caught; MUT_WIN_ANY is equivalent (below).
 
 | mutant | what it breaks | caught by |
 |---|---|---|
@@ -36,6 +36,8 @@ Result 2026-12-04 (review-am's #17 should-fixes): 35 of 36 caught; MUT_WIN_ANY i
 | MUT_DEC_NOHOLD | the decision step does not wait for a full order register (review-am) | tb_rtl stress, tb_sbs |
 | MUT_NOW_LATE | now sampled at the take, not one cycle before (review-am) | tb_sbs `+freeclk` white-box now-latch check (per-event time hides it from the stream compares) |
 | MUT_A_FINAL | a lone 'A' ends the outstanding order (review-am, 'lone A final') | tb_rtl, tb_sbs; tb_t2t split section |
+| MUT_NOWO | the order's send time (o_sent) sampled at DEC from now_q, not the event's time (review-am) | tb_sbs (timeouts) |
+| MUT_ADONE | a live 'A' routed to the done branch with an S_DONE record (review-am) | tb_rtl, tb_sbs |
 | MUT_TAKE_FULL | takes (and decides) while the order register is full | tb_rtl stress `+longbp`, tb_sbs |
 | MUT_TMO_GE | timeout `>=` instead of `>` | tb_rtl |
 | MUT_TMO_ORDER | timeout records in descending symbol order | tb_rtl, tb_sbs |

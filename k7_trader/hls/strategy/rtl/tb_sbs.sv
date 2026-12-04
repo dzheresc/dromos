@@ -355,6 +355,7 @@ module tb_sbs;
                pnum, n_ev, n_o, n_l, n_e, errors);
     end
     if (ph[5]) begin
+      longbp = 0;                     // (not inherited from phase 4)
       // ---- phase 5 (S1): reset both cores mid-stream, with state everywhere: orders outstanding (responses still
       //      pending), tops known, positions / room / the rate window non-zero. After it, the parameters come back
       //      (as the shell's replay) but ENABLE only for symbols 0 and 1; 2 and 3 are enabled later. Everything is
@@ -376,7 +377,14 @@ module tb_sbs;
           if (pend.size() == 0) $display("RESET %0d: no order outstanding after %0d tries (reset anyway)", k, tries);
         end
         while (qh.size() || qr.size() || h_inv || h_pv || r_inv || r_pv) @(posedge clk);
-        repeat (300) @(posedge clk);                      // outputs drained and compared
+        repeat (20) @(posedge clk);
+        // both cores' order registers empty and the same number of orders out of each (a reset must not clear an order
+        // one core has already handed out and the other still holds)
+        begin : w_empty   // bounded: with a mutant the two order counts may never match (it already counted errors)
+          integer w; w = 0;
+          while ((h_ov || r_ov || ho.size() != ro.size() || hl.size() != rl.size()) && w < 20000) begin @(posedge clk); w++; end
+        end
+        repeat (50) @(posedge clk);
         $display("RESET %0d: %0d responses pending, known rtl %b, pos %h", k, pend.size(), dut_r.known, r_pos);
         rst_n = 0; repeat (5) @(posedge clk); rst_n = 1; repeat (10) @(posedge clk);
         for (s = 0; s < 4; s++) begin param(1, s, fv[s]); param(2, s, edg[s]); param(3, s, 10 + 5 * s); param(4, s, 40 + 20 * s); end
@@ -397,6 +405,7 @@ module tb_sbs;
                n_ev, n_o, n_l, n_e, errors);
     end
     if (ph[6]) begin
+      longbp = 0;
       // ---- phase 6 (S2): the RTL core's log FIFO at its limit. 4 orders outstanding (responses withheld), the RTL
       //      log TREADY held low while one-record events (bad parameter ids) fill it to `lfill` records, then a global
       //      parameter write past the ack timeout: 4 timeout records + S_PARAM + 4 changed decisions = 9 records.

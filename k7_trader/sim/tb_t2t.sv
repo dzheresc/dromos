@@ -133,6 +133,17 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
     // the log as it leaves the FIFO (this bench ties the DMA take high: every record is taken at the head)
     typedef bit [511:0] rec_t;
     rec_t logq[$];
+    // the log FIFO's write-side reset window after a shell reset, and what it costs the order path: cycles with
+    // wr_rst_busy, the core's busiest log room during it, and cycles the core refused an input it was offered
+    int wb_cyc = 0, wb_last = 0, core_wait = 0;  bit in_rst_win = 0;
+    always @(posedge clk) begin
+        if (rst) begin in_rst_win <= 1; wb_cyc <= 0; core_wait <= 0; end
+        else if (in_rst_win) begin
+            if (shell.u_log.wr_busy) wb_cyc <= wb_cyc + 1;
+            if (shell.c_valid && !shell.c_ready) core_wait <= core_wait + 1;
+            if (!shell.u_log.wr_busy && wb_cyc > 0) begin in_rst_win <= 0; wb_last <= wb_cyc; end
+        end
+    end
     always @(posedge uclk) if (shell.u_log.rd_en && shell.u_log.have && !shell.u_log.mark_head) logq.push_back(shell.u_log.dout);
     task automatic drain_log(ref rec_t q[$]);
         q = logq;  logq.delete();
@@ -325,6 +336,7 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
                 end
                 if (d1 != d0) begin $display("FAIL reset log: LOG_DROPS %0d -> %0d across the reset (%0d records after it, first seq %0d, last before %0d)", d0, d1, lq.size(), lq.size() ? lq[0][159:128] : 0, s_last); errors++; end
                 if (HLS != 0 && nparam != 19) begin $display("FAIL reset log: %0d S_PARAM records after the reset, want 19", nparam); errors++; end
+                $display("RESET log: the FIFO write side was busy %0d cycles after the reset; the core refused an offered input %0d cycles in that window", wb_last, core_wait);
                 if (d1 == d0) $display("RESET log: %0d records after the reset, log_seq from %0d without a gap, LOG_DROPS %0d unchanged, %0d S_PARAM", lq.size(), s_last + 1, d1, nparam);
             end
             // the replay at the core's parameter input: each of the 19 items exactly once, with the host's value

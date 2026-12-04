@@ -335,7 +335,11 @@ module tr_strat_core (
 `else
             x_fill = 1'b1; x_sell = o_sell[e_s]; x_fv = o_fv[e_s]; x_post = m_lv == 32'd0;
 `endif
+`ifdef MUT_ADONE
+        end else if (e_type == "C" || e_type == "J" || e_type == "A") begin   // mutant: a live 'A' ends the order (S_DONE)
+`else
         end else if (e_type == "C" || e_type == "J") begin
+`endif
             x_pre = 1'b1; x_pkind = K_STATE; x_pcode = S_DONE; x_paux = o_filled[e_s];
         end
     end
@@ -529,7 +533,11 @@ module tr_strat_core (
 `endif
                 next_token <= d_ntok;
                 o_act[r_s] <= 1'b1;  o_tok[r_s] <= next_token;  o_filled[r_s] <= 32'd0;  o_sell[r_s] <= !r_buy;
-                o_sent[r_s] <= now_l;  o_fv[r_s] <= p_fv[r_s];
+`ifdef MUT_NOWO
+                o_sent[r_s] <= now_q;                     // mutant: the order's send time sampled at DEC, not the event's
+`else
+                o_sent[r_s] <= now_l;
+`endif  o_fv[r_s] <= p_fv[r_s];
                 o_valid <= 1'b1;
                 o_word <= {r_dep, r_auxv, r_auxv ? r_aux : 32'd0, d_order};
             end
@@ -553,7 +561,11 @@ module tr_strat_core (
             y_pre <= x_pre;  y_pkind <= x_pkind;  y_pcode <= x_pcode;  y_paux <= x_paux;
             y_fill <= x_fill;  y_sell <= x_sell;  y_fv <= x_fv;  y_post <= x_post;
             y_br <= x_bad ? Y_BAD : (x_exec && !x_live && !x_late) ? Y_UNMFILL : (x_late && x_known) ? Y_LATE :
+`ifdef MUT_ADONE
+                    (!x_live || !x_known) ? Y_UNM : x_exec ? Y_FILL : (e_type == "C" || e_type == "J" || e_type == "A") ? Y_DONE : Y_NONE;
+`else
                     (!x_live || !x_known) ? Y_UNM : x_exec ? Y_FILL : (e_type == "C" || e_type == "J") ? Y_DONE : Y_NONE;
+`endif
             st <= ST_OE;
         end
         ST_OE: begin   // apply: counters, order state, position / room, the edge product; first record, rest queued
