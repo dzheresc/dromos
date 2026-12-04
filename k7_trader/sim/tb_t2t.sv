@@ -97,6 +97,19 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
         oe_seq++;
         send(udp_frame(16'd9000, 16'd9200, pl));
     endtask
+    // one OE response alone in its datagram (as the exchange's ME_FAST packing, PR #15): type ty, byte 1 rs ('C' reason /
+    // 'E' side), byte 2 liq ('E': A aggressor), token t, px, qty, leaves 0
+    task automatic oe1(input [7:0] ty, input [7:0] rs, input [7:0] liq, input int t, input int sym, input int px, input int q);
+        bq_t pl = hdr(16'h454F, 1, oe_seq, 1);  bq_t c;
+`ifdef MUT_OE_NOEND
+        if (ty != 8'h41) ty = 8'h58;               // control: the closing 'C' / 'E' becomes an unknown type 'X'
+`endif
+        c.push_back(ty); c.push_back(rs); c.push_back(liq); c.push_back(0); putle(c, sym, 2); putle(c, 100, 2);
+        putle(c, t, 4); putle(c, px, 4); putle(c, q, 4); putle(c, 1000 + t, 4); putle(c, 0, 8);
+        foreach (c[i]) pl.push_back(c[i]);
+        oe_seq++;
+        send(udp_frame(16'd9000, 16'd9200, pl));
+    endtask
     task automatic wr(input [11:0] a, input [31:0] d);
         @(posedge uclk); req <= 1; we <= 1; addr <= a[11:2]; wdata <= d;
         @(posedge uclk); req <= 0; we <= 0;
@@ -193,6 +206,49 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
               shape("8 msg: 7 A, Q", m, 0); end
         begin bq_t m[$]; m.push_back(fire(0)); for (int i = 0; i < 15; i++) m.push_back(msg_a(i % 4));
               shape("16 msg: Q, 15 A", m, 0); end
+
+        // ---- an IOC's responses in separate OE datagrams (the exchange's ME_FAST packing, PR #15): the order's 'A'
+        //      alone, then its 'C' I (no fill) or its last 'E' (leaves 0) in the next datagram. The order stays
+        //      outstanding after the lone 'A' (core modes: one outstanding per symbol), ends on the 'C' / 'E' (the
+        //      next firing top fires again), and the core counts no unmatched / late response and no ack timeout.
+        //      MUT_OE_NOEND (the closing message sent as an unknown type) must FAIL here (hls / rtl). ----
+        begin
+            int no0, unm0, tmo0, late0, t, px, q;
+            md1(quiet(0));  repeat (300) @(posedge clk);   // (a parameter write re-evaluates: no firing top left)
+            wr(12'hE3C, 20);                               // ACK_TO 20 us
+            repeat (200) @(posedge clk);
+            unm0 = shell.c_unm;  tmo0 = shell.c_tmo;  late0 = shell.c_late;
+            for (int c = 0; c < 2; c++) begin               // 0: 'A' + 'C' I, 1: 'A' + aggressor 'E' (leaves 0)
+                no0 = ords.size();  md1(fire(0));  repeat (300) @(posedge clk);
+                if (ords.size() != no0 + 1) begin $display("FAIL split %0d: %0d orders, want 1", c, ords.size() - no0); errors++; end
+                t = ords[no0][95:64];  px = ords[no0][127:96];  q = ords[no0][159:128];
+                md1(quiet(0));  repeat (300) @(posedge clk);
+                oe1("A", 8'h00, 8'h00, t, 0, px, q);  repeat (300) @(posedge clk);
+                if (HLS != 0) begin
+                    no0 = ords.size();  md1(fire(0));  repeat (300) @(posedge clk);
+                    if (ords.size() != no0) begin $display("FAIL split %0d: an order after the lone 'A' (still outstanding)", c); errors++; end
+                    md1(quiet(0));  repeat (300) @(posedge clk);
+                end
+                if (c == 0) oe1("C", "I", 8'h00, t, 0, px, 0);
+                else        oe1("E", "B", "A", t, 0, px, q);
+                repeat (300) @(posedge clk);
+                no0 = ords.size();  md1(fire(0));  repeat (300) @(posedge clk);
+                if (ords.size() != no0 + 1) begin $display("FAIL split %0d: %0d orders after the %0s, want 1", c, ords.size() - no0, c ? "'E'" : "'C'"); errors++; end
+                else begin
+                    t = ords[no0][95:64];
+                    md1(quiet(0));  repeat (300) @(posedge clk);
+                    ack(t, 0);  repeat (300) @(posedge clk);
+                end
+            end
+            repeat (6250) @(posedge clk);                   // 40 us > ACK_TO; the core checks timeouts per event
+            md1(quiet(1));  repeat (300) @(posedge clk);
+            if (shell.c_unm != unm0 || shell.c_tmo != tmo0 || shell.c_late != late0) begin
+                $display("FAIL split: unmatched %0d, timeouts %0d, late %0d, want 0", shell.c_unm - unm0, shell.c_tmo - tmo0, shell.c_late - late0);
+                errors++;
+            end else $display("SPLIT 'A' / 'C' I and 'A' / 'E' in separate datagrams: order ends on the 'C' / 'E', 0 unmatched / timeouts / late");
+            wr(12'hE3C, 1000);
+            repeat (200) @(posedge clk);
+        end
 
         // ---- shell reset mid-run (as tx_pcs_rst after a GT soft reset / por on the card; the uclk side keeps
         //      its state). Every replayable item gets a distinct value first; after the reset the core must get

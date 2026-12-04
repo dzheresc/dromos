@@ -490,6 +490,13 @@ replay beats and every order carries the host's USER. Mutants (MUT_NO_REPLAY, MU
 replay items LO..HI) all fail it, see PR #16. RX resets (data_valid restart, rx_lock_wd, escalation) never reset the
 shell. Older images: after a vio_rst, rewrite every symbol's parameters (`trctl set SYM fv=.. edge=.. clip=..
 max_pos=..`), then `trctl enable SYM on`.
+**OE responses split over datagrams (ku5p_exchange ME_FAST, PR #15).** The exchange now sends an IOC's 'A' alone and its
+'C' I (no fill) or its 'E's in the next datagram (and a self-cross's 'A' apart from the passive 'E'). The trader handles
+OE responses per message (tr_rx's OE seq, the cores' oe_resp), so nothing changes here. tb_t2t covers it (stub / hls /
+rtl): 'A' alone, then 'C' I, and 'A' alone, then the last 'E' (leaves 0), each in its own datagram: the order stays
+outstanding after the 'A' (core modes), ends on the 'C' / 'E' (the next firing top fires), no unmatched / late
+response and no ack timeout (ACK_TO 20 us, 40 us waited). Mutant MUT_OE_NOEND (the closing message as an unknown type)
+fails it in hls / rtl (the stub has no one-outstanding rule and no counters).
 Review additions to tb_spec: MAC backpressure throughout (ot_ready low on 30 % of cycles) with every frame's IP
 checksum checked, a parameter-write order on a top whose datagram is still pending after a synthetic 'C' (must carry
 that datagram's dep), the RX buffer full with the core stalled (two phases: spec start with marker room only, and
