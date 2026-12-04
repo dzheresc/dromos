@@ -145,7 +145,7 @@ module tb_regbus;
     if (a == 12'h014) return m_scratch;
     if (a == 12'h128) return m_thr;
     if (a >= 12'hE00) return m_tr[(a - 12'hE00) >> 2];
-    if (a == 12'h004) return 32'h0011000A;
+    if (a == 12'h004) return 32'h0011000B;
     if (a == 12'h17C) return 32'h4C444D41;
     return 32'hx;
   endfunction
@@ -168,7 +168,7 @@ module tb_regbus;
     repeat (10) @(posedge clk);
 
     // single accesses from each side
-    pcie_rd(12'h004, v); if (v != 32'h0011000A) fail($sformatf("PCIe VERSION %h", v));
+    pcie_rd(12'h004, v); if (v != 32'h0011000B) fail($sformatf("PCIe VERSION %h", v));
     pcie_rd(12'h17C, v); if (v != 32'h4C444D41) fail($sformatf("PCIe LDMA_ID %h", v));
     pcie_wr(12'hE10, 32'h12345678); m_tr[4] = 32'h12345678;
     pcie_rd(12'hE10, v); if (v != 32'h12345678) fail($sformatf("PCIe trader readback %h", v));
@@ -177,7 +177,7 @@ module tb_regbus;
     axi_wr(12'h014, 32'hCAFEF00D); m_scratch = 32'hCAFEF00D;
     axi_rd(12'h014, v); if (v != 32'hCAFEF00D) fail($sformatf("AXI scratch readback %h", v));
     pcie_rd(12'h014, v); if (v != 32'hCAFEF00D) fail($sformatf("PCIe sees AXI's write: %h", v));
-    axi_rd(12'h004, v); if (v != 32'h0011000A) fail($sformatf("AXI VERSION %h", v));
+    axi_rd(12'h004, v); if (v != 32'h0011000B) fail($sformatf("AXI VERSION %h", v));
 
     // both masters at once: random reads and writes, the AXI side to its own trader words
     tx_random = 1;

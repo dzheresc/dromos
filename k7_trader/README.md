@@ -28,7 +28,7 @@ HLS strategy core (bit-exact against the model); see its README.
 
 ## Design
 
-Built on `k7_link`, VERSION 0x0011000A (ID "K7PC"; 0x0011000A: 0x00110009 with the strategy core in hand-written RTL (`rtl/tr_strat_core.v`, tr_shell HLS_CORE = 2, build.tcl STRAT=rtl; see "RTL strategy core"); 0x00110009: 0x00110006 plus the strategy parameter replay after a shell reset (see "Parameters after a shell reset"); 0x00110007 / 0x00110008: verif-only SFP A TX bypass experiments E1 / E2 on branch tx-k7-gtll-txexp, never flashed; 0x00110006: SFP A GTX RX buffer bypass on top of the PHY trim (see Design); 0x00110005: TX and RX bypass, bad TX on hardware, never flashed; 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
+Built on `k7_link`, VERSION 0x0011000B (ID "K7PC"; 0x0011000B: 0x0011000A plus #16's review fixes (host writes wait for the parameter replay); 0x0011000A: 0x00110009 with the strategy core in hand-written RTL (`rtl/tr_strat_core.v`, tr_shell HLS_CORE = 2, build.tcl STRAT=rtl; see "RTL strategy core"); 0x00110009: 0x00110006 plus the strategy parameter replay after a shell reset (see "Parameters after a shell reset"); 0x00110007 / 0x00110008: verif-only SFP A TX bypass experiments E1 / E2 on branch tx-k7-gtll-txexp, never flashed; 0x00110006: SFP A GTX RX buffer bypass on top of the PHY trim (see Design); 0x00110005: TX and RX bypass, bad TX on hardware, never flashed; 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
 programmer and REBOOT, JTAG-to-AXI, both 10GBASE-R cages, and the k7_link BAR0 map, all
 unchanged. Port B is the k7_link responder (10.10.0.1). Port A (10.20.0.1, KU5P lane 1) carries the trader
 and keeps k7_link's SFP A MAC, 02:4B:37:00:00:6E: the exchange's reset MD destination for
@@ -261,7 +261,7 @@ Tick-to-trade in simulation (`sim/run_t2t.sh`, cycles, HLS core; stub in bracket
 What is left in multi-message datagrams is the wire (4 cycles per message) and the core's time per earlier
 message (HLS backlog), and for a long datagram the 6-beat early gate.
 
-## RTL strategy core (0x0011000A)
+## RTL strategy core (0x0011000A, 0x0011000B)
 
 `rtl/tr_strat_core.v` (wrapper `rtl/tr_strat_rtl.v`, tr_shell `HLS_CORE = 2`, build.tcl `STRAT=rtl`, the default) is
 the strategy in hand-written RTL, bit-exact with the HLS core and `tr::Strategy`. Design:
