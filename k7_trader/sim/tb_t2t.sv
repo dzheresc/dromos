@@ -100,6 +100,20 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
         repeat (3) @(posedge uclk);
     endtask
 
+    task automatic rd(input [11:0] a, output [31:0] d);
+        @(posedge uclk); req <= 1; we <= 0; addr <= a[11:2];
+        @(posedge uclk); req <= 0;
+        @(posedge uclk); d = rdata;            // rdata: the cycle after req, sampled after that edge's update
+        repeat (2) @(posedge uclk);
+    endtask
+
+`ifdef DBG
+    always @(posedge clk) if (shell.pf_push) $display("%0t PF beat %h", $time, shell.pf_d);
+    always @(posedge clk) if (shell.ev_v) $display("%0t EV code %0d", $time, shell.ev_code);
+    always @(posedge clk) if (shell.pf_valid & shell.pf_ready) $display("%0t PF taken %h", $time, shell.pf_q);
+`endif
+    int n_tx = 0;
+    always @(posedge clk) if (shell.ev_tx) n_tx++;
     // t2t of every order
     int lat[$];
     always @(posedge clk) if (shell.t2t_v) lat.push_back(shell.t2t);
@@ -155,6 +169,33 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
               shape("8 msg: 7 A, Q", m, 0); end
         begin bq_t m[$]; m.push_back(fire(0)); for (int i = 0; i < 15; i++) m.push_back(msg_a(i % 4));
               shape("16 msg: Q, 15 A", m, 0); end
+
+        // ---- shell reset mid-run (as tx_pcs_rst after a GT soft reset / por on the card; the uclk side keeps
+        //      its state): trading is off afterwards, the readback says so, and re-enabling one symbol is enough
+        //      (the shell replays the other parameters into the reset core; MUT_NO_REPLAY must FAIL here) ----
+        begin
+            bit [31:0] v;  int n0, ntx0;
+            @(posedge clk); rst <= 1;  repeat (20) @(posedge clk);  rst <= 0;
+            repeat (300) @(posedge clk);
+            n0 = lat.size();  ntx0 = n_tx;
+            begin bq_t m[$]; for (int s = 0; s < 4; s++) m.push_back(quiet(s)); md(m); end
+            begin bq_t m[$]; m.push_back(fire(0)); md(m); end
+            repeat (300) @(posedge clk);
+            if (lat.size() != n0 || n_tx != ntx0) begin $display("FAIL reset: %0d orders while disabled", n_tx - ntx0); errors++; end
+            repeat (2000) @(posedge uclk);   // readback copies refresh
+            rd(12'hE50, v); if (v != 0)      begin $display("FAIL reset: ENABLE[0] reads %0d, want 0", v); errors++; end
+            rd(12'hE40, v); if (v != 10100)  begin $display("FAIL reset: FV[0] reads %0d, want 10100", v); errors++; end
+            rd(12'hE48, v); if (v != 10)     begin $display("FAIL reset: CLIP[0] reads %0d, want 10", v); errors++; end
+            ntx0 = n_tx;
+            wr(12'hE50, 1);                  // only the enable, as trctl enable 0 on
+            repeat (500) @(posedge clk);
+            repeat (2000) @(posedge uclk);
+            rd(12'hE50, v); if (v != 1)      begin $display("FAIL reset: ENABLE[0] reads %0d after enable, want 1", v); errors++; end
+            // the core keeps the last top it saw (the fire(0) above, while disabled): enabling symbol 0 fires
+            // on it at once. Count orders out (shell.ev_tx), not t2t (no MD frame triggers this one).
+            if (n_tx != ntx0 + 1) begin $display("FAIL reset: %0d orders after re-enabling symbol 0, want 1", n_tx - ntx0); errors++; end
+            else $display("RESET re-enable: 1 order, readback ENABLE 1 / FV 10100");
+        end
 
         if (errors == 0) $display("TEST PASSED");
         else $display("TEST FAILED (%0d errors)", errors);

@@ -443,6 +443,19 @@ nothing moves), KILL engaged while an order is pending, T2T_COUNT without killed
 speculation logic (no kill, no bad verdict, gate open, EARLY 12, no synthetic 'C', marker without gap, no dep in
 stub / core, pending = good, every close good, no marker, seq advanced on failure, no pend timeout) all fail it or
 run_t2t.sh (which fails on any killed good order).
+**Parameters after a shell reset (`rtl/tr_shell.v`, branch tr-param-replay).** The strategy core keeps its own
+parameter copy, fed by one beat per host write, and is reset with the shell (tr_rst = the TX PCS reset: power-up, or
+a GT soft reset such as the debug VIO's vio_rst). The shell's copies (what BAR0 0xE40.. reads back) survive it.
+Before, a reset left the core with fv / clip / max_pos 0 while the readback showed the old values, so a plain
+`trctl enable SYM on` logged decision 7 "disabled" and never fired (seen on hardware after vio_rst). Now the shell
+replays every item the host has written since configuration (fv / edge / clip / max_pos per symbol, USER, RATE,
+ACK_TO; never-written items keep the core's defaults, so power-up sends nothing) after each reset, at the lowest
+priority of the parameter FIFO; the core logs each as a normal S_PARAM record. ENABLE stays cleared by the reset
+(and reads back 0): trading is off until the host re-enables a symbol. tb_t2t covers it: reset mid-run, no order
+while disabled, readback ENABLE 0 / FV / CLIP kept, enabling symbol 0 alone fires (on the top the core still has);
+mutant MUT_NO_REPLAY fails it (HLS core; the stub reads the shell's copies directly). RX resets (data_valid restart,
+rx_lock_wd, escalation) never reset the shell. Older images: after a vio_rst, rewrite every symbol's parameters
+(`trctl set SYM fv=.. edge=.. clip=.. max_pos=..`), then `trctl enable SYM on`.
 Review additions to tb_spec: MAC backpressure throughout (ot_ready low on 30 % of cycles) with every frame's IP
 checksum checked, a parameter-write order on a top whose datagram is still pending after a synthetic 'C' (must carry
 that datagram's dep), the RX buffer full with the core stalled (two phases: spec start with marker room only, and
