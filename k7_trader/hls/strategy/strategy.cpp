@@ -136,7 +136,10 @@ static void evaluate(const Glob& g, int s, ap_uint<64> now, ap_uint<64> now_ms, 
   msg_t rec_msg = code == D_FIRED ? o : code == D_UNKNOWN ? msg_t(0) : t;
   if (code == D_FIRED) {
     in_window = inw + 1;
-    next_token = next_token + 1 == 0 ? ap_uint<32>(1) : ap_uint<32>(next_token + 1);
+    // + 1 in 32 bits, then 0 -> 1 (the model's wrap). `next_token + 1 == 0` is a 33-bit sum and never 0, which let
+    // token 0 out after 0xFFFFFFFF (found by rtl/tb_sbs.sv against the RTL core, 2026-12-04)
+    ap_uint<32> nt = next_token + 1;
+    next_token = nt == 0 ? ap_uint<32>(1) : nt;
     o_act[s] = true; o_tok[s] = tok; o_filled[s] = 0; o_sell[s] = !buy; o_sent[s] = now; o_fv[s] = fv;
     ord_word ow = 0;
     ow(255, 0) = o; ow(287, 256) = aux; ow[288] = auxv; ow(297, 289) = dep;
