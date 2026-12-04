@@ -281,6 +281,10 @@ the strategy in hand-written RTL, bit-exact with the HLS core and `tr::Strategy`
   core side by side on one stream; random, a parameter between back-to-back 'Q's, rate across ms boundaries, token
   wrap, long backpressure), `mutants_hand.sh` (the `MUT_*` defines in tr_strat_core.v); shell sims run_sim /
   run_spec / run_t2t in mode `rtl` (tb_t2t's reset section catches `MUT_RST_EN`).
+- FCS speculation load: the RTL core fires sooner after a speculative 'Q', so more orders start before their datagram's
+  verdict. In tb_spec, 32 orders were killed on the wire against 17 with the HLS core (same stimulus), so expect about
+  twice as many FCS-killed frames at the exchange under the same bad-FCS rate (tb_spec now drains its log mid-run and
+  asserts LOG_DROPS = 0 at the end).
 - The token-wrap phase found an HLS core bug, fixed here: after 0xFFFFFFFF it sent token 0 (`next_token + 1 == 0`
   is a 33-bit sum in ap_int); the model goes to 1.
 

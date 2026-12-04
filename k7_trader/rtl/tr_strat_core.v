@@ -124,6 +124,13 @@ module tr_strat_core (
         if (l_pop) lrp <= lrp + 1'b1;
         if (rst) begin lwp <= 5'd0; lrp <= 5'd0; end
     end
+    // sim only: a push never finds the 16-entry FIFO full (the take rule reserves 9 entries per event)
+    // synthesis translate_off
+    always @(posedge clk) if (!rst && lp_v && (lwp - lrp) > 5'd15) begin
+        $display("ERROR: tr_strat_core log FIFO overflow (lwp %0d lrp %0d) at %0t", lwp, lrp, $time);
+        $error("tr_strat_core log FIFO overflow");
+    end
+    // synthesis translate_on
     // the FSM issues a record by setting these (one per cycle)
     reg        rq_push;
     reg [7:0]  rq_kind;  reg [15:0] rq_code, rq_w24;  reg [31:0] rq_w20, rq_aux;  reg [255:0] rq_msg;
@@ -132,10 +139,18 @@ module tr_strat_core (
     localparam [3:0] ST_IDLE = 4'd0, ST_T1 = 4'd1, ST_TO = 4'd2, ST_GAP = 4'd3, ST_PRM = 4'd4, ST_EC = 4'd5,
                      ST_DEC = 4'd6, ST_OE = 4'd7, ST_RQ = 4'd8, ST_OD = 4'd9;
     reg  [3:0]   st = ST_IDLE;
+`ifdef MUT_LCNT9
+    wire         can_take = (st == ST_IDLE) && !(o_valid && !o_ready) && lcnt <= 5'd8;   // mutant: 8 free entries
+`else
     wire         can_take = (st == ST_IDLE) && !(o_valid && !o_ready) && lcnt <= 5'd7;
+`endif
 `ifdef MUT_TAKE_FULL
     // mutant: ignores order backpressure (takes, and decides, while the order register is full)
     wire         can_take_m = (st == ST_IDLE) && lcnt <= 5'd7;
+    wire         o_full_hold = 1'b0;
+`elsif MUT_DEC_NOHOLD
+    // mutant: the take waits for the order register, the decision step does not (a global write's 2nd fire)
+    wire         can_take_m = can_take;
     wire         o_full_hold = 1'b0;
 `else
     wire         can_take_m = can_take;
@@ -368,7 +383,11 @@ module tr_strat_core (
         case (st)
         ST_IDLE:
             if (can_take_m && (pr_valid || s_valid)) begin
+`ifdef MUT_NOW_LATE
+                now_l <= now_ns;  ms_l <= now_ms;     // mutant: now at the take, not one cycle before
+`else
                 now_l <= now_q;  ms_l <= ms_q;
+`endif
                 if (pr_valid) begin
                     e_prm <= 1'b1;  e_dg <= 16'd0;  e_pid <= pr_id;  e_psym <= pr_sym;  e_pv <= pr_value;
                 end else begin
@@ -551,6 +570,9 @@ module tr_strat_core (
                     if (m_lv == 32'd0) o_act[e_s] <= 1'b0;
                 end
                 Y_DONE: o_act[e_s] <= 1'b0;
+`ifdef MUT_A_FINAL
+                Y_NONE: if (e_type == "A") o_act[e_s] <= 1'b0;    // mutant: a lone 'A' ends the order
+`endif
                 default: ;
             endcase
             if (y_fill) begin
@@ -601,7 +623,10 @@ module tr_strat_core (
 `ifndef MUT_RST_EN
             p_en <= 4'd0;
 `endif
-            tdis <= 4'd0;  known <= 4'd0;  kill <= 1'b0;  user <= 16'd100;  rate <= 32'd1;
+`ifndef MUT_RST_KNOWN
+            known <= 4'd0;
+`endif
+            tdis <= 4'd0;  kill <= 1'b0;  user <= 16'd100;  rate <= 32'd1;
             ack_ns <= 64'd1000000;  o_act <= 4'd0;  o_sell <= 4'd0;  l_act <= 4'd0;  l_sell <= 4'd0;
             win_ok <= 1'b0;  window <= 64'd0;  in_window <= 32'd0;  next_token <= 32'd1;  last_dep <= 9'd0;
             n_timeouts <= 32'd0;  n_late <= 32'd0;  n_unmatched <= 32'd0;  to_pend <= 4'd0;  ev_mask <= 4'd0;

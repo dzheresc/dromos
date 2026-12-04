@@ -110,6 +110,26 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
         oe_seq++;
         send(udp_frame(16'd9000, 16'd9200, pl));
     endtask
+    // an IOC's partial fill and its 'C' I together in one OE datagram (count 2): 'E' (aggressor, qty f, leaves rem)
+    // then 'C' 'I' (qty rem)
+    task automatic oe_ec(input int t, input int sym, input int px, input int f, input int rem);
+        bq_t pl = hdr(16'h454F, 2, oe_seq, 1);  bq_t e, c;
+        e.push_back("E"); e.push_back("B"); e.push_back("A"); e.push_back(0); putle(e, sym, 2); putle(e, 100, 2);
+        putle(e, t, 4); putle(e, px, 4); putle(e, f, 4); putle(e, 1000 + t, 4); putle(e, 1, 4); putle(e, rem, 4);
+        c.push_back("C"); c.push_back("I"); c.push_back(0); c.push_back(0); putle(c, sym, 2); putle(c, 100, 2);
+        putle(c, t, 4); putle(c, px, 4); putle(c, rem, 4); putle(c, 1000 + t, 4); putle(c, 0, 8);
+        foreach (e[i]) pl.push_back(e[i]);
+        foreach (c[i]) pl.push_back(c[i]);
+        oe_seq += 2;
+        send(udp_frame(16'd9000, 16'd9200, pl));
+    endtask
+    // the core's S_DONE records (kind 0x20 code 4): count and the last aux (filled qty)
+    int n_done = 0;  bit [31:0] done_aux = 0;
+    generate if (HLS != 0) begin : g_done
+        always @(posedge clk)
+            if (shell.g_core.u_core.l_valid & shell.g_core.u_core.l_ready & (shell.g_core.u_core.l_rec[79:72] == 8'h20)
+                & (shell.g_core.u_core.l_rec[111:96] == 16'd4)) begin n_done++; done_aux = shell.g_core.u_core.l_rec[255:224]; end
+    end endgenerate
     task automatic wr(input [11:0] a, input [31:0] d);
         @(posedge uclk); req <= 1; we <= 1; addr <= a[11:2]; wdata <= d;
         @(posedge uclk); req <= 0; we <= 0;
@@ -218,7 +238,9 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
             wr(12'hE3C, 20);                               // ACK_TO 20 us
             repeat (200) @(posedge clk);
             unm0 = shell.c_unm;  tmo0 = shell.c_tmo;  late0 = shell.c_late;
-            for (int c = 0; c < 2; c++) begin               // 0: 'A' + 'C' I, 1: 'A' + aggressor 'E' (leaves 0)
+            for (int c = 0; c < 3; c++) begin               // 0: 'A' + 'C' I, 1: 'A' + aggressor 'E' (leaves 0),
+                                                            // 2: 'A', then 'E' (leaves > 0) + 'C' I in one datagram
+                int nd0;
                 no0 = ords.size();  md1(fire(0));  repeat (300) @(posedge clk);
                 if (ords.size() != no0 + 1) begin $display("FAIL split %0d: %0d orders, want 1", c, ords.size() - no0); errors++; end
                 t = ords[no0][95:64];  px = ords[no0][127:96];  q = ords[no0][159:128];
@@ -229,9 +251,17 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
                     if (ords.size() != no0) begin $display("FAIL split %0d: an order after the lone 'A' (still outstanding)", c); errors++; end
                     md1(quiet(0));  repeat (300) @(posedge clk);
                 end
+                nd0 = n_done;
                 if (c == 0) oe1("C", "I", 8'h00, t, 0, px, 0);
-                else        oe1("E", "B", "A", t, 0, px, q);
+                else if (c == 1) oe1("E", "B", "A", t, 0, px, q);
+                else        oe_ec(t, 0, px, q - 1, 1);       // filled q - 1, the last 1 canceled
                 repeat (300) @(posedge clk);
+                if (HLS != 0 && c == 2) begin                // S_DONE on the 'C' I: aux = the filled qty
+                    if (n_done != nd0 + 1 || done_aux != q - 1) begin
+                        $display("FAIL split 2: %0d S_DONE records, aux %0d, want 1 with aux %0d (the filled qty)", n_done - nd0, done_aux, q - 1);
+                        errors++;
+                    end else $display("SPLIT partial fill + 'C' I in one datagram: S_DONE aux %0d = filled qty", done_aux);
+                end
                 no0 = ords.size();  md1(fire(0));  repeat (300) @(posedge clk);
                 if (ords.size() != no0 + 1) begin $display("FAIL split %0d: %0d orders after the %0s, want 1", c, ords.size() - no0, c ? "'E'" : "'C'"); errors++; end
                 else begin

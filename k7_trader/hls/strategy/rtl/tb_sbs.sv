@@ -91,6 +91,7 @@ module tb_sbs;
     fc_ns = fc_ns + freeclk;
     h_ns <= fc_ns; r_ns <= fc_ns; h_ms <= fc_ns / 64'd1000000; r_ms <= fc_ns / 64'd1000000;
   end
+  bit lr_hold = 0, resp_hold = 0;
   integer seed = 1, longbp = 0, bl_h = 0, bl_r = 0, bh_h = 0, bh_r = 0;
   always @(negedge clk) begin
     if (longbp) begin
@@ -103,11 +104,13 @@ module tb_sbs;
       h_or = ($urandom(seed) % 10) >= 3; seed++; r_or = ($urandom(seed) % 10) >= 3; seed++;
       h_lr = ($urandom(seed) % 10) >= 3; seed++; r_lr = ($urandom(seed) % 10) >= 3; seed++;
     end
+    if (lr_hold) r_lr = 0;
+    if (lr_hold) r_or = 1;
   end
 
   // ---------------- output capture and compare ----------------
   bit [297:0] ho[$], ro[$];  bit [511:0] hl[$], rl[$];  bit [3:0] he[$], re[$];
-  integer fc_time = 0, fc_other = 0, fc_ord = 0, fc_log = 0;
+  integer fc_time = 0, fc_other = 0, fc_casc = 0, fc_ord = 0, fc_log = 0;
   integer n_o = 0, n_l = 0, n_e = 0, errors = 0, n_hi = 0, n_wrapped = 0;
   integer hist [0:15];
   initial for (int k = 0; k < 16; k++) hist[k] = 0;
@@ -135,18 +138,35 @@ module tb_sbs;
     while (he.size() && re.size()) begin
       if (he[0] !== re[0]) begin
         if (freeclk) begin
-          if (he[0] == 4 || re[0] == 4 || he[0] == 5 || re[0] == 5 || he[0] == 7 || re[0] == 7) fc_time++; else fc_other++;
+          if (he[0] == 4 || re[0] == 4 || he[0] == 5 || re[0] == 5 || he[0] == 7 || re[0] == 7) fc_time++;
+          else if (fc_time > 0) fc_casc++;          // after a time-derived difference: a knock-on (state already differs)
+          else begin fc_other++; $display("FREECLK other difference at ev %0d: hls %0d rtl %0d (before any time-derived one)", n_e, he[0], re[0]); end
         end else begin errors++; if (errors < 10) $display("MISMATCH ev %0d hls %0d rtl %0d", n_e, he[0], re[0]); end
       end
       hist[he[0]]++;
       void'(he.pop_front()); void'(re.pop_front()); n_e++;
     end
   end
+  // the RTL core's log FIFO never takes a 17th record (S2; MUT_LCNT9 must trip it)
+  always @(posedge clk) if (rst_n && dut_r.lp_v && (dut_r.lwp - dut_r.lrp) > 5'd15) begin
+    errors++; $display("MISMATCH rtl log FIFO overflow: lwp %0d lrp %0d", dut_r.lwp, dut_r.lrp);
+  end
+  // the RTL core's time sample is now_ns / now_ms of the cycle BEFORE its take (the HLS core's convention: it reads
+  // now in its poll state, the cycle before it reads the input). White-box: with the per-event time held this is
+  // invisible in the outputs, so check the latch itself (MUT_NOW_LATE must trip it).
+  bit [63:0] r_ns_q = 0, r_ms_q = 0;  bit r_take_q = 0;
+  always @(posedge clk) begin
+    if (r_take_q && (dut_r.now_l !== r_ns_q || dut_r.ms_l !== r_ms_q)) begin
+      errors++; $display("MISMATCH rtl now latch %0d / %0d, want the cycle before the take %0d / %0d", dut_r.now_l, dut_r.ms_l, r_ns_q, r_ms_q);
+    end
+    r_take_q <= rst_n && ((r_inv && r_sr) || (r_pv && r_prr));
+    if (!((r_inv && r_sr) || (r_pv && r_prr))) begin r_ns_q <= r_ns; r_ms_q <= r_ms; end
+  end
   // the HLS core's orders, for the responses
   typedef struct { bit [31:0] tok; bit [15:0] sym; bit [7:0] side; bit [31:0] q, px; integer due; } ord_t;
   ord_t pend[$];
   integer gen_i = 0;   // events generated so far (the clock of the response scheduler)
-  always @(posedge clk) if (rst_n && h_ov && h_or) begin
+  always @(posedge clk) if (rst_n && h_ov && h_or && !resp_hold) begin
     ord_t o; o.tok = h_od[95:64]; o.sym = h_od[47:32]; o.side = h_od[15:8]; o.q = h_od[159:128]; o.px = h_od[127:96];
     o.due = gen_i + ($urandom(seed) % 8 == 0 ? 40 + $urandom(seed+1) % 200 : $urandom(seed+2) % 12); seed += 3;
     pend.push_back(o);
@@ -283,7 +303,7 @@ module tb_sbs;
     param(18, 0, 400); param(19, 0, 5);   // rate 400 per ms (phase 2 sets 1..3), ack timeout 5 us
   endtask
 
-  integer N = 4000, ph = 31, i, s, pnum;
+  integer N = 4000, ph = 127, i, s, pnum, k;
   initial begin
     if ($value$plusargs("seed=%d", seed)) ;
     if ($value$plusargs("n=%d", N)) ;
@@ -334,12 +354,101 @@ module tb_sbs;
       $display("PHASE %0d: %0d events so far, orders %0d, log records %0d, evaluations %0d compared, errors %0d",
                pnum, n_ev, n_o, n_l, n_e, errors);
     end
+    if (ph[5]) begin
+      // ---- phase 5 (S1): reset both cores mid-stream, with state everywhere: orders outstanding (responses still
+      //      pending), tops known, positions / room / the rate window non-zero. After it, the parameters come back
+      //      (as the shell's replay) but ENABLE only for symbols 0 and 1; 2 and 3 are enabled later. Everything is
+      //      compared throughout (MUT_RST_KNOWN, MUT_RST_EN must fail here) ----
+      for (k = 0; k < 4; k++) begin
+        for (i = 0; i < N / 4; i++) begin
+          while (qh.size() > 8 || qr.size() > 8) @(posedge clk);
+          responses();
+          if ($urandom(seed) % 10 < 7) rand_q($urandom(seed+1) % 4); else if ($urandom(seed+1) % 3 == 0) rand_param(); else noise();
+          if ($urandom(seed+2) % 40 == 0) param(5, $urandom(seed+3) % 4, 1);   // timed-out latches do not pile up
+          seed += 4;
+        end
+        begin : w_ord
+          integer tries; tries = 0;
+          while (pend.size() == 0 && tries < 2000) begin
+            rand_q($urandom(seed) % 4); seed++; tries++;
+            while (qh.size() || qr.size()) @(posedge clk); repeat (20) @(posedge clk);
+          end
+          if (pend.size() == 0) $display("RESET %0d: no order outstanding after %0d tries (reset anyway)", k, tries);
+        end
+        while (qh.size() || qr.size() || h_inv || h_pv || r_inv || r_pv) @(posedge clk);
+        repeat (300) @(posedge clk);                      // outputs drained and compared
+        $display("RESET %0d: %0d responses pending, known rtl %b, pos %h", k, pend.size(), dut_r.known, r_pos);
+        rst_n = 0; repeat (5) @(posedge clk); rst_n = 1; repeat (10) @(posedge clk);
+        for (s = 0; s < 4; s++) begin param(1, s, fv[s]); param(2, s, edg[s]); param(3, s, 10 + 5 * s); param(4, s, 40 + 20 * s); end
+        param(18, 0, 400); param(19, 0, 20);
+        param(5, 0, 1); param(5, 1, 1);
+        for (i = 0; i < N / 4; i++) begin
+          while (qh.size() > 8 || qr.size() > 8) @(posedge clk);
+          responses();
+          if ($urandom(seed) % 10 < 7) rand_q($urandom(seed+1) % 4); else if ($urandom(seed+1) % 3 == 0) rand_param(); else noise();
+          if ($urandom(seed+2) % 40 == 0) param(5, $urandom(seed+3) % 4, 1);   // timed-out latches do not pile up
+          seed += 4;
+          if (i == N / 8) begin param(5, 2, 1); param(5, 3, 1); end
+        end
+      end
+      gen_i += 1000; responses();
+      sync("end of phase 5 (resets)");
+      $display("PHASE 5: %0d events so far, orders %0d, log records %0d, evaluations %0d compared, errors %0d",
+               n_ev, n_o, n_l, n_e, errors);
+    end
+    if (ph[6]) begin
+      // ---- phase 6 (S2): the RTL core's log FIFO at its limit. 4 orders outstanding (responses withheld), the RTL
+      //      log TREADY held low while one-record events (bad parameter ids) fill it to `lfill` records, then a global
+      //      parameter write past the ack timeout: 4 timeout records + S_PARAM + 4 changed decisions = 9 records.
+      //      lfill 7: it fits exactly (16); lfill 8: the core must wait for the log to drain (MUT_LCNT9 overflows) ----
+      for (k = 7; k <= 8; k++) begin : p6
+        bit [63:0] t0;
+        sync($sformatf("phase 6 setup, fill %0d", k));
+        resp_hold = 1;
+        // every top unknown first (an MD gap): the parameter writes below must not fire on old tops
+        md({now, 128'd0, 16'd0, 16'd0, 16'd0, 8'd0, "A"}, 1, 0);
+        now += 3000000;                                         // anything still outstanding times out here
+        md({now, 128'd0, 16'd0, 16'd0, 16'd0, 8'd0, "A"});
+        for (s = 0; s < 4; s++) begin param(1, s, 10100); param(2, s, 5); param(3, s, 50); param(4, s, 100000); param(5, s, 1); end
+        param(16, 0, 0); param(18, 0, 400); param(19, 0, 2);   // ack 2 us; ENABLE above cleared the timed-out latches
+        for (s = 0; s < 4; s++) begin
+          bit [255:0] q;  q = q_msg(s, 3, 10000, 5, 10090, 5);  // ask 10090 <= fv - edge: buys
+          dg++; now += 30; push_ev(0, in_word(q, 1, 1, 0, 0, {1'b1, dg[7:0]}), 0, now); gen_i++;
+        end
+        t0 = now;
+        while (qh.size() || qr.size() || h_inv || h_pv || r_inv || r_pv) @(posedge clk);
+        repeat (100) @(posedge clk);
+        lr_hold = 1;
+        while (dut_r.lcnt < k) begin                           // one record each: bad parameter id
+          now += 10; push_ev(1, 0, {32'd7, 8'd0, 8'd99}, now); gen_i++;
+          while (qr.size() || r_inv || r_pv || !dut_r.idle) @(posedge clk);
+          repeat (3) @(posedge clk);
+        end
+        $display("PHASE 6 fill %0d: rtl lcnt %0d with the log held, outstanding %b, last decisions %0d %0d %0d %0d; global write at t0 + 5 us",
+                 k, dut_r.lcnt, dut_r.o_act, dut_r.last_dec[0], dut_r.last_dec[1], dut_r.last_dec[2], dut_r.last_dec[3]);
+        now = t0 + 5000; push_ev(1, 0, {32'd1, 8'd0, 8'd16}, now); gen_i++;   // KILL = 1 (global): all 4 re-evaluated
+        repeat (200) @(posedge clk);
+        $display("PHASE 6 fill %0d: rtl lcnt %0d after the global write (max 16), taken %0d", k, dut_r.lcnt, dut_r.st != 0 || qr.size() == 0);
+        lr_hold = 0;
+        param(16, 0, 0);
+        while (qh.size() || qr.size() || h_inv || h_pv || r_inv || r_pv) @(posedge clk);
+        repeat (300) @(posedge clk);
+        resp_hold = 0;
+      end
+      sync("end of phase 6 (log FIFO limit)");
+      $display("PHASE 6: %0d events so far, orders %0d, log records %0d, evaluations %0d compared, errors %0d",
+               n_ev, n_o, n_l, n_e, errors);
+    end
     $display("decisions: fired %0d edge %0d pos %0d rate %0d outst %0d kill %0d disabled %0d unknown %0d; tokens >= 0xFFFFFFF0: %0d, after the wrap: %0d",
              hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7], hist[8], n_hi, n_wrapped);
     if (freeclk)
-      $display("FREECLK (informational, %0d ns per cycle): %0d evaluations compared, %0d differ in a time-derived decision (rate / outstanding / disabled), %0d differ otherwise; %0d order and %0d log records differ of %0d / %0d compared",
-               freeclk, n_e, fc_time, fc_other, fc_ord, fc_log, n_o, n_l);
-    if (freeclk) ;
+      $display("FREECLK (informational, %0d ns per cycle): %0d evaluations compared, %0d differ in a time-derived decision (rate / outstanding / disabled), %0d differ otherwise after one of those (knock-on), %0d differ otherwise before any; %0d order and %0d log records differ of %0d / %0d compared",
+               freeclk, n_e, fc_time, fc_casc, fc_other, fc_ord, fc_log, n_o, n_l);
+    // freeclk: the stream differences are informational; the white-box checks (now latch, log FIFO) still count
+    if (freeclk) begin
+      if (errors == 0) $display("PASS: freeclk run, white-box checks (now latch, log FIFO) clean");
+      else $display("FAIL: %0d white-box errors in the freeclk run", errors);
+    end
     else if (errors == 0 && n_o > 0) $display("PASS: side by side, %0d events, %0d orders, %0d log records, %0d evaluations", n_ev, n_o, n_l, n_e);
     else $display("FAIL: %0d errors", errors);
     $finish;

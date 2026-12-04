@@ -1,7 +1,9 @@
 # tr_strat_core mutants (`MUT_*` defines in k7_trader/rtl/tr_strat_core.v)
 
-Run: `rtl/mutants_hand.sh` (each against tb_rtl.sv on seed-1 model vectors, isolated + stress `+longbp`, and
-tb_sbs.sv n=2000). Result 2026-12-04 at 47bf624: 29 of 31 caught there; the other two below.
+Run: `rtl/mutants_hand.sh` (each against tb_rtl.sv on seed-1 model vectors, isolated + stress `+longbp`; tb_sbs.sv
+n=2000, all 7 phases incl. the mid-stream resets (phase 5) and the log FIFO limit (phase 6); and a short tb_sbs
+`+freeclk=6` run for the white-box now-latch check). A run with missing result lines prints ERROR.
+Result 2026-12-04 (review-am's #17 should-fixes): 35 of 36 caught; MUT_WIN_ANY is equivalent (below).
 
 | mutant | what it breaks | caught by |
 |---|---|---|
@@ -28,7 +30,12 @@ tb_sbs.sv n=2000). Result 2026-12-04 at 47bf624: 29 of 31 caught there; the othe
 | MUT_RATE_NOINC | a fire does not count in the window | tb_rtl, tb_sbs |
 | MUT_ROOM_FILL | room not updated on a fill | tb_rtl, tb_sbs |
 | MUT_ROOM_PARAM | room not updated on a max_pos write | tb_rtl, tb_sbs |
-| MUT_RST_EN | reset does not clear ENABLE | **tb_t2t** reset section (`T2T_DEFINES="--define SPEC --define MUT_RST_EN" sim/run_t2t.sh rtl`: 1 order while disabled); tb_rtl / tb_sbs reset only at start |
+| MUT_RST_EN | reset does not clear ENABLE | tb_sbs phase 5 (mid-stream resets, ENABLE replayed only for symbols 0-1); also tb_t2t's reset section |
+| MUT_RST_KNOWN | reset leaves `known` (review-am) | tb_sbs phase 5 |
+| MUT_LCNT9 | an event is taken with 8 log entries free, not 9 (review-am) | tb_sbs phase 6: fill 8 + 9 records -> the sim-only overflow check (tr_strat_core + tb_sbs) |
+| MUT_DEC_NOHOLD | the decision step does not wait for a full order register (review-am) | tb_rtl stress, tb_sbs |
+| MUT_NOW_LATE | now sampled at the take, not one cycle before (review-am) | tb_sbs `+freeclk` white-box now-latch check (per-event time hides it from the stream compares) |
+| MUT_A_FINAL | a lone 'A' ends the outstanding order (review-am, 'lone A final') | tb_rtl, tb_sbs; tb_t2t split section |
 | MUT_TAKE_FULL | takes (and decides) while the order register is full | tb_rtl stress `+longbp`, tb_sbs |
 | MUT_TMO_GE | timeout `>=` instead of `>` | tb_rtl |
 | MUT_TMO_ORDER | timeout records in descending symbol order | tb_rtl, tb_sbs |

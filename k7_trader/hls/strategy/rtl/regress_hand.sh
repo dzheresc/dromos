@@ -16,9 +16,12 @@ for c in "s1 ST_SEED=1" "s2 ST_SEED=2" "s3 ST_SEED=3" "s4 ST_SEED=4" "s5 ST_SEED
   [ -f $D/$n.iso ] || vec $n "$@"
   for x in "" "-testplusarg longbp"; do
     r=$(VEC=$D/$n.iso VECS=$D/$n.str XARGS="$x" SEED=$((RANDOM % 1000 + 1)) $P sh rtl/run_rtl_hand.sh 2>&1)
-    echo "$n ${x:+longbp }: $(echo "$r" | grep -E '^rtl (isolated|stress):' | tr '\n' ' ')"
+    l=$(echo "$r" | grep -E '^rtl (isolated|stress):' | tr '\n' ' ')
+    # both result lines must be there: a missing one (compile error, crash) is ERROR, not a silent FAIL
+    if [ $(echo "$r" | grep -cE '^rtl (isolated|stress):') -ne 2 ]; then l="ERROR: result lines missing"; fi
+    echo "$n ${x:+longbp }: $l"
     echo "$r" | grep -q "rtl-hand: PASS" || fail=1
   done
 done
 rm -rf $D work_vec_*
-[ $fail -eq 0 ] && echo "regress_hand: PASS" || echo "regress_hand: FAIL"
+[ $fail -eq 0 ] && echo "regress_hand: PASS" || echo "regress_hand: FAIL (see ERROR / FAIL lines)"
