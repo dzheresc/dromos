@@ -148,7 +148,7 @@ the same way.
 Built on ku5p_10g (`rtl/top.v`, `qsfp10g.v`, `link_port.v`): PCIe endpoint, flash SPI and REBOOT
 unchanged (pcie_cq_pio.v, spi_regs.v, fpga_reboot.v are byte-identical to ku5p_pcie's), the 4 QSFP lanes
 with their MAC + ARP/ping/UDP-7 responders, the BAR0 map below 0xE00. ku5p_10g's latency generator is
-removed; 0xE00..0xFFC is the trading map above. VERSION 0x0010000B (0x0010000A + PHY pipeline trim: eth_phy_10g TX / RX_SERDES_PIPELINE 0, one PCS clock less each way, about -12.4 ns per direction in tb_gtll; 0x0010000A 0x00100009 + review-ll fixes: LL buffer-bypass reset, one CLR net per GT direction; 0x00100009 main 0x00100008 + the low-latency GTY lanes of tx-ex-gtll, see "GT lanes" below; 0x00100008 cut-through TX; 0x00100007 RX reset-window fix; 0x00100006 low-latency GTY lanes on tx-ex-gtll only; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
+removed; 0xE00..0xFFC is the trading map above. VERSION 0x0010000C (0x0010000B + match engine latency options, ME_FAST: the 'A' 4 cycles after the engine takes the order, was 16 IOC / 24 passive; engine streams identical, but the 'A' of an IOC no-cross / self-cross now goes in its own OE datagram, one extra frame and header log record per such input; see hls/match_engine/README.md "ME_FAST"; 0x0010000B 0x0010000A + PHY pipeline trim: eth_phy_10g TX / RX_SERDES_PIPELINE 0, one PCS clock less each way, about -12.4 ns per direction in tb_gtll; 0x0010000A 0x00100009 + review-ll fixes: LL buffer-bypass reset, one CLR net per GT direction; 0x00100009 main 0x00100008 + the low-latency GTY lanes of tx-ex-gtll, see "GT lanes" below; 0x00100008 cut-through TX; 0x00100007 RX reset-window fix; 0x00100006 low-latency GTY lanes on tx-ex-gtll only; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
 0x00100000 before the log DMA),
 MAGIC "EXCH".
 
@@ -328,7 +328,7 @@ first beat of the OE frame into the lane's TX FIFO, core cycles; and XGMII /S/ o
 | aux, resting 'O' -> 'A' / IOC 'A' to the bot / fills 'E' (core cycles) | 78 / 73 / 107, 122 | 60 / 55 / 89, 104 |
 
 Not changed, and still the largest items:
-- the engine itself, 147 ns (HLS);
+- the engine itself, 147 ns (HLS; since 0x0010000C the 'A' leaves it after 4 cycles, 26 ns, and the trader's 'A' aux drops from 53 to ~41 cycles);
 - the frame time ex_rx holds for the FCS, about 77 ns for a 1-message frame;
 - the lane RX FIFO crossing, about 48 ns;
 - the MAC TX frame FIFO plus the TX MAC, about 145 ns from the TX FIFO first beat to /S/ out.
