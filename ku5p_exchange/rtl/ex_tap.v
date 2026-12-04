@@ -42,6 +42,7 @@ module ex_tap (
     input  wire         e_ready,
     // engine oe_out -> tap -> back end
     input  wire         eo_valid,
+    input  wire         eo_held,      // eo_valid is a registered word (ME_FIFO skid); AXIS engine: tie to eo_valid
     input  wire [277:0] eo_data,      // [255:0] msg [259:256] session [260] last [261] epoch [277:262] dgram_id
     output wire         eo_ready,
     output wire         bo_valid,
@@ -51,6 +52,7 @@ module ex_tap (
     input  wire         bo_ready,
     // engine md_out -> tap -> back end
     input  wire         em_valid,
+    input  wire         em_held,      // as eo_held, for md_out
     input  wire [258:0] em_data,      // [255:0] msg [256] last [257] snapshot [258] epoch
     output wire         em_ready,
     output wire         bm_valid,
@@ -92,8 +94,21 @@ module ex_tap (
     wire need_hdr = i_valid & i_oe & i_first & ~hdr_done;
     wire h_hb  = h_valid & h_data[255];                               // a heartbeat at the head
     wire g_ih  = room & ~out_busy & h_valid & (h_hb | need_hdr);      // header record (no transfer)
-    wire g_in  = ~out_busy & ~g_ih & i_valid & e_ready & ~need_hdr & (room | ~i_oe);
-    assign e_valid  = i_valid & ~out_busy & ~g_ih & ~need_hdr & (room | ~i_oe);
+    // The engine input (e_valid -> the engine's in_r_empty_n -> in_r_read) is decided from the registered output words
+    // only (eo_held / em_held, el_valid from the log regslice), not from a word the engine writes in this cycle: the
+    // engine never reads its input in a state that writes oe_out / md_out (ME_FIFO, checked below in sim), so in a
+    // cycle where it can read, the two agree. This keeps the engine's write -> tap -> read path out of one cycle.
+    wire g_eo_r = room & eo_held & bo_ready;
+    wire g_em_r = room & ~g_eo_r & em_held & bm_ready;
+    wire g_el_r = room & ~g_eo_r & ~g_em_r & el_valid;
+    wire out_busy_r = g_eo_r | g_em_r | g_el_r;
+    wire g_ih_r = room & ~out_busy_r & h_valid & (h_hb | need_hdr);
+    assign e_valid  = i_valid & ~out_busy_r & ~g_ih_r & ~need_hdr & (room | ~i_oe);
+    wire g_in  = e_valid & e_ready;
+    // synthesis translate_off
+    always @(posedge clk) if (!rst && g_in && (out_busy || g_ih))
+        $display("ERROR: ex_tap: the engine took an input in a cycle with an output or header record grant (%0t)", $time);
+    // synthesis translate_on
     assign e_data   = i_data;
     assign i_ready  = g_in;
     assign h_pop    = g_ih;

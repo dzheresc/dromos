@@ -136,9 +136,9 @@ module ex_core (
         .i_valid(mv), .i_data(md), .i_ts(mts), .i_ready(mrdy),
         .h_valid(hv), .h_data(hd), .h_pop(hpop),
         .e_valid(ei_v), .e_data(ei_d), .e_ready(ei_r),
-        .eo_valid(eo_v), .eo_data(eo_d[277:0]), .eo_ready(eo_r),
+        .eo_valid(eo_v), .eo_held(eo_h), .eo_data(eo_d[277:0]), .eo_ready(eo_r),
         .bo_valid(bo_v), .bo_data(bo_d), .bo_dg(bo_g), .bo_close(bo_c), .bo_ready(bo_r),
-        .em_valid(em_v), .em_data(em_d[258:0]), .em_ready(em_r),
+        .em_valid(em_v), .em_held(em_h), .em_data(em_d[258:0]), .em_ready(em_r),
         .bm_valid(bm_v), .bm_data(bm_d), .bm_dg(bm_g), .bm_ready(bm_r),
         .el_valid(el_v), .el_data(el_d), .el_ready(el_r),
         .s_idx(sidx_tap), .s_addr(saddr_tap),
@@ -147,7 +147,13 @@ module ex_core (
         .c_oe_in(c_oe_in), .c_acc(c_acc), .c_rej(c_rej), .c_fill(c_fill), .c_canc(c_canc), .c_md(c_md),
         .c_rest_inc(c_ri), .c_rest_dec(c_rd), .c_epoch(c_ep), .c_rej_i(c_rej_i), .dgram_id());
 
-    // build: the packaged IP (match_engine_0, build.tcl defines EX_HLS_IP); sim: the HLS RTL
+    // build: the packaged IP (match_engine_0, build.tcl defines EX_HLS_IP); sim: the HLS RTL.
+    // ME_FIFO engine (default): in / oe_out / md_out are ap_fifo. The input is ex_tap's valid / ready as is (the engine
+    // reads only with empty_n); each output goes through ex_engfifo (no register on the way, a one-word skid when the
+    // tap cannot take a word in its write cycle). EX_ME_AXIS: the AXIS engine (-DME_FIFO=0) as before 0x0010000F.
+    wire         eo_h, em_h;
+`ifdef EX_ME_AXIS
+    assign eo_h = eo_v;  assign em_h = em_v;
 `ifdef EX_HLS_IP
     match_engine_0 u_engine (.ap_clk(clk), .ap_rst_n(~rst),
 `else
@@ -158,6 +164,24 @@ module ex_core (
         .md_out_TDATA(em_d), .md_out_TVALID(em_v), .md_out_TREADY(em_r),
         .log_out_TDATA(el_d), .log_out_TVALID(el_v), .log_out_TREADY(el_r),
         .now_ns(now_ns));
+`else
+    wire [279:0] eo_din;  wire eo_wr, eo_fn;
+    wire [263:0] em_din;  wire em_wr, em_fn;
+`ifdef EX_HLS_IP
+    match_engine_0 u_engine (.ap_clk(clk), .ap_rst_n(~rst),
+`else
+    match_engine u_engine (.ap_clk(clk), .ap_rst_n(~rst),
+`endif
+        .in_r_dout(ei_d), .in_r_empty_n(ei_v), .in_r_read(ei_r),
+        .oe_out_din(eo_din), .oe_out_full_n(eo_fn), .oe_out_write(eo_wr),
+        .md_out_din(em_din), .md_out_full_n(em_fn), .md_out_write(em_wr),
+        .log_out_TDATA(el_d), .log_out_TVALID(el_v), .log_out_TREADY(el_r),
+        .now_ns(now_ns));
+    ex_engfifo #(.W(280)) u_eo (.clk(clk), .rst(rst), .e_din(eo_din), .e_write(eo_wr), .e_full_n(eo_fn),
+        .t_valid(eo_v), .t_data(eo_d), .t_ready(eo_r), .t_held(eo_h));
+    ex_engfifo #(.W(264)) u_em (.clk(clk), .rst(rst), .e_din(em_din), .e_write(em_wr), .e_full_n(em_fn),
+        .t_valid(em_v), .t_data(em_d), .t_ready(em_r), .t_held(em_h));
+`endif
 
     // ---------------- back end ----------------
     wire [3:0]   txv;  wire [63:0] txd;  wire [7:0] txk;  wire txl;  wire [3:0] txr;

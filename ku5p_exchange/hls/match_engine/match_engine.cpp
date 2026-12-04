@@ -240,9 +240,21 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
 #else
 #pragma HLS INTERFACE mode=ap_ctrl_none port=return
 #endif
+// ME_FIFO (default 1; -DME_FIFO=0 for the AXIS interfaces): in, oe_out and md_out as ap_fifo (dout / empty_n /
+// read, din / full_n / write), so no AXIS register slice sits on the order path (hls-profile: 'A' 4 -> 3 cycles,
+// aggressor 'E' 26 -> 19, MD 'Q' 22 -> 15, issue interval 23 / 28 -> 17 / 22). ex_core adapts them (ex_engfifo.v).
+#ifndef ME_FIFO
+#define ME_FIFO 1
+#endif
+#if ME_FIFO
+#pragma HLS INTERFACE mode=ap_fifo port=in
+#pragma HLS INTERFACE mode=ap_fifo port=oe_out
+#pragma HLS INTERFACE mode=ap_fifo port=md_out
+#else
 #pragma HLS INTERFACE mode=axis port=in
 #pragma HLS INTERFACE mode=axis port=oe_out
 #pragma HLS INTERFACE mode=axis port=md_out
+#endif
 #pragma HLS INTERFACE mode=axis port=log_out
 #pragma HLS INTERFACE mode=ap_none port=now_ns
 #pragma HLS BIND_STORAGE variable=lvl_mem type=ram_2p impl=uram
