@@ -66,6 +66,16 @@ module tb_cttx;
     reg ph1 = 1'b1;
     always @(posedge lclk) if (ph1 && gate.act && gate.nlast == 0 && gate.cnt < mincnt) mincnt = gate.cnt;   // before its last beat is in
     always @(posedge lclk) if (abort) naborts = naborts + 1;
+    // phase 1: the gate's start wait per frame (lane cycles with a new frame at the head, not started yet), by
+    // size: frames under 256 B and frames of 256 B or more (multi-message OE, MD bursts)
+    integer gw = 0, gw_n[0:1], gw_sum[0:1], gw_max[0:1];
+    initial begin gw_n[0] = 0; gw_n[1] = 0; gw_sum[0] = 0; gw_sum[1] = 0; gw_max[0] = 0; gw_max[1] = 0; end
+    always @(posedge lclk) if (ph1) begin
+        if (gate.go) begin : gwr
+            integer c;  c = (gate.len_hi != 0);
+            gw_n[c] = gw_n[c] + 1;  gw_sum[c] = gw_sum[c] + gw;  if (gw > gw_max[c]) gw_max[c] = gw;  gw = 0;
+        end else if (~gate.act & ~gate.fin & (gate.cnt != 0)) gw = gw + 1;
+    end
     wire [63:0] txd;  wire [7:0] txc;
     wire [63:0] qxd;  wire [7:0] qxc;  reg [63:0] qd = 0;  reg [7:0] qk = 0;  reg qv = 0, ql = 0;  wire qr;
     axis_xgmii_tx_64 ptx (.clk(lclk), .rst(lrst), .s_axis_tdata(qd), .s_axis_tkeep(qk), .s_axis_tvalid(qv), .s_axis_tready(qr),
@@ -215,6 +225,8 @@ module tb_cttx;
         repeat (3000) @(posedge cclk);
         ph1 = 1'b0;
         $display("mode %0d phase 1: %0d frames sent, %0d good, %0d bad, %0d aborts, gate level while running >= %0d beats", mode, nfr, ngood, nbad, naborts, mincnt);
+        $display("mode %0d phase 1 gate start wait (lane cycles, head frame present, not started): < 256 B %0d frames mean %0.2f max %0d; >= 256 B %0d frames mean %0.2f max %0d",
+                 mode, gw_n[0], gw_n[0] ? 1.0 * gw_sum[0] / gw_n[0] : 0.0, gw_max[0], gw_n[1], gw_n[1] ? 1.0 * gw_sum[1] / gw_n[1] : 0.0, gw_max[1]);
         if (ngood != nfr || nbad != 0 || naborts != 0) begin err = err + 1; $display("FAIL phase 1"); end
         // phase 2: a writer stall inside frame nfr + 3
         n1 = ngood;  a1 = naborts;  stall_k = nfr + 3;
