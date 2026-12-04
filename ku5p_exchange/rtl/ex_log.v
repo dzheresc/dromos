@@ -95,10 +95,20 @@ module ex_log #(
     reg [$clog2(NS)-1:0] last = 0;
     reg          sel_v;
     reg [511:0]  sel_r;
+    wire         wr_busy;                    // the URAM FIFO's write side in reset (below)
     integer i, j;
+    // The URAM FIFO's write side is busy for a few cycles after every reset (xpm wr_rst_busy). Nothing is taken
+    // from the source FIFOs then: they hold (the tap stalls the engine, the other sources see room low) instead of
+    // the record being written into the busy FIFO and dropped (tb_logrst: 2 records lost per core reset before;
+    // the k7_trader tr_log bug of the same shape lost the parameter replay's first records on every vio_rst).
+`ifdef MUT_LOG_NOHOLD
+    wire         hold = 1'b0;
+`else
+    wire         hold = wr_busy;
+`endif
     always @* begin
         pop = 0;  sel_v = 1'b0;  sel_r = 512'd0;
-        if (cl_st == 3'd0 && !clr_v) begin
+        if (cl_st == 3'd0 && !clr_v && !hold) begin
             for (i = NS; i >= 1; i = i - 1) begin
                 j = (last + i) % NS;
                 if (hv[j]) begin pop = 0; pop[j] = 1'b1; sel_v = 1'b1; sel_r = hq[512*j +: 512]; end
@@ -114,7 +124,7 @@ module ex_log #(
     // ---------------- numbering and the URAM FIFO ----------------
     reg          w_en = 1'b0, w_mark = 1'b0;
     reg [511:0]  w_d = 512'd0;
-    wire         full, wr_busy;
+    wire         full;
     function [511:0] number(input [511:0] r, input [31:0] sq);
         number = {r[511:160], sq, r[127:72], 8'd1, r[63:0]};
     endfunction
