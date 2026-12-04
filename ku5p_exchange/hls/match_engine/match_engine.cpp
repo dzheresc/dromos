@@ -5,6 +5,16 @@
 
 using namespace me;
 
+// ---- hls-profile experiments (off by default; each is a -D in an experiment config) ----------------------
+// ME_X_INLINE: inline every helper (no sub-FSM call/return states).
+// ME_X_EARLYA: write an 'O''s 'A' at once, with `last` computed up front (no other OE word follows iff the
+//              order does not cross and is not IOC), instead of holding it in the one-deep output buffer.
+#ifdef ME_X_INLINE
+#define XINL _Pragma("HLS INLINE")
+#else
+#define XINL
+#endif
+
 typedef ap_uint<14> slot_t;
 typedef ap_uint<12> poff_t;
 typedef ap_uint<34> lqty_t;  // level total: 16384 x (2^20-1) fits in 34 bits
@@ -50,9 +60,23 @@ static ap_uint<15> sp;          // free stack depth
 static ap_uint<15> hwm;         // next never-used slot
 static ap_uint<32> match_id;    // last match id used in this epoch
 static bool full_logged;
+#ifdef ME_X_SLOTPF
+// hls-profile experiment: the slot the next allocation will take (top of the free stack, else hwm) and its
+// current generation, refreshed at the end of every message that can change them. Power-up: slot 0, gen 0
+// (sp = hwm = 0 and the order table is zero), so it is always valid.
+static slot_t pf_s;
+static ap_uint<18> pf_g;
+static void pf_refresh() {
+  XINL
+  slot_t n = sp != 0 ? free_stack[sp - 1] : slot_t(hwm(13, 0));
+  pf_s = n;
+  pf_g = ord_unpack(ord_mem[n]).gen;
+}
+#endif
 
 // ---- helpers --------------------------------------------------------------------------------
 static ap_uint<6> hi_bit(ap_uint<64> x) {
+  XINL
   ap_uint<6> r = 0;
   for (int i = 0; i < 64; i++) {
 #pragma HLS UNROLL
@@ -61,6 +85,7 @@ static ap_uint<6> hi_bit(ap_uint<64> x) {
   return r;
 }
 static ap_uint<6> lo_bit(ap_uint<64> x) {
+  XINL
   ap_uint<6> r = 0;
   for (int i = 63; i >= 0; i--) {
 #pragma HLS UNROLL
@@ -72,6 +97,7 @@ static ap_uint<6> lo_bit(ap_uint<64> x) {
 static ap_uint<15> lidx(ap_uint<3> b, poff_t p) { return (ap_uint<15>(b) << 12) | p; }
 
 static void bm_set(ap_uint<3> b, poff_t p) {
+  XINL
   ap_uint<9> wi = (ap_uint<9>(b) << 6) | p(11, 6);
   ap_uint<64> w = bm_mem[wi];
   w[p(5, 0)] = 1;
@@ -85,6 +111,7 @@ static void bm_set(ap_uint<3> b, poff_t p) {
 
 // Clear a level's bit; if it was the best, find the next best from the bitmap.
 static void bm_clear(ap_uint<3> b, poff_t p) {
+  XINL
   ap_uint<9> wi = (ap_uint<9>(b) << 6) | p(11, 6);
   ap_uint<64> w = bm_mem[wi];
   w[p(5, 0)] = 0;
@@ -107,6 +134,7 @@ static void bm_clear(ap_uint<3> b, poff_t p) {
 struct Top { ap_uint<8> flags; ap_uint<32> bpx, bqty, apx, aqty; };
 static ap_uint<32> sat32(lqty_t q) { return q > lqty_t(0xFFFFFFFFu) ? ap_uint<32>(0xFFFFFFFFu) : ap_uint<32>(q); }
 static Top get_top(ap_uint<2> sym) {
+  XINL
   Top t; t.flags = 0; t.bpx = 0; t.bqty = 0; t.apx = 0; t.aqty = 0;
   ap_uint<3> bb = ap_uint<3>(sym) << 1, ab = bb | 1;
   if (best_ok[bb]) {
@@ -141,24 +169,28 @@ struct Out {
   md_word md_pend;
 };
 static void oe_put(hls::stream<oe_word>& s, Out& o, msg_t m, ap_uint<4> sess, bool epoch) {
+  XINL
   if (o.oe_have) s.write(o.oe_pend);
   oe_word w = 0;
   w(255, 0) = m; w(259, 256) = sess; w[261] = epoch; w(277, 262) = o.dgram;
   o.oe_pend = w; o.oe_have = true;
 }
 static void md_put(hls::stream<md_word>& s, Out& o, msg_t m, bool snap, bool epoch) {
+  XINL
   if (o.md_have) s.write(o.md_pend);
   md_word w = 0;
   w(255, 0) = m; w[257] = snap; w[258] = epoch;
   o.md_pend = w; o.md_have = true;
 }
 static void out_flush(hls::stream<oe_word>& oe, hls::stream<md_word>& md, Out& o) {
+  XINL
   if (o.oe_have) { o.oe_pend[260] = 1; oe.write(o.oe_pend); }
   if (o.md_have) { o.md_pend[256] = 1; md.write(o.md_pend); }
 }
 
 static void log_put(hls::stream<log_word>& s, ap_uint<64> ts, ap_uint<8> kind, ap_uint<4> lane,
                     ap_uint<16> code, ap_uint<32> w0, ap_uint<16> w1, ap_uint<32> aux, msg_t m) {
+  XINL
   log_word r = 0;
   r(63, 0) = ts; r(71, 64) = 1; r(79, 72) = kind; r(87, 80) = lane; r(111, 96) = code;
   r(191, 160) = w0; r(207, 192) = w1; r(255, 224) = aux; r(511, 256) = m;
@@ -166,6 +198,7 @@ static void log_put(hls::stream<log_word>& s, ap_uint<64> ts, ap_uint<8> kind, a
 }
 
 static void slot_free(slot_t s) {
+  XINL
   free_stack[sp] = s;
   sp++;
   full_logged = false;
@@ -173,6 +206,7 @@ static void slot_free(slot_t s) {
 
 // Remove a resting order from its level (any position).
 static void unlink(slot_t s, const Ord& o) {
+  XINL
   ap_uint<3> b = (ap_uint<3>(o.sym) << 1) | o.side;
   ap_uint<15> li = lidx(b, o.poff);
   Lvl l = lvl_unpack(lvl_mem[li]);
@@ -199,9 +233,16 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
 #else
 #pragma HLS INTERFACE mode=ap_ctrl_none port=return
 #endif
+#ifdef ME_X_FIFO
+// hls-profile experiment: no AXIS register slices on the order path (ap_fifo: dout/empty_n/read, din/full_n/write)
+#pragma HLS INTERFACE mode=ap_fifo port=in
+#pragma HLS INTERFACE mode=ap_fifo port=oe_out
+#pragma HLS INTERFACE mode=ap_fifo port=md_out
+#else
 #pragma HLS INTERFACE mode=axis port=in
 #pragma HLS INTERFACE mode=axis port=oe_out
 #pragma HLS INTERFACE mode=axis port=md_out
+#endif
 #pragma HLS INTERFACE mode=axis port=log_out
 #pragma HLS INTERFACE mode=ap_none port=now_ns
 #pragma HLS BIND_STORAGE variable=lvl_mem type=ram_2p impl=uram
@@ -266,6 +307,9 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
       oe_put(oe_out, out, 0, 0, true);
       md_put(md_out, out, 0, false, true);
       sp = 0; hwm = 0; match_id = 0; full_logged = false;
+#ifdef ME_X_SLOTPF
+      pf_refresh();
+#endif
       log_put(log_out, ts, LOG_STATE, lane, EV_CLEAR_DONE, 1, 0, n, m);
     } else if (type == CTL_BAND) {
       ap_uint<16> sym = fld<4, 2>(m);
@@ -324,6 +368,11 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
       // allocate a slot: LIFO free list, else the next never-used slot
       slot_t s;
       ap_uint<18> gen;
+#ifdef ME_X_SLOTPF
+      s = pf_s;
+      if (sp != 0) sp--; else hwm++;
+      ap_uint<18> g = pf_g;
+#else
       if (sp != 0) {
         sp--;
         s = free_stack[sp];
@@ -334,6 +383,7 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
       // +1 on every allocation, never reset (CLEAR keeps it): the order table powers up as 0
       // (URAM is zero after configuration), so the first allocation of a slot gets gen 1.
       ap_uint<18> g = ord_unpack(ord_mem[s]).gen;
+#endif
       gen = g == GENMAX ? ap_uint<18>(1) : ap_uint<18>(g + 1);
       ap_uint<32> ref = make_ref(gen, s);
       ap_uint<1> side = side_c == 'S';
@@ -344,10 +394,24 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
       setf<0, 1>(a, 'A'); setf<1, 1>(a, side_c); setf<2, 1>(a, tif); setf<4, 2>(a, sym16);
       setf<6, 2>(a, user); setf<8, 4>(a, token); setf<12, 4>(a, price); setf<16, 4>(a, qty);
       setf<20, 4>(a, ref); setf<24, 8>(a, ts);
-      oe_put(oe_out, out, a, sess, false);
-
       ap_uint<20> leaves = qty(19, 0);
       ap_uint<3> opp = (ap_uint<3>(sym) << 1) | (side ^ 1);
+#ifdef ME_X_EARLYA
+      {
+        bool cross = best_ok[opp] && (side == 0 ? best[opp] <= poff : best[opp] >= poff);
+        oe_word w = 0;
+        w(255, 0) = a; w(259, 256) = sess; w[260] = !cross && tif != 1;
+#ifdef ME_MUT_LAST
+        w[260] = !cross;  // mutant: ignores IOC
+#endif
+#ifdef ME_MUT_PF
+        pf_g = 0;  // mutant: stale prefetched generation
+#endif w(277, 262) = out.dgram;
+        oe_out.write(w);
+      }
+#else
+      oe_put(oe_out, out, a, sess, false);
+#endif
     match_loop:
       while (leaves != 0 && best_ok[opp] && (side == 0 ? best[opp] <= poff : best[opp] >= poff)) {
         poff_t bp = best[opp];
@@ -473,4 +537,7 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
     oe_put(oe_out, out, j, sess, false);
   }
   out_flush(oe_out, md_out, out);
+#ifdef ME_X_SLOTPF
+  if (rej == 0 && (type == 'O' || type == 'X')) pf_refresh();
+#endif
 }

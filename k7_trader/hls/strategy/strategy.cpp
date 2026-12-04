@@ -252,9 +252,18 @@ void strategy(hls::stream<in_word>& in, hls::stream<prm_word>& prm, hls::stream<
   // no busy-wait loop: with ap_ctrl_none the body restarts every cycle anyway. (A while(empty) loop here made
   // HLS 2024.2 emit registered "_load_load" copies of the state in the decision state, which fed the next
   // event a one-event-stale value: R3's stale-top and MAX_POS bugs.)
+#ifdef ST_X_POLL
+  // hls-profile experiment: take the event in the polling state itself (read_nb), not one state later
+  prm_word pw_nb; in_word iw_nb;
+  bool take_prm = prm.read_nb(pw_nb);
+  bool got_in = false;
+  if (!take_prm) got_in = in.read_nb(iw_nb);
+  if (!take_prm && !got_in) return;
+#else
   bool has_prm = !prm.empty(), has_in = !in.empty();
   if (!has_prm && !has_in) return;
   bool take_prm = has_prm;
+#endif
 #endif
   ap_uint<64> now = now_ns, ms = now_ms;  // latched once per event
   Glob g = {kill_sw, user_id, rate, ack_ns};  // the globals, read once; a param write updates g and the statics
@@ -276,7 +285,11 @@ void strategy(hls::stream<in_word>& in, hls::stream<prm_word>& prm, hls::stream<
   ap_uint<9> dep = last_dep;  // a parameter write fires on the tops of the last MD input: its dep
   if (take_prm) {
     // ---- parameter write ----
+#ifdef ST_X_POLL
+    prm_word pw = pw_nb;
+#else
     prm_word pw = prm.read();
+#endif
     ap_uint<8> id = pw(7, 0), sym = pw(15, 8);
     ap_uint<32> v = pw(47, 16);
     check_timeouts(g, log, now);
@@ -318,7 +331,11 @@ void strategy(hls::stream<in_word>& in, hls::stream<prm_word>& prm, hls::stream<
       evmask = per_sym ? ap_uint<NSYM>(ap_uint<NSYM>(1) << s) : ap_uint<NSYM>((1 << NSYM) - 1);
     }
   } else {
+#ifdef ST_X_POLL
+    in_word iw = iw_nb;
+#else
     in_word iw = in.read();
+#endif
     m = iw(255, 0);
     ap_uint<64> rx_ts = iw(383, 320);  // tag = {rx_ts[63:0], peer_ip, peer_port, dgram_id}, MSB first
     ap_uint<16> flags = iw(399, 384);
@@ -326,6 +343,13 @@ void strategy(hls::stream<in_word>& in, hls::stream<prm_word>& prm, hls::stream<
     sym = fld<4, 2>(m);
     s = sym(1, 0);
     check_timeouts(g, log, now);
+#ifdef ST_X_SKIP
+    // hls-profile experiment: an MD message that is not a 'Q' and opens no gap / epoch only moves last_dep
+    // (one exit: an ap_none port written on two paths is X between them in the RTL)
+    if ((flags & IN_MD) && !(flags & (IN_GAP | IN_EPOCH)) && type != 'Q') {
+      last_dep = iw(408, 400);
+    } else
+#endif
     if (flags & IN_MD) {
       // ---- market data ----
       dep = iw(408, 400);
