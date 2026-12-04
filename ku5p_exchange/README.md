@@ -7,8 +7,9 @@ Status: phase 4, the RTL shell. `model/` holds the C++ reference model and `exsi
 (see "RTL shell" below). Accepted on hardware 2026-12-01 with k7_trader 8b68e01: 10-minute soak at 20k msg/s,
 simcheck 0 violations, 138 M log records from both cards with 0 lost.
 
-**In the KU5P flash since 2026-12-02 18:39 UTC: 7edc771, VERSION 0x00100008** (cut-through RX with the RX reset-window fix, OE datagram close on idle, cut-through TX). It is a single image at 0; MultiBoot was shelved once the KU5P got a JTAG cable. 7d1747f (0x00100003) and 2636a16 (0x00100004) were in flash earlier that day and must not be flashed again: they can commit a garbage datagram after a lane RX reset during traffic. The previous images are backed up on oldgamer in `~/flash_backups/`, with copies in the VM's `~/work/lab-import/flash_backups/`:
-- 8fe46a0, 0x00100001 (restore target): `ku5p_flash_ku5pex-8fe46a0_0x00100001_2026-12-02.bin`
+**In the KU5P flash since 2026-12-03 09:3x UTC: a96edbb, VERSION 0x0010000A** (low-latency GT on lanes 1 and 2, see "gtll"; cut-through RX with the RX reset-window fix, OE datagram close on idle, cut-through TX). Trader order → first response p50 851 ns (915 on 7edc771). It is a single image at 0; MultiBoot was shelved once the KU5P got a JTAG cable. 7d1747f (0x00100003) and 2636a16 (0x00100004) were in flash earlier that day and must not be flashed again: they can commit a garbage datagram after a lane RX reset during traffic. The previous images are backed up on oldgamer in `~/flash_backups/`, with copies in the VM's `~/work/lab-import/flash_backups/`:
+- 7edc771, 0x00100008 (restore target): `ku5p_flash_ku5pex-7edc771_0x00100008_2026-12-03.bin`
+- 8fe46a0, 0x00100001: `ku5p_flash_ku5pex-8fe46a0_0x00100001_2026-12-02.bin`
 - 7d1747f, 0x00100003 (reference only): `ku5p_flash_ku5pex-7d1747f_0x00100003_2026-12-02.bin`
 - ku5p_10g v3, 0x000A0003
 
