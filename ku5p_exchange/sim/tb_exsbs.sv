@@ -32,6 +32,7 @@ module tb_exsbs;
     ex_rx #(.LANE(2'd1), .FIRST_SYNC(1)) un (.clk(clk), .rst(rst), .local_mac(48'h02_4B_37_00_00_6E), .local_ip({8'd10, 8'd20, 8'd0, 8'd1}),
         .s_valid(s_valid), .s_data(s_data), .s_keep(s_keep), .s_last(s_last), .s_user(s_user), .s_first(s_first), .s_ts(cyc),
         .e_valid(nv), .e_data(nd), .e_pop(npop), .lg_push(), .lg_rec(), .lg_room(1'b1), .ev_frame(), .ev_dgram(), .ev_drop());
+    always @(posedge clk) if (un.h_wr && un.first) $display("note: early header write in a first beat, cyc %0d abandon %0d", cyc, un.abandon);
     // release cycles: the cycle in which each entry first counts as committed (cp moved past it), per design
     longint relb[$], reln[$];
     bit [7:0] pcb = 0, pcn = 0;
@@ -133,6 +134,21 @@ module tb_exsbs;
             gap = $urandom_range(0, 3) == 0 ? 0 : $urandom_range(0, 30) == 0 ? $urandom_range(20, 400) : $urandom_range(1, 5);
             if (gap == 0) nb2b++;
             repeat (gap) @(posedge clk);
+        end
+        // directed (review of #22): a frame cut without a last beat after NB beats (as a lane reset / full gate cuts it),
+        // the next frame's first beat right after it (gap 0 / 1), then a good frame; both must match the base
+        repeat (3000) @(posedge clk);
+        for (int nbc = 5; nbc <= 14; nbc++) for (int g = 0; g <= 1; g++) begin
+            mk(9000, 1, oeseq, 2, 2, 0);
+            for (int w = 0; w < nbc; w++) begin
+                s_valid <= 1; s_first <= w == 0; s_last <= 0; s_user <= 0; s_keep <= 8'hFF;
+                for (int j = 0; j < 8; j++) s_data[8*j +: 8] <= fr[8*w + j];
+                @(posedge clk);
+            end
+            s_valid <= 0; s_first <= 0;
+            repeat (g) @(posedge clk);
+            mk(9000, 1, oeseq, 1 + nbc % 3, 1 + nbc % 3, 0); send(0, 0, 0); repeat (3) @(posedge clk);
+            mk(9000, 1, oeseq, 1, 1, 0); send(0, 0, 0); repeat (30) @(posedge clk);
         end
         // directed: the reader stops, 128 count-0 datagrams fill the buffer exactly, then a count-1 datagram arrives
         // (its header slot cannot be reserved: dropped as E_FIFO_FULL by both); then the reader resumes

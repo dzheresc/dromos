@@ -138,10 +138,15 @@ module ex_rx #(
     wire [288:0] hdr_e = {1'b1, src_mac, sport, src_ip, ts_first, hdr};
     // ~ovf: a frame that found the buffer full at its header reservation (b == 4) has hp == wp, i.e. the slot of the
     // oldest unread entry: its header must never be written (review-am B1)
+// ~first (review-am B4): in the first beat of a new frame, cand / h_ready may still be the abandoned previous frame's
+    // (cut right after its header beat, the new s_first in the very next cycle); an early write then would set h_done
+    // after b == 0 cleared it, and the new frame would commit over a header slot it never wrote
 `ifdef MUT_HWR_OVF
-    wire        h_wr = cand & h_ready & ~h_done & ~mw_now & ~cm;
+    wire        h_wr = cand & h_ready & ~h_done & ~mw_now & ~cm & ~first;
+`elsif MUT_HWR_FIRST
+    wire        h_wr = cand & h_ready & ~h_done & ~mw_now & ~cm & ~ovf;
 `else
-    wire        h_wr = cand & h_ready & ~h_done & ~mw_now & ~cm & ~ovf;   // early header write, this cycle
+    wire        h_wr = cand & h_ready & ~h_done & ~mw_now & ~cm & ~ovf & ~first;   // early header write, this cycle
 `endif
     // single write port: message (mw_now), early header (h_wr), or the old-path header (cm)
     wire        mem_we = mw_now | h_wr | cm;
