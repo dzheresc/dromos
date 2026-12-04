@@ -28,7 +28,7 @@ HLS strategy core (bit-exact against the model); see its README.
 
 ## Design
 
-Built on `k7_link`, VERSION 0x00110004 (ID "K7PC"; 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
+Built on `k7_link`, VERSION 0x00110006 (ID "K7PC"; 0x00110006: SFP A GTX RX buffer bypass on top of the PHY trim (see Design); 0x00110005: TX and RX bypass, bad TX on hardware, never flashed; 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
 programmer and REBOOT, JTAG-to-AXI, both 10GBASE-R cages, and the k7_link BAR0 map, all
 unchanged. Port B is the k7_link responder (10.10.0.1). Port A (10.20.0.1, KU5P lane 1) carries the trader
 and keeps k7_link's SFP A MAC, 02:4B:37:00:00:6E: the exchange's reset MD destination for
@@ -61,6 +61,28 @@ SFP A TX <- MAC <- TX mux (orders first, whole frames) <- tr_tx <- kill gate <- 
 **Clock.** Everything protocol-side runs on the TX PCS clock: a BUFGCE-gated 161.13 MHz
 (32 of 33 edges, 156.25 M edges per second). Timing closes at 6.206 ns, so the HLS core targets
 6.2 ns. The protocol clock counts gated edges: `ns = cycles * 32 / 5`, truncated.
+
+**SFP A low-latency GT path (0x00110006, branch tx-k7-gtll): RX buffer bypass.** SFP A's GTX RX runs with its
+buffer bypassed; its TX and all of SFP B are buffered, exactly as the flash image (TXUSRCLK from the reference
+clock). Sim (tb_gtcore): the RX bypass saves ~16 ns of the GT core's 73.6-75.8 ns, the TX bypass a further 6-8 ns.
+- **Why not the TX too.** 0x00110005 (be14c46) also bypassed the TX buffer, with TXUSRCLK from SFP A's TXOUTCLK
+  through the TX MMCM (the TX delay aligner needs that loop). On hardware its TX sent a steady ~60 bad 66b blocks per
+  second (KU5P lane 1 badblk/s 55..70, idle included; 0 on every other image) and lost ~1e-4 of the orders; sims pass,
+  the GTX model has no jitter. Suspect: TXUSRCLK jitter against XCLK with no TX FIFO to absorb it. Experiments on
+  branch tx-k7-gtll-txexp (verif-only images).
+- **IPs.** `ip/gtx10g` (SFP B) and `ip/gtx10g_ll` (SFP A: TX buffered, RX bypassed) are 1-lane wizard IPs
+  (`ip/mk_gtx10g_ll.tcl`; `ip/gtx10g_llm` is sim-only, for tb_gtcore BYP=2 and the TX experiment branch, not in the build). The 1-lane wizard only offers auto phase
+  alignment, which the GTXE2 never completes (tb_gtcore). So `rtl/gtx_ll_lane.v` builds SFP A from the gtx10g_ll
+  wizard's own pieces (GT wrapper, TX/RX startup FSMs: data_valid, the 100 us RX restart and the DFE hold are the
+  wizard's, as rx_lock_wd expects) with `rtl/gtx_rx_phalign.v`, the manual single-lane RX alignment: the wizard's
+  RX_MANUAL_PHASE_ALIGN master sequence without its multi-lane tail, which hangs with one lane.
+- **Clocks.** RXUSRCLK / RXUSRCLK2 from SFP A's RXOUTCLK through a BUFG and the RX MMCM (as before). The gtx10g_ll
+  IP's XDC is scoped to the wizard's top level, which is not used: its RX clock (`sfp_a_rxoutclk`) and synchroniser
+  false path are in top.xdc. `build_gate.py` checks the clock structure after opt_design, Max Skew after place and
+  clock interactions after route.
+- **Latency is not constant.** Within one lock it moves by one gated PCS cycle (as before) plus up to ~0.5 ns of
+  delay-aligner wander (tb_gtll bound 7.0 ns); across locks by the new alignment. ETH_STAT (0x020) [13] = SFP A RX
+  alignment done.
 
 **GT RX lock recovery (`rtl/rx_lock_wd.v`, one per cage in `rtl/eth10g.v`).**
 - **What the wizard already does.** The GT wizard's RX startup FSM gets block lock as `data_valid`. When
@@ -386,6 +408,13 @@ LOG_DATA takes 32-bit reads only.
     ./timed_build.sh k7_trader 2024.2 1 upgrade_ip build           # from the repo root: build/top.bit, top.bin
     TRADER_PORT=B ./timed_build.sh k7_trader 2024.2 1 build        # the trader on SFP B (zlab ens6d1)
     numactl --cpunodebind=1 --membind=1 sh sim/run_rxwd.sh         # PASS (GT RX lock recovery, see Design)
+    vivado -mode batch -nojournal -nolog -source sim/gen_gtx10g.tcl  # GT IP output products for the GT sims below
+    MODE=0 numactl --cpunodebind=1 --membind=1 sh sim/run_gtll.sh  # SFP A low-latency GT path; MODE 1 soft reset,
+                                                                   # MODE 2 fibre pull, PPM=+-200 (~1.5 h each)
+    numactl --cpunodebind=1 --membind=1 sh sim/run_gtlat.sh        # PASS (XGMII-XGMII latency; STAGES=1 per stage)
+    BYP=2 GTDIR=... numactl --cpunodebind=1 --membind=1 sh sim/run_gtcore.sh  # GTX core latency, buffered / bypass
+    python3 build_gate.py && numactl --cpunodebind=1 --membind=1 vivado -mode batch -nojournal -log build_build.log \
+      -source build_gate.tcl                                       # the build with the GT clocking gates
 
 The build stops before `write_bitstream` (and has already deleted the previous build's top.bit/bin/ltx)
 when bus skew or any timing constraint fails: setup, hold, recovery/removal or pulse width. `ALLOW_TIMING_FAIL=1`
