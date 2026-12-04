@@ -11,6 +11,12 @@
 // the session count, and that both consumed the whole stream. Reports the cycles each design took.
 // Plus the review's directed case: the header FIFO full with a header write in flight (70 count-0
 // datagrams, nothing popped: holds at 64).
+// Bypass pair (0x0010000D, ex_merge BYPASS): ex_merge with BYPASS 0 and 1 on the same stream, the lanes and the
+// CTRL queue offered on the same random half of the cycles and the engine ready on the same random 3 in 4, so
+// the input FIFO fills and drains again (stalls released) without ever nearing full: the admission side is then
+// cycle-identical and every engine word (with its RX cycle), header entry and record must match. The bypass must
+// have been taken and the FIFO must have held entries behind a stall. MUT_BYP_NONEMPTY / MUT_BYP_FWE / MUT_BYP_TS
+// (ex_merge) must FAIL here.
 `timescale 1ns/1ps
 module tb_mergeq;
     reg clk = 0; always #3.2 clk = ~clk;
@@ -109,6 +115,68 @@ module tb_mergeq;
         if (hused_tb > hmax) hmax = hused_tb;
     end
 
+    // ---------------- bypass pair: BYPASS 0 vs 1 under released stalls ----------------
+    reg [31:0] bl = 32'h1234_5678;           // shared LFSR: lane / CTRL offer and engine ready per cycle
+    always @(posedge clk) bl <= {bl[30:0], bl[31] ^ bl[21] ^ bl[1] ^ bl[0]};
+    wire boff = bl[3] ^ bl[17];               // offer this cycle (about 1 in 2)
+    wire brdy = ~(bl[5] & bl[11]);           // engine ready (about 3 in 4)
+    genvar v;
+    generate for (v = 0; v < 2; v = v + 1) begin : byp
+        integer q0 = 0, q1 = 0, ch = 0, no = 0, nh = 0, nlg = 0, maxf = 0, nbyp = 0;
+        wire mv, hv, lgp, crdy;  wire [287:0] md;  wire [63:0] mts;  wire [255:0] hd;  wire [511:0] lgr;
+        reg clrd = 1'b0;  integer kd = -1;
+        wire [1:0] lv = (rst | ~boff) ? 2'b00 : {q1 < ln[1], q0 < ln[0]};
+        wire [577:0] ldat = {lq[1][q1], lq[0][q0]};
+        wire [1:0] lpop;
+        wire cv = ~rst & boff & (ch < cn);
+        wire hpop = hv & (hd[255] | (mv & brdy & md[282]));
+        ex_merge #(.BYPASS(v)) m (.clk(clk), .rst(rst), .l_valid(lv), .l_data(ldat), .l_pop(lpop),
+            .c_valid(cv), .c_msg(cq[ch]), .c_ready(crdy),
+            .m_valid(mv), .m_data(md), .m_ts(mts), .m_ready(brdy),
+            .h_valid(hv), .h_data(hd), .h_pop(hpop), .lg_push(lgp), .lg_rec(lgr), .lg_room(1'b1),
+            .b_idx(4'd0), .b_addr(), .b2_idx(4'd0), .b2_addr(), .clr_done(clrd), .clr_busy(),
+            .sessions(), .ev_in_drop(), .ev_sess_drop(), .ev_lane_drop(), .ev_msg());
+        reg [351:0] ow [0:NQ-1];
+        reg [255:0] hw [0:4095];
+        reg [511:0] lw [0:4095];
+        always @(posedge clk) begin
+            if (lpop[0]) q0 <= q0 + 1;
+            if (lpop[1]) q1 <= q1 + 1;
+            if (crdy) ch <= ch + 1;
+            clrd <= 1'b0;
+            if (mv && brdy && md[257:256] == 2'd1 && md[7:0] == 8'h4B) kd = 20;
+            else if (kd > 0) kd = kd - 1;
+            else if (kd == 0) begin clrd <= 1'b1; kd = -1; end
+            if (mv && brdy) begin ow[no] = {mts, md};  no = no + 1; end
+            if (hpop) begin hw[nh] = hd; nh = nh + 1; end
+            if (lgp) begin lw[nlg] = lgr; nlg = nlg + 1; end
+            if (m.fused > maxf) maxf = m.fused;
+            if (m.byp) nbyp = nbyp + 1;
+        end
+    end endgenerate
+    integer berr = 0;
+    task check_byp;
+        integer i, nf; begin
+            if (byp[0].q0 != ln[0] || byp[0].q1 != ln[1] || byp[1].q0 != ln[0] || byp[1].q1 != ln[1] || byp[0].ch != cn || byp[1].ch != cn)
+                begin $display("FAIL bypass pair: stream not consumed"); berr = berr + 1; end
+            if (byp[0].no != byp[1].no) begin $display("FAIL bypass pair engine words: %0d / %0d", byp[0].no, byp[1].no); berr = berr + 1; end
+            for (i = 0; i < byp[0].no && i < byp[1].no; i = i + 1)
+                if (byp[0].ow[i] !== byp[1].ow[i]) begin $display("FAIL bypass pair engine word %0d differs", i); berr = berr + 1; i = NQ; end
+            if (byp[0].nh != byp[1].nh) begin $display("FAIL bypass pair header entries: %0d / %0d", byp[0].nh, byp[1].nh); berr = berr + 1; end
+            for (i = 0; i < byp[0].nh && i < byp[1].nh; i = i + 1)
+                if (byp[0].hw[i] !== byp[1].hw[i]) begin $display("FAIL bypass pair header entry %0d differs", i); berr = berr + 1; i = NQ; end
+            if (byp[0].nlg != byp[1].nlg) begin $display("FAIL bypass pair records: %0d / %0d", byp[0].nlg, byp[1].nlg); berr = berr + 1; end
+            for (i = 0; i < byp[0].nlg && i < byp[1].nlg; i = i + 1)
+                if (byp[0].lw[i] !== byp[1].lw[i]) begin $display("FAIL bypass pair record %0d differs", i); berr = berr + 1; i = NQ; end
+            nf = 0;
+            for (i = 0; i < byp[1].nlg; i = i + 1) if (byp[1].lw[i][111:96] == 16'h0116) nf = nf + 1;
+            $display("bypass pair: %0d engine words, %0d headers, %0d records (%0d E_FIFO_FULL); %0d bypassed; FIFO max %0d / %0d entries (BYPASS 0 / 1)",
+                     byp[1].no, byp[1].nh, byp[1].nlg, nf, byp[1].nbyp, byp[0].maxf, byp[1].maxf);
+            if (byp[1].nbyp == 0 || byp[1].maxf < 2) begin $display("FAIL bypass pair: no coverage (bypass %0d, FIFO max %0d)", byp[1].nbyp, byp[1].maxf); berr = berr + 1; end
+            if (nf != 0) begin $display("FAIL bypass pair: E_FIFO_FULL (the pair is only exact without FIFO drops)"); berr = berr + 1; end
+        end
+    endtask
+
     event go;
     integer perr [0:P-1];
     genvar pp;
@@ -146,10 +214,11 @@ module tb_mergeq;
         repeat (5) @(posedge clk); rst = 0;
         repeat (40000) @(posedge clk);
         -> go;  #1;
+        check_byp;  err = err + berr;
         for (p = 0; p < P; p = p + 1) err = err + perr[p];
         $display("header-FIFO case: %0d of 70 taken, max %0d entries (depth 64), %0d E_FIFO_FULL", hq, hmax, hrec);
         if (hq != 70 || hmax != 64 || hrec != 6) begin $display("FAIL header FIFO full with a write in flight"); err = err + 1; end
-        if (err == 0) $display("PASS mergeq: %0d pairs identical", P);
+        if (err == 0) $display("PASS mergeq: %0d pairs and the bypass pair identical", P);
         else $display("FAIL mergeq: %0d errors", err);
         $finish;
     end

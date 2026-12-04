@@ -209,7 +209,7 @@ module tb_ex;
     always @(posedge core_clk) if (arm) begin
         if (p_rxin == 0 && dut.rv[1]) p_rxin = $realtime;
         if (p_cm == 0 && dut.fe[1].u.cm) p_cm = $realtime;
-        if (p_msg == 0 && dut.u_merge.fwe) p_msg = $realtime;
+        if (p_msg == 0 && (dut.u_merge.fwe | dut.u_merge.byp)) p_msg = $realtime;   // FIFO write, or the bypass into the output register (0x0010000D)
         if (p_ein == 0 && dut.ei_v && dut.ei_r) p_ein = $realtime;
         if (p_eout == 0 && dut.eo_v && dut.eo_r) p_eout = $realtime;
         if (p_tx == 0 && |dut.txv) p_tx = $realtime;
@@ -241,7 +241,7 @@ module tb_ex;
         #3000;
         f = next_frame(2, 0, 16'd9000);
         $display("latency: XGMII /S/ of the order in -> XGMII /S/ of the first frame out on lane 2: %0.1f ns", t_rx0 - t_tx0);
-        $display("stages (ns from XGMII /S/ in): MAC RX first beat %0.1f, ex_rx first beat %0.1f, ex_rx commit %0.1f, merge FIFO write %0.1f, engine in %0.1f, engine OE out %0.1f, TX FIFO first beat %0.1f, XGMII /S/ out %0.1f",
+        $display("stages (ns from XGMII /S/ in): MAC RX first beat %0.1f, ex_rx first beat %0.1f, ex_rx commit %0.1f, merge FIFO write or bypass %0.1f, engine in %0.1f, engine OE out %0.1f, TX FIFO first beat %0.1f, XGMII /S/ out %0.1f",
                  p_mac - t_tx0, p_rxin - t_tx0, p_cm - t_tx0, p_msg - t_tx0, p_ein - t_tx0, p_eout - t_tx0, p_tx - t_tx0, t_rx0 - t_tx0);
         if (f < 0) begin $display("FAIL 1: no OE frame"); err = err + 1; end
         else begin
