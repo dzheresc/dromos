@@ -71,6 +71,8 @@ module ex_tap (
     // RX cycle of an input, by the engine's dgram_id
     input  wire [7:0]   t_idx,
     output wire [63:0]  t_cyc,
+    input  wire [7:0]   t_idx2,       // (EX_TX2 sim hack)
+    output wire [63:0]  t_cyc2,
     // counter events
     output reg          c_oe_in = 1'b0, c_acc = 1'b0, c_rej = 1'b0, c_fill = 1'b0, c_canc = 1'b0,
     output reg          c_md = 1'b0, c_rest_inc = 1'b0, c_rest_dec = 1'b0, c_epoch = 1'b0,
@@ -106,6 +108,7 @@ module ex_tap (
     // ---------------- RX cycle by the engine's dgram_id ----------------
     reg [63:0] tmem [0:255];
     assign t_cyc = tmem[t_idx];
+    assign t_cyc2 = tmem[t_idx2];
 
     // ---------------- output datagram boundaries ----------------
     reg         oe_open = 1'b0;   reg [3:0] oe_sess = 4'd0;  reg [5:0] oe_n = 6'd0;  reg [15:0] oe_id = 16'd0;

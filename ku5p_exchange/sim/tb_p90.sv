@@ -246,6 +246,7 @@ module tb_p90;
         wait (dut.locked); repeat (200) @(posedge core_clk);
         repeat (50) @(posedge uclk);
         wr(12'hE14, 32'd0);                   // snapshots off: only the events' own traffic
+        if ($test$plusargs("NOMD2")) wr(12'hEA8, 32'h0000024B);   // (EX_TX2 hack runs) no MD to lane 2
         repeat (200) @(posedge uclk);
         tok = 1;
         if (!$test$plusargs("TWO")) sweep(0);

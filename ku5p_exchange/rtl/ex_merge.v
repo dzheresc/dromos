@@ -66,6 +66,8 @@ module ex_merge #(
     output wire [97:0]  b_addr,          // [97:96] lane [95:64] ip [63:48] port [47:0] mac
     input  wire [3:0]   b2_idx,          // second read port (the tap's copies)
     output wire [97:0]  b2_addr,
+    input  wire [3:0]   b3_idx,          // (EX_TX2 sim hack) third read port
+    output wire [97:0]  b3_addr,
     input  wire         clr_done,        // back end passed a CLEAR's epoch beat
     output wire         clr_busy,        // a CLEAR is in the stream, sessions frozen
     // status / counters
@@ -140,6 +142,7 @@ module ex_merge #(
     reg [49:0]  key [0:15];               // {lane, ip, port}
     assign b_addr = addr[b_idx];
     assign b2_addr = addr[b2_idx];
+    assign b3_addr = addr[b3_idx];
     function [4:0] pop16(input [15:0] x);
         integer j; begin pop16 = 0; for (j = 0; j < 16; j = j + 1) pop16 = pop16 + x[j]; end
     endfunction

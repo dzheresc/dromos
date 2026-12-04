@@ -112,14 +112,14 @@ module ex_core (
     wire         mv;  wire [287:0] md;  wire [63:0] mts;  wire mrdy;
     wire         hv;  wire [255:0] hd;  wire hpop;
     wire         mg_lgp;  wire [511:0] mg_lgr;  wire mg_room;
-    wire [3:0]   sidx_tx, sidx_tap;  wire [97:0] saddr_tx, saddr_tap;
+    wire [3:0]   sidx_tx, sidx_tap, sidx_tx2;  wire [97:0] saddr_tx, saddr_tap, saddr_tx2;
     wire         clr_done;  wire [4:0] nsess;  wire in_drop;  wire [3:0] mg_ldrop;
     ex_merge u_merge (.clk(clk), .rst(rst), .l_valid(ev), .l_data(ed), .l_pop(epop),
         .c_valid(cv), .c_msg(cmsg), .c_ready(crdy),
         .m_valid(mv), .m_data(md), .m_ts(mts), .m_ready(mrdy),
         .h_valid(hv), .h_data(hd), .h_pop(hpop),
         .lg_push(mg_lgp), .lg_rec(mg_lgr), .lg_room(mg_room),
-        .b_idx(sidx_tx), .b_addr(saddr_tx), .b2_idx(sidx_tap), .b2_addr(saddr_tap), .clr_done(clr_done), .clr_busy(),
+        .b_idx(sidx_tx), .b_addr(saddr_tx), .b2_idx(sidx_tap), .b2_addr(saddr_tap), .b3_idx(sidx_tx2), .b3_addr(saddr_tx2), .clr_done(clr_done), .clr_busy(),
         .sessions(nsess), .ev_in_drop(in_drop), .ev_sess_drop(), .ev_lane_drop(mg_ldrop), .ev_msg());
 
     // ---------------- tap and engine ----------------
@@ -130,7 +130,7 @@ module ex_core (
     wire         bo_v, bo_r, bo_c;  wire [277:0] bo_d;  wire [16:0] bo_g;
     wire         bm_v, bm_r;  wire [258:0] bm_d;  wire [16:0] bm_g;
     wire         tap_v;  wire [511:0] tap_d;  wire tap_room;
-    wire [7:0]   t_idx;  wire [63:0] t_cyc;
+    wire [7:0]   t_idx, t_idx2;  wire [63:0] t_cyc, t_cyc2;
     wire         c_oe_in, c_acc, c_rej, c_fill, c_canc, c_md, c_ri, c_rd, c_ep;  wire [3:0] c_rej_i;
     ex_tap u_tap (.clk(clk), .rst(rst),
         .i_valid(mv), .i_data(md), .i_ts(mts), .i_ready(mrdy),
@@ -143,7 +143,7 @@ module ex_core (
         .el_valid(el_v), .el_data(el_d), .el_ready(el_r),
         .s_idx(sidx_tap), .s_addr(saddr_tap),
         .rec_valid(tap_v), .rec_data(tap_d), .rec_ready(tap_room),
-        .t_idx(t_idx), .t_cyc(t_cyc),
+        .t_idx(t_idx), .t_cyc(t_cyc), .t_idx2(t_idx2), .t_cyc2(t_cyc2),
         .c_oe_in(c_oe_in), .c_acc(c_acc), .c_rej(c_rej), .c_fill(c_fill), .c_canc(c_canc), .c_md(c_md),
         .c_rest_inc(c_ri), .c_rest_dec(c_rd), .c_epoch(c_ep), .c_rej_i(c_rej_i), .dgram_id());
 
@@ -164,6 +164,35 @@ module ex_core (
     wire         tx_lgp;  wire [511:0] tx_lgr;
     wire [7:0]   oe_epoch, md_epoch;  wire [31:0] md_seq;  wire [3:0] lane_tx;  wire dg_out;
     wire [4*97-1:0] md_dst;
+`ifdef EX_TX2
+    // SIM HACK (hls-profile, 2026-12-04): two ex_tx serializers. u_tx: OE words of lane-1 sessions + all MD; u_tx2: the
+    // OE words of the other lanes' sessions. The TB must disable MD to lane 2 (u_tx2 owns lane 2's TX FIFO).
+    // The tap's s_idx is the current eo word's session while bo_valid: saddr_tap[97:96] is its lane.
+    wire        bo_l1 = saddr_tap[97:96] == 2'd1;
+    wire        bo_rA, bo_rB;
+    assign bo_r = bo_l1 ? bo_rA : bo_rB;
+    wire [3:0]  txvA, txvB;  wire [63:0] txdA, txdB;  wire [7:0] txkA, txkB;  wire txlA, txlB;
+    ex_tx u_tx (.clk(clk), .rst(rst), .now_cyc(now_cyc), .now_ns(now_ns),
+        .bo_valid(bo_v & bo_l1), .bo_data(bo_d), .bo_dg(bo_g), .bo_close(bo_c), .bo_ready(bo_rA),
+        .bm_valid(bm_v), .bm_data(bm_d), .bm_dg(bm_g), .bm_ready(bm_r),
+        .s_idx(sidx_tx), .s_addr(saddr_tx), .clr_done(clr_done),
+        .t_idx(t_idx), .t_cyc(t_cyc), .lane_addr(lane_addr), .md_dst(md_dst),
+        .tx_valid(txvA), .tx_data(txdA), .tx_keep(txkA), .tx_last(txlA), .tx_ready(txr),
+        .lg_push(tx_lgp), .lg_rec(tx_lgr),
+        .oe_epoch(oe_epoch), .md_epoch(md_epoch), .md_seq(md_seq), .ev_lane_tx(lane_tx), .ev_dgram_out(dg_out));
+    ex_tx u_tx2 (.clk(clk), .rst(rst), .now_cyc(now_cyc), .now_ns(now_ns),
+        .bo_valid(bo_v & ~bo_l1), .bo_data(bo_d), .bo_dg(bo_g), .bo_close(bo_c), .bo_ready(bo_rB),
+        .bm_valid(1'b0), .bm_data(259'd0), .bm_dg(17'd0), .bm_ready(),
+        .s_idx(sidx_tx2), .s_addr(saddr_tx2), .clr_done(),
+        .t_idx(t_idx2), .t_cyc(t_cyc2), .lane_addr(lane_addr), .md_dst(md_dst),
+        .tx_valid(txvB), .tx_data(txdB), .tx_keep(txkB), .tx_last(txlB), .tx_ready(txr),
+        .lg_push(), .lg_rec(),
+        .oe_epoch(), .md_epoch(), .md_seq(), .ev_lane_tx(), .ev_dgram_out());
+    assign txv = txvA | txvB;
+    wire [4*64-1:0] txd4 = {txdA, txdB, txdA, txdA};   // lane 2: u_tx2
+    wire [4*8-1:0]  txk4 = {txkA, txkB, txkA, txkA};
+    wire [3:0]      txl4 = {txlA, txlB, txlA, txlA};
+`else
     ex_tx u_tx (.clk(clk), .rst(rst), .now_cyc(now_cyc), .now_ns(now_ns),
         .bo_valid(bo_v), .bo_data(bo_d), .bo_dg(bo_g), .bo_close(bo_c), .bo_ready(bo_r),
         .bm_valid(bm_v), .bm_data(bm_d), .bm_dg(bm_g), .bm_ready(bm_r),
@@ -173,6 +202,8 @@ module ex_core (
         .lg_push(tx_lgp), .lg_rec(tx_lgr),
         .oe_epoch(oe_epoch), .md_epoch(md_epoch), .md_seq(md_seq), .ev_lane_tx(lane_tx), .ev_dgram_out(dg_out));
 
+    wire [4*64-1:0] txd4 = {4{txd}};  wire [4*8-1:0] txk4 = {4{txk}};  wire [3:0] txl4 = {4{txl}};
+`endif
     // TX: core -> lane TX clock FIFOs, then a cut-through start gate per lane (ex_txgate.v) into
     // link_port's aux port. Nothing on the way stores a whole frame any more (the MAC's TX FIFO is not a
     // frame FIFO since tx-ex-cttx): the gate starts a frame after a short prefill and ends one that runs
@@ -184,8 +215,8 @@ module ex_core (
         axis_async_fifo #(.DEPTH(4096), .DATA_WIDTH(64), .KEEP_ENABLE(1), .KEEP_WIDTH(8), .LAST_ENABLE(1),
                           .ID_ENABLE(0), .DEST_ENABLE(0), .USER_ENABLE(1), .USER_WIDTH(1), .FRAME_FIFO(0), .DROP_WHEN_FULL(0))
         f (.s_clk(clk), .s_rst(rst),
-           .s_axis_tdata(txd), .s_axis_tkeep(txk), .s_axis_tvalid(txv[g]), .s_axis_tready(txr[g]),
-           .s_axis_tlast(txl), .s_axis_tid(8'd0), .s_axis_tdest(8'd0), .s_axis_tuser(1'b0),
+           .s_axis_tdata(txd4[64*g +: 64]), .s_axis_tkeep(txk4[8*g +: 8]), .s_axis_tvalid(txv[g]), .s_axis_tready(txr[g]),
+           .s_axis_tlast(txl4[g]), .s_axis_tid(8'd0), .s_axis_tdest(8'd0), .s_axis_tuser(1'b0),
            .m_clk(lane_txclk[g]), .m_rst(lane_txrst[g]),
            .m_axis_tdata(fd), .m_axis_tkeep(fk), .m_axis_tvalid(fv),
            .m_axis_tready(fr), .m_axis_tlast(fl), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(fu),

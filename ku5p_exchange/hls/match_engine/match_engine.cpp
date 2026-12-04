@@ -177,10 +177,17 @@ struct Out {
 };
 static void oe_put(hls::stream<oe_word>& s, Out& o, msg_t m, ap_uint<4> sess, bool epoch) {
   XINL
+#ifdef ME_X_NOHOLD
+  // experiment: every OE word written at once with last = 0 (the tap closes the datagram on the next idle cycle)
+  oe_word w = 0;
+  w(255, 0) = m; w(259, 256) = sess; w[260] = epoch; w[261] = epoch; w(277, 262) = o.dgram;
+  s.write(w);
+#else
   if (o.oe_have) s.write(o.oe_pend);
   oe_word w = 0;
   w(255, 0) = m; w(259, 256) = sess; w[261] = epoch; w(277, 262) = o.dgram;
   o.oe_pend = w; o.oe_have = true;
+#endif
 }
 static void md_put(hls::stream<md_word>& s, Out& o, msg_t m, bool snap, bool epoch) {
   XINL
