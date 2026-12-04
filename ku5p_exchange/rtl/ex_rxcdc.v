@@ -14,7 +14,9 @@
 // s_first). A frame cut by a reset is always followed by a
 // frame whose first beat is written (with s_first), and ex_rx rolls the cut one back then.
 `default_nettype none
-module ex_rxcdc (
+module ex_rxcdc #(
+    parameter integer RD_REG = 0              // timing fallback: 1 registers the LUTRAM read (+1 core cycle, 6.4 ns)
+) (
     input  wire         wr_clk, wr_rst,       // lane RX clock and reset
     input  wire         r_beat, r_tlast, r_tuser, r_tfirst,
     input  wire [63:0]  r_tdata,
@@ -74,8 +76,12 @@ module ex_rxcdc (
         rxq_wpg_s1 <= wpg;  rxq_wpg_s2 <= rxq_wpg_s1;
         if (!e) begin rp <= rp + 1'b1;  rpg <= b2g(rp + 1'b1); end
     end
-    wire [138:0] q = mem[rp[AW-1:0]];
-    assign s_valid = ~e;
+    wire [138:0] qa = mem[rp[AW-1:0]];
+    reg  [138:0] q_r = 139'd0;
+    reg          v_r = 1'b0;
+    always @(posedge rd_clk) begin q_r <= qa;  v_r <= ~e; end
+    wire [138:0] q = (RD_REG != 0) ? q_r : qa;
+    assign s_valid = (RD_REG != 0) ? v_r : ~e;
     assign s_data = q[63:0];  assign s_keep = q[71:64];
     assign s_last = q[72];  assign s_user = q[73];  assign s_ts = q[137:74];  assign s_first = q[138];
 endmodule
