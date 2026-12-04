@@ -7,7 +7,9 @@
 // A small exchange in the TB answers the core's own orders ('A', partial 'E's, 'C', 'J') after random
 // delays, sometimes too late (ack timeout) or never, and sends stray responses.
 // Environment: ST_N (events, default 300000), ST_SEED (default 1), ST_NOW0 (start time ns, default 0),
-// ST_QLAT=1 (latency mode: every 'Q' fires, each order is canceled right away; for co-sim cycle counts).
+// ST_QLAT=1 (latency mode: every 'Q' fires, each order is canceled right away; for co-sim cycle counts),
+// ST_TOK0=<n> (the first order token, core and model; e.g. 0xFFFFFFFE with ST_QLAT=1 crosses the token wrap; the
+// vector file starts with an `N <n>` line so the RTL TB presets its core the same way).
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -172,6 +174,7 @@ static bool cmp(const char* what, long n, const std::vector<ap_uint<W>>& dut, co
   return false;
 }
 
+void strategy_test_set_token(unsigned t);
 int main() {
   long N = getenv("ST_N") ? atol(getenv("ST_N")) : 300000;
   uint64_t seed = getenv("ST_SEED") ? strtoull(getenv("ST_SEED"), 0, 0) : 1;
@@ -203,6 +206,11 @@ int main() {
   const size_t ndir = 11 + 31;  // R3's gap/param block, then review's per-symbol-after-param-write block (#46)
   uint32_t last_tok[NSYM] = {}, last_qty[NSYM] = {};  // the last order the model sent per symbol (directed responses)
   FILE* vec = getenv("ST_VEC") ? fopen(getenv("ST_VEC"), "w") : nullptr;
+  if (getenv("ST_TOK0")) {
+    uint32_t t0 = (uint32_t)strtoul(getenv("ST_TOK0"), 0, 0);
+    strategy_test_set_token(t0); gold.set_next_token(t0);
+    if (vec) fprintf(vec, "N %08x\n", t0);
+  }
   for (long n = 0; n < N; n++) {
     tb.ev = n;
     uint64_t step = qlat ? 640 : (tb.p(0.01) ? tb.r(30000000) : 50 + tb.r(40000));

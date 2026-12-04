@@ -98,6 +98,8 @@ struct Stats {
 class Strategy {
  public:
   Strategy() = default;
+  // test hook (TBs only): the next order token, to reach the 0xFFFFFFFF -> 1 wrap without 2^32 orders
+  void test_set_next_token(uint32_t t) { next_token_ = t; }
 
   void on_md(const tp::Msg& m, MdFlags f, uint64_t now, Output& out, uint64_t rx_ts = ~0ull);
   void on_oe(const tp::Msg& m, uint64_t now, Output& out);

@@ -11,7 +11,7 @@ S=$PWD
 T=$(mktemp -d ${TMPDIR:-/tmp}/rtlhand.XXXXXX); cd $T
 # tb_rtl keeps the file name in 64 characters: local copies
 cp ${VEC:-$S/vectors.txt} v_iso.txt; cp ${VECS:-$S/vectors_stress.txt} v_str.txt
-$V/xvlog -sv $DEFS $S/tb_rtl.sv $S/strategy_rtl_tbw.v $S/../../../rtl/tr_strat_core.v > xvlog.out 2>&1 || { cat xvlog.out; exit 1; }
+$V/xvlog -sv -d HAND $DEFS $S/tb_rtl.sv $S/strategy_rtl_tbw.v $S/../../../rtl/tr_strat_core.v > xvlog.out 2>&1 || { cat xvlog.out; exit 1; }
 $V/xelab -debug off tb_rtl -s tb_rtl > xelab.out 2>&1 || { cat xelab.out; exit 1; }
 fail=0
 for mode in isolated stress; do

@@ -48,6 +48,10 @@ static bool win_ok;
 static ap_uint<64> window;
 static ap_uint<32> in_window;
 static ap_uint<32> next_token = 1;
+#ifndef __SYNTHESIS__
+// test hook (C TB only, ST_TOK0): the next order token, to reach the wrap without 2^32 orders
+void strategy_test_set_token(unsigned t) { next_token = t; }
+#endif
 static ap_uint<32> cnt_timeouts, cnt_late, cnt_unmatched;
 // FCS speculation: the dep tag of the last MD input taken (in_word [408:400]); every order carries it
 static ap_uint<9> last_dep;

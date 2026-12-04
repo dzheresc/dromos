@@ -43,6 +43,7 @@ module tb_rtl;
   reg [127:0] s_pos [0:MAXE-1]; reg [255:0] s_eb [0:MAXE-1], s_es [0:MAXE-1];
   reg [31:0]  s_nto [0:MAXE-1], s_nlate [0:MAXE-1], s_nunm [0:MAXE-1];
   integer ne = 0, nxo = 0, nxl = 0;
+  reg [31:0] tok0 = 0; reg tok0_v = 0;
 
   // ---- collected output beats (handshake = TVALID & TREADY) ----
   reg [288:0] go [0:MAXO-1]; reg [511:0] gl [0:MAXL-1];
@@ -116,6 +117,7 @@ module tb_rtl;
       while (!$feof(fd)) begin
         r = $fscanf(fd, " %s", tok);
         if (r != 1) break;
+        if (tok == "N") begin r = $fscanf(fd, " %h", tok0); tok0_v = 1; continue; end   // ST_TOK0: preset next_token
         e_isp[ne] = tok == "P";
         r = $fscanf(fd, " %h %h %h", tns, tms, w);
         e_ns[ne] = tns; e_ms[ne] = tms; e_w[ne] = w;
@@ -165,6 +167,12 @@ module tb_rtl;
     load_vectors;
     for (k = 0; k < 16; k = k + 1) ev_got[k] = 0;
     repeat (10) @(posedge clk); rst_n = 1; repeat (10) @(posedge clk);
+    // ST_TOK0 vectors: the core's next order token, as the C TB set it in the core and the model
+`ifdef HAND
+    if (tok0_v) dut.core.next_token = tok0;
+`else
+    if (tok0_v) dut.next_token = tok0;
+`endif
     if (!stress) begin
       // ---- isolated: event by event ----
       for (e = 0; e < ne; e = e + 1) begin

@@ -11,7 +11,7 @@ vec() {  # vec NAME env...
   env "${@:2}" ST_N=${N:-20000} ST_BURST=1 ST_VEC=$D/$1.str $P $B/vitis-run --mode hls --csim --config hls_config.cfg --work_dir work_vec_$1 > $D/$1.csim2 2>&1
 }
 fail=0
-for c in "s1 ST_SEED=1" "s2 ST_SEED=2" "s3 ST_SEED=3" "s4 ST_SEED=4" "s5 ST_SEED=5" "now60 ST_SEED=7 ST_NOW0=0x1000000000000000" "qlat ST_SEED=9 ST_QLAT=1"; do
+for c in "s1 ST_SEED=1" "s2 ST_SEED=2" "s3 ST_SEED=3" "s4 ST_SEED=4" "s5 ST_SEED=5" "now60 ST_SEED=7 ST_NOW0=0x1000000000000000" "qlat ST_SEED=9 ST_QLAT=1" "tokwrap ST_SEED=11 ST_QLAT=1 ST_TOK0=0xFFFFFFFE"; do
   set -- $c; n=$1; shift
   [ -f $D/$n.iso ] || vec $n "$@"
   for x in "" "-testplusarg longbp"; do

@@ -19,6 +19,7 @@ class Golden {
  public:
   Golden() { st_.log_opts.copies = false; }
   const tr::Strategy& model() const { return st_; }
+  void set_next_token(uint32_t t) { st_.test_set_next_token(t); }
   void param(const prm_word& p, uint64_t now, RefOut& r) {
     snap();
     st_.on_param((uint8_t)(unsigned)p(7, 0), (uint16_t)(unsigned)p(15, 8), (uint32_t)p(47, 16), now, o_);
