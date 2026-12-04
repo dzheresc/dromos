@@ -2,9 +2,10 @@
 //
 // Register map (32-bit words, byte offsets):
 //   0x000 ID       RO  0x4B375043 ("K7PC")
-//   0x004 VERSION  RO  0x00110006 (k7_trader; minor 1: log DMA at 0x100..0x17F; 2: FCS speculation; 3: reserved (GTX buffer bypass);
+//   0x004 VERSION  RO  0x00110009 (k7_trader; minor 1: log DMA at 0x100..0x17F; 2: FCS speculation; 3: reserved (GTX buffer bypass);
 //                                4: PHY pipeline trim; 5: SFP A GTX TX/RX buffer bypass (bad TX on HW);
-//                                6: SFP A GTX RX buffer bypass only, on top of 4)
+//                                6: SFP A GTX RX buffer bypass only, on top of 4; 7, 8: verif-only TX experiments
+//                                (tx-k7-gtll-txexp); 9: 6 + strategy parameter replay after a shell reset)
 //   0x008 STATUS   RO  [0] busy  [1] CS asserted
 //   0x00C CTRL     RW  [7:0] SCK half period in clk cycles (min 4, reset 8 = 15.6 MHz at 250 MHz)
 //   0x010 XFER     WO  [10:0] byte count (1..1024), [31] keep CS asserted after
@@ -104,7 +105,7 @@ module spi_regs (
       case (addr[11:10])
         2'b00: case (addr[9:2])
           8'h00: rdata <= 32'h4B375043;
-          8'h01: rdata <= 32'h00110006;   // k7_trader, log DMA, FCS speculation, PHY trim, SFP A GT RX buffer bypass
+          8'h01: rdata <= 32'h00110009;   // k7_trader, log DMA, FCS speculation, PHY trim, SFP A GT RX buffer bypass, param replay
           8'h02: rdata <= {30'd0, ~spi_cs_n, busy_o};
           8'h03: rdata <= {24'd0, half};
           8'h05: rdata <= scratch;

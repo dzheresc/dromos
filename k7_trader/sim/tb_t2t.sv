@@ -86,6 +86,9 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
         md_seq += msgs.size();
         send(udp_frame(16'd9100, 16'd9100, pl));
     endtask
+    task automatic md1(input bq_t x);                         // one message (a block-local queue in a loop
+        bq_t m[$];  m.push_back(x);  md(m);                   // of the static initial block would keep growing)
+    endtask
     task automatic ack(input int t, input int sym);           // final response 'C' for token t
         bq_t pl = hdr(16'h454F, 1, oe_seq, 1);  bq_t c;
         c.push_back("C"); c.push_back("I"); putle(c, 0, 2); putle(c, sym, 2); putle(c, 100, 2);
@@ -100,6 +103,38 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
         repeat (3) @(posedge uclk);
     endtask
 
+    task automatic rd(input [11:0] a, output [31:0] d);
+        @(posedge uclk); req <= 1; we <= 0; addr <= a[11:2];
+        @(posedge uclk); req <= 0;
+        @(posedge uclk); d = rdata;            // rdata: the cycle after req, sampled after that edge's update
+        repeat (2) @(posedge uclk);
+    endtask
+
+`ifdef DBG
+    always @(posedge clk) if (shell.pf_push) $display("%0t PF beat %h", $time, shell.pf_d);
+    always @(posedge clk) if (shell.ev_v) $display("%0t EV code %0d", $time, shell.ev_code);
+    always @(posedge clk) if (shell.pf_valid & shell.pf_ready) $display("%0t PF taken %h", $time, shell.pf_q);
+`endif
+    // reset test values: every replayable item distinct per symbol
+    localparam [31:0] R_USER = 32'd4660, R_RATE = 32'd977, R_ACKUS = 32'd50;
+    function automatic [31:0] r_fv(input int s);     return 20000 + 1000 * s; endfunction
+    function automatic [31:0] r_edge(input int s);   return 3 + 2 * s; endfunction
+    function automatic [31:0] r_clip(input int s);   return s % 2 ? 70 + 50 * s : 40 + 10 * s; endfunction
+    function automatic [31:0] r_maxpos(input int s); return s % 2 ? 50 + 10 * s : 60 + 10 * s; endfunction
+    function automatic [31:0] r_qty(input int s);    return r_clip(s) < r_maxpos(s) ? r_clip(s) : r_maxpos(s); endfunction
+    // buy at the edge (ask = fv - edge - dn, qty 1000 > clip, max_pos; bid far below)
+    function automatic bq_t r_buy(input int s, input int dn);
+        return msg_q(s, r_fv(s) - 500, 5, r_fv(s) - r_edge(s) - dn, 1000); endfunction
+    function automatic bq_t r_near(input int s);     // one tick inside the edge on both sides: nothing fires
+        return msg_q(s, r_fv(s) + r_edge(s) - 1, 1000, r_fv(s) - r_edge(s) + 1, 1000); endfunction
+    function automatic bq_t r_quiet(input int s); return msg_q(s, r_fv(s) - 500, 5, r_fv(s) + 500, 5); endfunction
+    // the core's parameter input and its orders
+    bit [47:0] pbeats[$];
+    always @(posedge clk) if (shell.pf_valid & shell.pf_ready) pbeats.push_back(shell.pf_q);
+    bit [255:0] ords[$];
+    always @(posedge clk) if (shell.o_valid & shell.o_ready) ords.push_back(shell.o_msg);
+    int n_tx = 0;
+    always @(posedge clk) if (shell.ev_tx) n_tx++;
     // t2t of every order
     int lat[$];
     always @(posedge clk) if (shell.t2t_v) lat.push_back(shell.t2t);
@@ -130,6 +165,9 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
         repeat (20) @(posedge clk);
         rst = 0;  urst = 0;
         repeat (300) @(posedge clk);
+        // power-up: nothing written yet, so the replay sends nothing (no beat, no S_PARAM record)
+        if (pbeats.size() != 0) begin $display("FAIL power-up: %0d parameter beats before any write", pbeats.size()); errors++; end
+        if (shell.rp_act) begin $display("FAIL power-up: replay still active"); errors++; end
         wr(12'hE18, 1000);
         for (int s = 0; s < 4; s++) begin
             wr(12'hE40 + 32 * s, 10100);  wr(12'hE44 + 32 * s, 5);  wr(12'hE48 + 32 * s, 10);
@@ -156,9 +194,153 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
         begin bq_t m[$]; m.push_back(fire(0)); for (int i = 0; i < 15; i++) m.push_back(msg_a(i % 4));
               shape("16 msg: Q, 15 A", m, 0); end
 
+        // ---- shell reset mid-run (as tx_pcs_rst after a GT soft reset / por on the card; the uclk side keeps
+        //      its state). Every replayable item gets a distinct value first; after the reset the core must get
+        //      all 19 back (checked at the core's parameter input), trading is off, the readback says so, and
+        //      re-enabling each symbol alone trades with its own fv / edge / clip / max_pos and the host's USER /
+        //      RATE / ACK_TO. MUT_NO_REPLAY and every skip mutant (MUT_SKIP_LO..HI) must FAIL here. ----
+        begin
+            bit [31:0] v;  int ntx0, no0, nb;  bit [31:0] got[20][4];  int cnt[20][4];
+            for (int s = 0; s < 4; s++) wr(12'hE50 + 32 * s, 0);        // off while the parameters change
+            wr(12'hE14, R_USER);  wr(12'hE18, R_RATE);  wr(12'hE3C, R_ACKUS);
+            for (int s = 0; s < 4; s++) begin
+                wr(12'hE40 + 32 * s, r_fv(s));    wr(12'hE44 + 32 * s, r_edge(s));
+                wr(12'hE48 + 32 * s, r_clip(s));  wr(12'hE4C + 32 * s, r_maxpos(s));
+            end
+            repeat (500) @(posedge clk);
+            pbeats.delete();
+            @(posedge clk); rst <= 1;  repeat (20) @(posedge clk);  rst <= 0;
+            repeat (300) @(posedge clk);
+            // the replay at the core's parameter input: each of the 19 items exactly once, with the host's value
+            for (int i = 0; i < 20; i++) for (int j = 0; j < 4; j++) begin cnt[i][j] = 0; got[i][j] = 0; end
+            nb = pbeats.size();
+            for (int k = 0; k < nb; k++) begin
+                bit [7:0] id, sy;
+                id = pbeats[k][47:40];  sy = pbeats[k][39:32];
+                if ((id >= 1 && id <= 4 && sy < 4) || (id >= 17 && id <= 19 && sy == 0)) begin
+                    cnt[id][sy]++;  got[id][sy] = pbeats[k][31:0];
+                end else begin $display("FAIL reset: unexpected parameter beat %h", pbeats[k]); errors++; end
+            end
+            for (int s = 0; s < 4; s++) for (int id = 1; id <= 4; id++) begin
+                bit [31:0] w = id == 1 ? r_fv(s) : id == 2 ? r_edge(s) : id == 3 ? r_clip(s) : r_maxpos(s);
+                if (cnt[id][s] != 1 || got[id][s] != w) begin
+                    $display("FAIL reset: replay id %0d sym %0d: %0d beats, value %0d, want 1 beat %0d", id, s, cnt[id][s], got[id][s], w);
+                    errors++;
+                end
+            end
+            for (int id = 17; id <= 19; id++) begin
+                bit [31:0] w = id == 17 ? R_USER : id == 18 ? R_RATE : R_ACKUS;
+                if (cnt[id][0] != 1 || got[id][0] != w) begin
+                    $display("FAIL reset: replay id %0d: %0d beats, value %0d, want 1 beat %0d", id, cnt[id][0], got[id][0], w);
+                    errors++;
+                end
+            end
+            if (nb == 19) $display("RESET replay: 19 beats, all host values");
+            // disabled: tops that would fire on every symbol do nothing
+            ntx0 = n_tx;
+            begin bq_t m[$]; for (int s = 0; s < 4; s++) m.push_back(r_buy(s, 0)); md(m); end
+            repeat (300) @(posedge clk);
+            if (n_tx != ntx0) begin $display("FAIL reset: %0d orders while disabled", n_tx - ntx0); errors++; end
+            begin bq_t m[$]; for (int s = 0; s < 4; s++) m.push_back(r_quiet(s)); md(m); end   // last top: quiet
+            repeat (300) @(posedge clk);
+            repeat (2000) @(posedge uclk);   // readback copies refresh
+            for (int s = 0; s < 4; s++) begin
+                rd(12'hE50 + 32 * s, v); if (v != 0) begin $display("FAIL reset: ENABLE[%0d] reads %0d, want 0", s, v); errors++; end
+                rd(12'hE40 + 32 * s, v); if (v != r_fv(s)) begin $display("FAIL reset: FV[%0d] reads %0d", s, v); errors++; end
+                rd(12'hE48 + 32 * s, v); if (v != r_clip(s)) begin $display("FAIL reset: CLIP[%0d] reads %0d", s, v); errors++; end
+            end
+            // re-enable each symbol alone (as trctl enable s on): a top just inside the edge does nothing, one at
+            // the edge buys at the ask, qty min(clip, max_pos) (the ask qty is larger), with the host's USER
+            for (int s = 0; s < 4; s++) begin
+                ntx0 = n_tx;
+                wr(12'hE50 + 32 * s, 1);
+                repeat (300) @(posedge clk);
+                md1(r_near(s));
+                repeat (300) @(posedge clk);
+                if (n_tx != ntx0) begin $display("FAIL reset: sym %0d: %0d orders inside the edge", s, n_tx - ntx0); errors++; end
+                no0 = ords.size();  ntx0 = n_tx;
+                md1(r_buy(s, 0));
+                repeat (300) @(posedge clk);
+                if (n_tx != ntx0 + 1 || ords.size() != no0 + 1) begin
+                    $display("FAIL reset: %0d orders after re-enabling symbol %0d, want 1", n_tx - ntx0, s); errors++;
+                end else begin
+                    bit [255:0] o = ords[no0];
+                    if (o[7:0] != "O" || o[15:8] != "B" || o[47:32] != s || o[63:48] != R_USER ||
+                        o[127:96] != r_fv(s) - r_edge(s) || o[159:128] != r_qty(s)) begin
+                        $display("FAIL reset: sym %0d order %0s side %0s sym %0d user %0d px %0d qty %0d, want B %0d %0d %0d %0d",
+                                 s, o[7:0], o[15:8], o[47:32], o[63:48], o[127:96], o[159:128], s, R_USER, r_fv(s) - r_edge(s), r_qty(s));
+                        errors++;
+                    end else $display("RESET sym %0d: B px %0d qty %0d user %0d", s, o[127:96], o[159:128], o[63:48]);
+                    if (s < 3) begin ack(o[95:64], s); repeat (200) @(posedge clk); end   // the core's token
+                end
+                md1(r_quiet(s));   // (the stub has no one-outstanding rule)
+                repeat (300) @(posedge clk);
+            end
+            // ACK_TO (HLS core; the stub has no timeouts): symbol 3's order is never answered: timed out after
+            // R_ACKUS us, well before the core's default of 1000 us (checked at the next event: a quiet top)
+            if (HLS) begin
+                int t0 = shell.c_tmo;
+                repeat (R_ACKUS * 1000 * 2 * 10 / 64) @(posedge clk);
+                md1(r_quiet(3));   // the core checks timeouts per event
+                repeat (300) @(posedge clk);
+                if (shell.c_tmo != t0 + 1) begin $display("FAIL reset: %0d ack timeouts after %0d us, want 1", shell.c_tmo - t0, 2 * R_ACKUS); errors++; end
+            end
+        end
+
+        // ---- a host ENABLE right after a reset (S2): the replay goes first, so the first order already carries the
+        //      host's USER. ENABLE written just after rst falls (d uclk cycles), or queued in the CDC FIFO across the
+        //      reset (d < 0), with a firing top on its heels; MUT_NO_RP_HOLD must FAIL here. ----
+        begin
+            int nfire = 0, no0;
+            for (int d = -6; d <= 24; d += 2) begin
+                int en_at, rp_last;
+                no0 = ords.size();
+                pbeats.delete();
+                if (d < 0) begin                       // the write is still in the CDC FIFO when rst rises
+                    fork
+                        wr(12'hE50, 1);
+                        begin repeat (-d) @(posedge clk); rst <= 1;  repeat (20) @(posedge clk);  rst <= 0;  pbeats.delete(); end
+                    join
+                    md1(r_buy(0, 0));
+                end else begin
+                    @(posedge clk); rst <= 1;  repeat (20) @(posedge clk);  rst <= 0;  pbeats.delete();
+                    fork
+                        begin repeat (d) @(posedge uclk);  wr(12'hE50, 1); end
+                        begin repeat (d) @(posedge clk);
+                              md1(r_buy(0, 0));
+                              md1(r_buy(0, 1)); end
+                    join
+                end
+                repeat (600) @(posedge clk);
+                // at the core's parameter input, from rst's release: the host's ENABLE only after the whole
+                // replay (19 beats)
+                en_at = -1;  rp_last = -1;
+                foreach (pbeats[k]) if (pbeats[k][47:40] == 5) begin if (en_at < 0) en_at = k; end else rp_last = k;
+                if (rp_last != 18 || (en_at >= 0 && en_at < rp_last)) begin
+                    $display("FAIL reset race d=%0d: host ENABLE at beat %0d, last replay beat at %0d (want 18, before the ENABLE)", d, en_at, rp_last);
+                    errors++;
+                end
+                for (int k = no0; k < ords.size(); k++) begin
+                    nfire++;
+                    if (ords[k][63:48] != R_USER) begin
+                        $display("FAIL reset race d=%0d: order with user %0d, want %0d", d, ords[k][63:48], R_USER); errors++;
+                    end
+                end
+                if (d < 0) begin                       // the queued write: applied after the replay, or lost with
+                    bit [31:0] v;                      // the FIFO's reset; the readback must agree with the core
+                    repeat (2000) @(posedge uclk);
+                    rd(12'hE50, v);
+                    $display("RESET race d=%0d: queued ENABLE %0s, %0d orders", d, v ? "applied" : "lost", ords.size() - no0);
+                    if ((v != 0) != (ords.size() > no0)) begin $display("FAIL reset race d=%0d: ENABLE reads %0d with %0d orders", d, v, ords.size() - no0); errors++; end
+                end
+            end
+            if (nfire == 0) begin $display("FAIL reset race: no order in any case"); errors++; end
+            else $display("RESET race: %0d orders, all with the host's USER", nfire);
+        end
+
         if (errors == 0) $display("TEST PASSED");
         else $display("TEST FAILED (%0d errors)", errors);
         $finish;
     end
-    initial begin #5ms; $display("TEST FAILED (timeout)"); $finish; end
+    initial begin #10ms; $display("TEST FAILED (timeout)"); $finish; end
 endmodule

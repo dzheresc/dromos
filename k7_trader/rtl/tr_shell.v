@@ -328,10 +328,21 @@ module tr_shell #(
     reg [31:0] n_kill = 0, n_orders = 0, n_md = 0, n_mdmsg = 0, n_oe = 0, n_oemsg = 0, n_drop = 0,
                n_gap = 0, n_epoch = 0, n_rollback = 0, n_abort = 0;
     reg [31:0] st_cnt = 0;
+    reg        rp_act = 1'b0;           // parameter replay after a reset (below)
+    reg [4:0]  rp_idx = 5'd0;
+    reg [18:0] p_set = 19'd0;           // replay item written by the host since configuration (never reset)
     reg        st_pend = 1'b0, st_pend2 = 1'b0;
     reg        m_push = 1'b0;
     reg [512:0] m_rec = 513'd0;
-    assign     w_pop = w_v & lp_room[5] & ~kill_drop & ~clr_busy & pf_room;
+    // host writes wait while the parameter replay after a reset runs (rp_hold): the replay always completes
+    // before any host beat, so an ENABLE written right after a reset can never fire with a default USER.
+`ifdef MUT_NO_RP_HOLD
+    wire       rp_hold = 1'b0;
+`else
+    wire       rp_hold = rp_act;
+`endif
+    wire       w_go = w_v & lp_room[5] & ~clr_busy & pf_room & ~rp_hold;
+    assign     w_pop = w_go & ~kill_drop;
     wire       pf_push_w = w_pop & ((wa >= 7'h04 && wa <= 7'h06) || wa == 7'h0F || (wa >= 7'h10 && wa < 7'h30));
     wire [31:0] log_drops, log_seq;
     always @(posedge clk) begin
@@ -344,7 +355,7 @@ module tr_shell #(
             m_push <= 1'b1;
             m_rec <= {1'b0, lrec(64'd0, K_ERROR, E_KILL_GATE, 16'd0, p_exip, 16'd9000,
                                                 o_aux, o_msg)};
-        end else if (w_v & lp_room[5] & ~clr_busy & pf_room) begin
+        end else if (w_go) begin
             // logged after it takes effect; a LOG_CLEAR record goes to tr_log's clear path
             if (wa == 7'h03 && wv[31]) begin
                 clr_v <= 1'b1;
@@ -356,7 +367,7 @@ module tr_shell #(
             end
             case (wa)
                 7'h03: p_kind_en <= wv[8:0];
-                7'h0F: begin p_ack_to <= wv;  pf_push <= 1'b1;  pf_d <= {8'd19, 8'd0, wv}; end
+                7'h0F: begin p_ack_to <= wv;  pf_push <= 1'b1;  pf_d <= {8'd19, 8'd0, wv};  p_set[18] <= 1'b1; end
                 7'h04: begin               // in order: release only here, and its beat here
                     kill_fifo <= wv[0];
                     p_seq <= w_d[46:39];
@@ -369,8 +380,8 @@ module tr_shell #(
                     end
                     if (!wv[0]) fast_sent <= 1'b0;
                 end
-                7'h05: begin p_user <= wv[15:0];  pf_push <= 1'b1;  pf_d <= {8'd17, 8'd0, wv}; end
-                7'h06: begin p_rate <= wv;  pf_push <= 1'b1;  pf_d <= {8'd18, 8'd0, wv}; end
+                7'h05: begin p_user <= wv[15:0];  pf_push <= 1'b1;  pf_d <= {8'd17, 8'd0, wv};  p_set[16] <= 1'b1; end
+                7'h06: begin p_rate <= wv;  pf_push <= 1'b1;  pf_d <= {8'd18, 8'd0, wv};  p_set[17] <= 1'b1; end
                 7'h07: p_exmac[31:0] <= wv;
                 7'h08: p_exmac[47:32] <= wv[15:0];
                 7'h09: t2t_clear <= wv[0];
@@ -379,6 +390,7 @@ module tr_shell #(
             endcase
             if (wa >= 7'h10 && wa < 7'h30) begin
                 pf_push <= 1'b1;  pf_d <= {5'd0, wo[2:0] + 3'd1, 6'd0, wo[4:3], wv};
+                if (wo[2:0] <= 3'd3) p_set[{wo[4:3], wo[1:0]}] <= 1'b1;
                 case (wo[2:0])
                     3'd0: p_fv[32*wo[4:3] +: 32] <= wv;
                     3'd1: p_edge[32*wo[4:3] +: 32] <= wv;
@@ -423,9 +435,46 @@ module tr_shell #(
         end
         // a KILL=1 write that pops before its fast beat went out carries the beat itself
         if (w_pop && wa == 7'h04 && wv[0]) kill_pend <= 1'b0;
+        // parameter replay after a reset (rst also resets the strategy core and with it its own parameter
+        // copy, while p_fv..p_ack_to here survive and are what BAR0 reads back): one beat per free cycle, lowest
+        // priority (after a write's beat and the KILL beat), from the shell's copies: fv / edge / clip / max_pos
+        // of the 4 symbols (ids 1..4), then USER (17), RATE (18), ACK_TO (19). p_en stays cleared by the reset
+        // (and the core's enables are 0 after it), so trading is off until the host re-enables a symbol, and
+        // then the core has its parameters again. Only items the host has written since configuration are
+        // replayed (p_set), so the reset at power-up sends nothing and the core logs nothing extra; after a later
+        // reset the core logs each replayed item as a normal S_PARAM record. Host writes are held
+        // (rp_hold) while the replay runs, so it completes before any host beat: USER / RATE / ACK_TO are in place
+        // before a host ENABLE reaches the core, and a host write's beat (newer value) always follows the replay's.
+`ifdef MUT_SKIP_LO
+        if (rp_act && !rst && (!p_set[rp_idx] || (rp_idx >= `MUT_SKIP_LO && rp_idx <= `MUT_SKIP_HI))) begin
+`else
+        if (rp_act && !rst && !p_set[rp_idx]) begin              // never written: the core's default holds
+`endif
+            rp_idx <= rp_idx + 5'd1;
+            if (rp_idx == 5'd18) rp_act <= 1'b0;
+        end else if (rp_act && !rst && !pf_push_w && !(kill_pend && pf_room) && pf_room) begin
+            pf_push <= 1'b1;
+            case (rp_idx)
+                5'd16:   pf_d <= {8'd17, 8'd0, 16'd0, p_user};
+                5'd17:   pf_d <= {8'd18, 8'd0, p_rate};
+                5'd18:   pf_d <= {8'd19, 8'd0, p_ack_to};
+                default: case (rp_idx[1:0])
+                    2'd0: pf_d <= {8'd1, 6'd0, rp_idx[3:2], p_fv[32*rp_idx[3:2] +: 32]};
+                    2'd1: pf_d <= {8'd2, 6'd0, rp_idx[3:2], p_edge[32*rp_idx[3:2] +: 32]};
+                    2'd2: pf_d <= {8'd3, 6'd0, rp_idx[3:2], p_clip[32*rp_idx[3:2] +: 32]};
+                    default: pf_d <= {8'd4, 6'd0, rp_idx[3:2], p_maxpos[32*rp_idx[3:2] +: 32]};
+                endcase
+            endcase
+            rp_idx <= rp_idx + 5'd1;
+            if (rp_idx == 5'd18) rp_act <= 1'b0;
+        end
         lost_s <= {lost_s[1:0], u_lost_t};
         if (lost_s[2] != lost_s[1]) lost_pend <= 1'b1;
         if (rst) begin
+`ifndef MUT_NO_REPLAY
+            rp_act <= 1'b1;
+`endif
+            rp_idx <= 5'd0;
             p_en <= 4'd0;  p_kill <= 1'b0;  kill_pend <= 1'b0;  kill_fifo <= 1'b0;  fast_sent <= 1'b0;  p_seq <= e_seq;  p_kind_en <= 9'h1FF;  st_pend <= 1'b0;  st_cnt <= 32'd0;
         end
     end

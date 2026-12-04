@@ -28,7 +28,7 @@ HLS strategy core (bit-exact against the model); see its README.
 
 ## Design
 
-Built on `k7_link`, VERSION 0x00110006 (ID "K7PC"; 0x00110006: SFP A GTX RX buffer bypass on top of the PHY trim (see Design); 0x00110005: TX and RX bypass, bad TX on hardware, never flashed; 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
+Built on `k7_link`, VERSION 0x00110009 (ID "K7PC"; 0x00110009: 0x00110006 plus the strategy parameter replay after a shell reset (see "Parameters after a shell reset"); 0x00110007 / 0x00110008: verif-only SFP A TX bypass experiments E1 / E2 on branch tx-k7-gtll-txexp, never flashed; 0x00110006: SFP A GTX RX buffer bypass on top of the PHY trim (see Design); 0x00110005: TX and RX bypass, bad TX on hardware, never flashed; 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
 programmer and REBOOT, JTAG-to-AXI, both 10GBASE-R cages, and the k7_link BAR0 map, all
 unchanged. Port B is the k7_link responder (10.10.0.1). Port A (10.20.0.1, KU5P lane 1) carries the trader
 and keeps k7_link's SFP A MAC, 02:4B:37:00:00:6E: the exchange's reset MD destination for
@@ -443,6 +443,30 @@ nothing moves), KILL engaged while an order is pending, T2T_COUNT without killed
 speculation logic (no kill, no bad verdict, gate open, EARLY 12, no synthetic 'C', marker without gap, no dep in
 stub / core, pending = good, every close good, no marker, seq advanced on failure, no pend timeout) all fail it or
 run_t2t.sh (which fails on any killed good order).
+**Parameters after a shell reset (`rtl/tr_shell.v`, since 0x00110009).** The strategy core keeps its own
+parameter copy, fed by one beat per host write, and is reset with the shell (tr_rst = the TX PCS reset: power-up, or
+a GT soft reset such as the debug VIO's vio_rst). The shell's copies (what BAR0 0xE40.. reads back) survive it.
+Before, a reset left the core with fv / clip / max_pos 0 while the readback showed the old values, so a plain
+`trctl enable SYM on` logged decision 7 "disabled" and never fired (seen on hardware after vio_rst). Now the shell
+replays every item the host has written since configuration (fv / edge / clip / max_pos per symbol, USER, RATE,
+ACK_TO; never-written items keep the core's defaults, so power-up sends nothing) after each reset, at the lowest
+priority of the parameter FIFO; the core logs each as a normal S_PARAM record. ENABLE stays cleared by the reset
+(and reads back 0): trading is off until the host re-enables a symbol. Host writes wait while the replay runs (about
+20 cycles), so it always completes before any host beat: an ENABLE written right after the reset reaches the core
+after USER / RATE / ACK_TO, and the first order carries the host's USER. LOG_CTRL's kind enables (0xE0C [8:0], p_kind_en)
+also go back to 0x1FF (all kinds) on the reset and are not replayed: re-write them after a reset if they were narrowed. A host write that
+is still in the PCIe-write CDC when the reset hits is applied before it and then cleared by it, or refused and
+counted as WR_LOST; either way the readback agrees with the core. tb_t2t covers it: power-up sends no beat; every
+replayable item gets a distinct value (USER, RATE, ACK_TO, fv / edge / clip / max_pos per symbol), and after a reset
+mid-run all 19 reach the core's parameter input once with the host's value; no order while disabled; readback ENABLE
+0, FV / CLIP kept; re-enabling each symbol alone: a top one tick inside the edge does nothing, one at the edge buys at
+fv - edge with qty min(clip, max_pos) (clip binds on 0 / 2, max_pos on 1 / 3) and the host's USER; four orders in one
+ms (RATE); symbol 3's unanswered order times out after ACK_TO (HLS core). Then 16 resets with an ENABLE written from
+6 cycles before the reset (still in the CDC) to 24 cycles after its release, a firing top on its heels: the ENABLE beat follows all 19
+replay beats and every order carries the host's USER. Mutants (MUT_NO_REPLAY, MUT_NO_RP_HOLD, MUT_SKIP_LO..HI: skip
+replay items LO..HI) all fail it, see PR #16. RX resets (data_valid restart, rx_lock_wd, escalation) never reset the
+shell. Older images: after a vio_rst, rewrite every symbol's parameters (`trctl set SYM fv=.. edge=.. clip=..
+max_pos=..`), then `trctl enable SYM on`.
 Review additions to tb_spec: MAC backpressure throughout (ot_ready low on 30 % of cycles) with every frame's IP
 checksum checked, a parameter-write order on a top whose datagram is still pending after a synthetic 'C' (must carry
 that datagram's dep), the RX buffer full with the core stalled (two phases: spec start with marker room only, and
