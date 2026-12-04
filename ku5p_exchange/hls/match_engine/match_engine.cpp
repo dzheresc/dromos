@@ -400,13 +400,13 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
       {
         bool cross = best_ok[opp] && (side == 0 ? best[opp] <= poff : best[opp] >= poff);
         oe_word w = 0;
-        w(255, 0) = a; w(259, 256) = sess; w[260] = !cross && tif != 1;
+        w(255, 0) = a; w(259, 256) = sess; w[260] = !cross && tif != 1; w(277, 262) = out.dgram;
 #ifdef ME_MUT_LAST
         w[260] = !cross;  // mutant: ignores IOC
 #endif
 #ifdef ME_MUT_PF
         pf_g = 0;  // mutant: stale prefetched generation
-#endif w(277, 262) = out.dgram;
+#endif
         oe_out.write(w);
       }
 #else
