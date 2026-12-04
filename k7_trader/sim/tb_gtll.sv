@@ -21,7 +21,7 @@
 //   MUT_STALE (mutant): forces end 0's TX alignment done high from time 0: the stale-done check must fail.
 //   MUT_STALE2 (mutant, MODE 1): forces it high from the soft reset on: the check must fail during the reset.
 //   defines: MODE (0), PH (phases, default 2), NFR (frames per direction per phase, 60), PPM (end 1's refclk
-//            offset, 0), PULL_US (40), LMIN / LMAX (latency bounds, ns, any lock: 103.5 / 128.0 with TXBYP, 136.0 without; see below), SPREAD (within a
+//            offset, 0), PULL_US (40), LMIN / LMAX (latency bounds, ns, any lock: 103.5 / 128.0, see below), SPREAD (within a
 //            lock, ns: 7.0 = one gated PCS cycle, 6.21, plus the TX/RX delay aligners' wander within a lock,
 //            up to 0.56 ns in tb_gtcore; the buffered path spreads 6.22 in tb_gtlat)
 `timescale 1ps / 1ps
@@ -41,20 +41,15 @@
 `ifndef PULL_US
 `define PULL_US 40
 `endif
-// Latency bounds (any lock, ns), from the design: the pre-trim TX+RX-bypass path spanned 128.36..140.45 ns over 9
-// locks (0 / +-200 ppm, both directions); the PHY trim (0x00110004) removes exactly 3 gated PCS cycles, 3 x 6.206 =
-// 18.618 ns -> 109.74..121.84; margin one gated cycle (6.206) on each side -> 103.5 / 128.0 with TXBYP. Without it
-// (RX-only bypass, 0x00110006) the buffered TX adds back the TX bypass saving, 6..8 ns in tb_gtcore (TX FIFO fill):
-// upper bound 128.0 + 8.0 = 136.0.
+// Latency bounds (any lock, ns), from the design: the pre-trim LL path spanned 128.36..140.45 ns over 9 locks
+// (0 / +-200 ppm, both directions, 6e3fc46's predecessors); the PHY trim (0x00110004) removes exactly 3 gated PCS
+// cycles, 3 x 6.206 = 18.618 ns -> 109.74..121.84; margin one gated cycle (6.206) on each side for alignment /
+// gearbox phases those locks did not show -> 103.5 / 128.0.
 `ifndef LMIN
 `define LMIN 103.5
 `endif
 `ifndef LMAX
-`ifdef TXBYP
 `define LMAX 128.0
-`else
-`define LMAX 136.0
-`endif
 `endif
 `ifndef SPREAD
 `define SPREAD 7.0
