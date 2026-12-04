@@ -1,8 +1,9 @@
 `timescale 1ns / 1ps
-// ku5p_exchange lane RX -> core crossing for the cut-through RX tap (one per OE lane): the xpm async FIFO
-// ex_core used inline, plus a whole-frame write gate.
+// ku5p_exchange lane RX -> core crossing for the cut-through RX tap (one per OE lane): an async FIFO (a
+// low-latency LUTRAM one since 0x0010000F, below; an xpm_fifo_async before), plus a whole-frame write gate.
 //
-// The FIFO ignores writes while it is in reset (lane_rxrst, then wr_rst_busy for some cycles after it). A
+// The FIFO takes no writes while the lane is in reset (lane_rxrst; with the xpm FIFO also wr_rst_busy after it) or
+// full. A
 // frame whose first beats fall into that window would lose its head, r_tfirst included, and its tail
 // would reach ex_rx as the continuation of whatever frame ex_rx was in, e.g. one cut off by the same
 // reset: ex_rx could then commit that frame's header with messages from the new frame's bytes (it checks
@@ -26,30 +27,55 @@ module ex_rxcdc (
     output wire         s_last, s_user, s_first,
     output wire [63:0]  s_ts
 );
-    wire wbusy, wfull, e, rb;  wire [138:0] q;
+    // ---------------- the crossing (0x0010000F; was an xpm_fifo_async FWFT: 7.6 core cycles first beat in -> out) ----
+    // A 64-entry LUTRAM FIFO, Gray pointers through 2-flop synchronizers both ways, asynchronous read: a beat written
+    // at a lane edge is visible to ex_rx once its write pointer has passed the 2 core-clock sync stages. The lane RX
+    // clock is recovered from the link partner and the core clock comes from the system oscillator (plesiochronous),
+    // so this stays a real async FIFO. It has no reset at all: the pointers only move forward. The FIFO never needed
+    // one for frame integrity: the whole-frame gate below decides what enters, and a frame cut by a lane reset just
+    // lacks its last beat (ex_rx rolls it back at the next s_first), whether its buffered beats come out or not
+    // (tb_rr / tb_rrfull: 0 headless / glued with and without a flush on reset). The lane reset only blocks writes.
+    localparam integer AW = 6;
+    function [AW:0] b2g(input [AW:0] b); b2g = b ^ (b >> 1); endfunction
+    (* ram_style = "distributed" *) reg [138:0] mem [0:(1 << AW) - 1];
+    // write side (lane RX clock)
+    reg  [AW:0] wp = 0, wpg = 0;
+    (* ASYNC_REG = "TRUE" *) reg [AW:0] rxq_rpg_s1 = 0, rxq_rpg_s2 = 0;
+`ifdef MUT_RXQ_NOFULL
+    wire        wfull = 1'b0;                                       // mutant: a full FIFO does not block
+`else
+    wire        wfull = wpg == {~rxq_rpg_s2[AW:AW-1], rxq_rpg_s2[AW-2:0]};
+`endif
+    // read side (core clock)
+    reg  [AW:0] rp = 0, rpg = 0;
+    (* ASYNC_REG = "TRUE" *) reg [AW:0] rxq_wpg_s1 = 0, rxq_wpg_s2 = 0;
+
     reg  skip = 1'b0;                          // the current frame is not written
-    wire blocked = wr_rst | wbusy | wfull;   // full: a mid-frame beat would be lost (the core clock stalled)
+    wire blocked = wr_rst | wfull;             // full: a mid-frame beat would be lost (the core clock stalled)
+`ifdef MUT_RXQ_NOGATE
+    wire skip_now = blocked;                                        // mutant: per-beat only, no whole-frame decision
+`else
     wire skip_now = r_tfirst ? blocked : (skip | blocked);
+`endif
     always @(posedge wr_clk)
         if (r_beat) skip <= r_tlast ? 1'b0 : skip_now;
         else if (blocked) skip <= 1'b1;        // (a frame in progress across a reset: the rest is not written)
     wire wen = r_beat & ~skip_now;
-    xpm_fifo_async #(
-        .FIFO_MEMORY_TYPE("distributed"), .FIFO_WRITE_DEPTH(64), .WRITE_DATA_WIDTH(139), .READ_DATA_WIDTH(139),
-        .READ_MODE("fwft"), .FIFO_READ_LATENCY(0), .USE_ADV_FEATURES("0000"), .CDC_SYNC_STAGES(2),
-        .ECC_MODE("no_ecc"), .RELATED_CLOCKS(0), .DOUT_RESET_VALUE("0"), .FULL_RESET_VALUE(0),
-        .PROG_EMPTY_THRESH(5), .PROG_FULL_THRESH(10), .RD_DATA_COUNT_WIDTH(7), .WR_DATA_COUNT_WIDTH(7),
-        .SIM_ASSERT_CHK(0), .WAKEUP_TIME(0)
-    ) f (
-        .wr_clk(wr_clk), .rst(wr_rst), .wr_en(wen),
-        .din({r_tfirst, r_ts, r_tuser, r_tlast, r_tkeep, r_tdata}),
-        .full(wfull), .wr_rst_busy(wbusy),
-        .rd_clk(rd_clk), .rd_en(~e & ~rb), .dout(q), .empty(e), .rd_rst_busy(rb),
-        .sleep(1'b0), .injectsbiterr(1'b0), .injectdbiterr(1'b0),
-        .overflow(), .prog_full(), .wr_data_count(), .almost_full(), .wr_ack(), .underflow(), .prog_empty(),
-        .almost_empty(), .data_valid(), .sbiterr(), .dbiterr(), .rd_data_count()
-    );
-    assign s_valid = ~e & ~rb;
+
+    always @(posedge wr_clk) begin
+        rxq_rpg_s1 <= rpg;  rxq_rpg_s2 <= rxq_rpg_s1;
+        if (wen & ~wfull) begin
+            mem[wp[AW-1:0]] <= {r_tfirst, r_ts, r_tuser, r_tlast, r_tkeep, r_tdata};
+            wp <= wp + 1'b1;  wpg <= b2g(wp + 1'b1);
+        end
+    end
+    wire        e = rpg == rxq_wpg_s2;
+    always @(posedge rd_clk) begin
+        rxq_wpg_s1 <= wpg;  rxq_wpg_s2 <= rxq_wpg_s1;
+        if (!e) begin rp <= rp + 1'b1;  rpg <= b2g(rp + 1'b1); end
+    end
+    wire [138:0] q = mem[rp[AW-1:0]];
+    assign s_valid = ~e;
     assign s_data = q[63:0];  assign s_keep = q[71:64];
     assign s_last = q[72];  assign s_user = q[73];  assign s_ts = q[137:74];  assign s_first = q[138];
 endmodule

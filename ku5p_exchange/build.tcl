@@ -44,6 +44,8 @@ source $d/clock_groups.tcl
 source $d/eth_cdc.tcl
 # qsfp10g's own Gray crossings (rate_meter), design-owned, in the same style (uses eth_cdc.tcl's ethcdc_skew)
 source $d/rate_cdc.tcl
+# ex_rxcdc's own async FIFO pointers (0x0010000F), same style
+source $d/rxcdc_cdc.tcl
 opt_design
 # low-latency GT lanes: USRCLK / USRCLK2 / fabric /2 BUFG_GTs share one CLR net per direction (else error)
 set d_keep $d

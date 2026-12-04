@@ -148,7 +148,7 @@ the same way.
 Built on ku5p_10g (`rtl/top.v`, `qsfp10g.v`, `link_port.v`): PCIe endpoint, flash SPI and REBOOT
 unchanged (pcie_cq_pio.v, spi_regs.v, fpga_reboot.v are byte-identical to ku5p_pcie's), the 4 QSFP lanes
 with their MAC + ARP/ping/UDP-7 responders, the BAR0 map below 0xE00. ku5p_10g's latency generator is
-removed; 0xE00..0xFFC is the trading map above. VERSION 0x0010000E (0x0010000D + ex_log holds while the log FIFO is write-busy after a reset (tb_logrst), and the gate's length term dropped, see "TX trims"; 0x0010000D 0x0010000C + TX / merge trims, see "TX trims" below: gate PRE 0, merge FIFO bypass, no MAC TX FIFO; trader order -> first response 339.2 -> 288.0 ns in tb_p90; 0x0010000C 0x0010000B + match engine latency options, ME_FAST: the 'A' 4 cycles after the engine takes the order, was 16 IOC / 24 passive; engine streams identical, but the 'A' of an IOC no-cross / self-cross now goes in its own OE datagram, one extra frame and header log record per such input; see hls/match_engine/README.md "ME_FAST"; 0x0010000B 0x0010000A + PHY pipeline trim: eth_phy_10g TX / RX_SERDES_PIPELINE 0, one PCS clock less each way, about -12.4 ns per direction in tb_gtll; 0x0010000A 0x00100009 + review-ll fixes: LL buffer-bypass reset, one CLR net per GT direction; 0x00100009 main 0x00100008 + the low-latency GTY lanes of tx-ex-gtll, see "GT lanes" below; 0x00100008 cut-through TX; 0x00100007 RX reset-window fix; 0x00100006 low-latency GTY lanes on tx-ex-gtll only; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
+removed; 0xE00..0xFFC is the trading map above. VERSION 0x0010000F (0x0010000E + low-latency lane RX crossing: ex_rxcdc's xpm_fifo_async replaced by a LUTRAM Gray-pointer FIFO with an asynchronous read, rxcdc_cdc.tcl; ex_rx first beat 73.1 -> 41.1 ns, tb_p90 order -> first response 288.0 -> 256.0 ns; 0x0010000E 0x0010000D + ex_log holds while the log FIFO is write-busy after a reset (tb_logrst), and the gate's length term dropped, see "TX trims"; 0x0010000D 0x0010000C + TX / merge trims, see "TX trims" below: gate PRE 0, merge FIFO bypass, no MAC TX FIFO; trader order -> first response 339.2 -> 288.0 ns in tb_p90; 0x0010000C 0x0010000B + match engine latency options, ME_FAST: the 'A' 4 cycles after the engine takes the order, was 16 IOC / 24 passive; engine streams identical, but the 'A' of an IOC no-cross / self-cross now goes in its own OE datagram, one extra frame and header log record per such input; see hls/match_engine/README.md "ME_FAST"; 0x0010000B 0x0010000A + PHY pipeline trim: eth_phy_10g TX / RX_SERDES_PIPELINE 0, one PCS clock less each way, about -12.4 ns per direction in tb_gtll; 0x0010000A 0x00100009 + review-ll fixes: LL buffer-bypass reset, one CLR net per GT direction; 0x00100009 main 0x00100008 + the low-latency GTY lanes of tx-ex-gtll, see "GT lanes" below; 0x00100008 cut-through TX; 0x00100007 RX reset-window fix; 0x00100006 low-latency GTY lanes on tx-ex-gtll only; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
 0x00100000 before the log DMA),
 MAGIC "EXCH".
 
@@ -381,6 +381,23 @@ Not changed, and still the largest items:
   - A writer stall mid-frame gives one bad frame and one abort. A core reset mid-frame gives a bad frame.
   - Mutants that FAIL it: no prefill (gated mode: 142 of 400 frames aborted), no abort, rest of an
     aborted frame not dropped, and tuser not passed.
+
+**Lane RX crossing (ku5p-rxcdc, VERSION 0x0010000F).** `rtl/ex_rxcdc.v`: the xpm_fifo_async (FWFT, CDC_SYNC_STAGES 2,
+7.6 core cycles from a beat's lane write to s_valid) is now a 64-entry LUTRAM FIFO with Gray pointers through 2-flop
+synchronizers each way and an asynchronous read: 2..3 core cycles. Still a real async FIFO (the lane RX clock is
+recovered from the link partner, the core clock runs on the system oscillator). It has no reset: the pointers only
+move forward, and a lane reset only blocks writes through the unchanged whole-frame gate (a frame that starts while
+the lane is in reset or the FIFO is full is not written at all; one that meets it midway is cut, and ex_rx rolls it
+back at the next s_first). A flush-on-reset handshake was tried and dropped: its mutants (no flush, writes before
+the flush ends) both pass tb_rr / tb_rrfull, so it guarded nothing. Constraints: `rxcdc_cdc.tcl` (set_bus_skew on
+both pointer crossings per lane, 4 in all, via eth_cdc.tcl's ethcdc_skew); the LUTRAM data is unconstrained like
+every axis_async_fifo RAM here (read at least 2 core cycles after its write pointer left the lane side).
+- tb_ex stages: ex_rx first beat 73.1 -> 41.1 ns; client 'O' -> 'A' /S/ 281.6 -> 249.6 ns. tb_p90 order -> first
+  response 288.0 -> 256.0 ns, 'A' aux 39 -> 34 cycles.
+- tb_rxrst, tb_rr (3000 resets: double pulses, lane clock stopped in reset), tb_rrfull (core clock stalls): PASS,
+  0 headless / glued. Mutants that FAIL tb_rrfull: `MUT_RXQ_NOFULL` (a full FIFO does not block) and
+  `MUT_RXQ_NOGATE` (per-beat block, no whole-frame decision). Without xpm's wr_rst_busy window a reset alone no
+  longer needs the frame gate (the lane reset blocks the same cycle), so only the full case exercises it.
 
 **TX trims (ku5p-txtrim, VERSION 0x0010000D).** Items 1-3 of rtl-hls's input / output path design
 (`~/work/e2e_results/hls_profile_0948/KU5P_INPUT_PATH_DESIGN.md` on the VM), one image:
