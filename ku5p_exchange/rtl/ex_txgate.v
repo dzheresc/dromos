@@ -13,7 +13,7 @@
 // ahead of the core only inside a gated-clock burst, by at most one beat per 32. A frame therefore starts once
 //     beats buffered here >= PRE + 2 + (IPv4 total length >> 8)   (>= PRE + frame_beats / 32 + 1; the
 //                                                                  length is in beat 2; PRE covers the
-//                                                                  CDC jitter)
+//                                                                  CDC jitter; 0 since 0x0010000D)
 // or once its last beat is here (a frame shorter than that). tb_cttx checks this at +-200 ppm and with
 // the gated clock.
 //
@@ -23,7 +23,7 @@
 // by a core reset arrives from the lane TX FIFO with tlast + tuser = 1 already and goes out the same way.
 `default_nettype none
 module ex_txgate #(
-    parameter integer PRE = 2
+    parameter integer PRE = 0             // 2 until 0x0010000C (0x0010000D, ku5p-txtrim: tb_cttx's lowest level with 0 is 2 beats)
 ) (
     input  wire         clk, rst,
     input  wire [63:0]  s_tdata,

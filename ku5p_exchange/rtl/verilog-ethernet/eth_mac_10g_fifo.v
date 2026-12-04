@@ -23,7 +23,8 @@ THE SOFTWARE.
 */
 
 // Language: Verilog 2001
-// ku5p_exchange local changes: rx_raw_* (the MAC RX stream before the RX FIFO); the PTP CDCs take ptp_sample_clk as the timestamp's clock (ptp_clock_cdc.v).
+// ku5p_exchange local changes: rx_raw_* (the MAC RX stream before the RX FIFO); the PTP CDCs take ptp_sample_clk as the timestamp's clock (ptp_clock_cdc.v);
+// TX_FIFO_BYPASS (0x0010000D): no TX FIFO, tx_axis_* straight into the MAC (needs logic_clk = tx_clk, equal widths, no frame FIFO).
 
 `resetall
 `timescale 1ns / 1ps
@@ -45,6 +46,7 @@ module eth_mac_10g_fifo #
     parameter TX_FIFO_DEPTH = 4096,
     parameter TX_FIFO_RAM_PIPELINE = 1,
     parameter TX_FRAME_FIFO = 1,
+    parameter TX_FIFO_BYPASS = 0,
     parameter TX_DROP_OVERSIZE_FRAME = TX_FRAME_FIFO,
     parameter TX_DROP_BAD_FRAME = TX_DROP_OVERSIZE_FRAME,
     parameter TX_DROP_WHEN_FULL = 0,
@@ -396,6 +398,20 @@ eth_mac_10g_inst (
     .cfg_rx_enable(cfg_rx_enable)
 );
 
+generate
+if (TX_FIFO_BYPASS) begin : tx_direct
+    // ku5p_exchange: the source runs on tx_clk and never leaves a gap inside a frame (ex_txgate / the RX frame
+    // FIFO), so the MAC takes it directly: no CDC, no FIFO latency. Status outputs are 0.
+    assign tx_fifo_axis_tdata = tx_axis_tdata;
+    assign tx_fifo_axis_tkeep = tx_axis_tkeep;
+    assign tx_fifo_axis_tvalid = tx_axis_tvalid;
+    assign tx_axis_tready = tx_fifo_axis_tready;
+    assign tx_fifo_axis_tlast = tx_axis_tlast;
+    assign tx_fifo_axis_tuser = tx_axis_tuser;
+    assign tx_fifo_overflow = 1'b0;
+    assign tx_fifo_bad_frame = 1'b0;
+    assign tx_fifo_good_frame = 1'b0;
+end else begin : tx_fifo_g
 axis_async_fifo_adapter #(
     .DEPTH(TX_FIFO_DEPTH),
     .S_DATA_WIDTH(AXIS_DATA_WIDTH),
@@ -447,6 +463,9 @@ tx_fifo (
     .m_status_bad_frame(),
     .m_status_good_frame()
 );
+
+end
+endgenerate
 
 axis_async_fifo_adapter #(
     .DEPTH(RX_FIFO_DEPTH),

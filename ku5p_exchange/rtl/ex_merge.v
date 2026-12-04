@@ -35,7 +35,8 @@
 `default_nettype none
 module ex_merge #(
     parameter integer FAW = 9,           // input FIFO 2^FAW messages (>= 512)
-    parameter integer RES = 8            // entries kept for CTRL messages
+    parameter integer RES = 8,           // entries kept for CTRL messages
+    parameter integer BYPASS = 1         // 0x0010000D: an entry into an empty FIFO goes straight to the output register
 ) (
     input  wire         clk, rst,
     // lane 1 / lane 2 entries (ex_rx)
@@ -91,10 +92,28 @@ module ex_merge #(
     assign m_valid = o_v;
     assign m_data  = o_d[287:0];
     assign m_ts    = o_d[351:288];
+    // bypass (0x0010000D): an entry written while the FIFO is empty, no write is in flight (fwe) and the output
+    // register is free or being taken goes straight into o_d, skipping the fmem write and its registered read
+    // (2 cycles). Nothing can be ahead of it, so the order is unchanged (tb_mergeq against ex_merge_base).
+    wire        f_put;                          // an entry is written this cycle (CTRL message or lane message)
+    wire [351:0] f_wd;
+`ifdef MUT_BYP_NONEMPTY
+    wire        byp = (BYPASS != 0) & f_put & ~fwe & (~o_v | m_ready);                   // mutant: past a queued entry
+`elsif MUT_BYP_FWE
+    wire        byp = (BYPASS != 0) & f_put & (fwp == frp) & (~o_v | m_ready);           // mutant: past a write in flight
+`else
+    wire        byp = (BYPASS != 0) & f_put & (fwp == frp) & ~fwe & (~o_v | m_ready);
+`endif
     always @(posedge clk) begin
         if (fwe) begin fmem[fwp[FAW-1:0]] <= fwd; fwp <= fwp + 1'b1; end
         if (rst) o_v <= 1'b0;
-        else if ((fwp != frp) && (~o_v || m_ready)) begin
+        else if (byp) begin
+`ifdef MUT_BYP_TS
+            o_d <= {64'd0, f_wd[287:0]};  o_v <= 1'b1;                     // mutant: the RX cycle lost
+`else
+            o_d <= f_wd;  o_v <= 1'b1;
+`endif
+        end else if ((fwp != frp) && (~o_v || m_ready)) begin
             o_d <= fmem[frp[FAW-1:0]];  frp <= frp + 1'b1;  o_v <= 1'b1;
         end else if (m_ready) o_v <= 1'b0;
         if (rst) begin fwp <= 0; frp <= 0; end
@@ -183,6 +202,10 @@ module ex_merge #(
     wire hdr_go = ~rst & (st == ST_IDLE) & ~c_ready & (h0 | h1) & ~clr_wait & ~lg_push;
     wire msg_go = ~rst & ((st == ST_FWD) | (st == ST_SKIP)) & lv & ~es[288];
     assign l_pop = hdr_go ? (pick1 ? 2'b10 : 2'b01) : msg_go ? (sl ? 2'b10 : 2'b01) : 2'b00;
+    // the FIFO entry written this cycle (registered into fwd / fwe below, or into o_d when byp)
+    assign f_put = c_ready | ((st == ST_FWD) & msg_go);
+    assign f_wd  = c_ready ? {64'd0, 5'd0, 1'b1, 16'd0, 4'd0, 4'd0, 2'd1, c_msg}
+                           : {cur_ts, 5'd0, firstm, cur_id, {2'd0, cur_lane}, cur_sess, 2'd0, es[255:0]};
 
     always @(posedge clk) begin
         fwe <= 1'b0;  hwe <= 1'b0;  lg_push <= 1'b0;
@@ -192,9 +215,9 @@ module ex_merge #(
         case (st)
             ST_IDLE: begin
                 if (c_ready) begin
-                    // CTRL message: one entry
-                    fwe <= 1'b1;
-                    fwd <= {64'd0, 5'd0, 1'b1, 16'd0, 4'd0, 4'd0, 2'd1, c_msg};
+                    // CTRL message: one entry (into o_d directly when byp)
+                    fwe <= ~byp;
+                    fwd <= f_wd;
                     rr <= 1'b0;
                     if (is_clr) clr_wait <= 1'b1;
                 end else if (hdr_go) begin : hdr
@@ -242,8 +265,8 @@ module ex_merge #(
             end
             ST_FWD: begin
                 if (msg_go) begin
-                    fwe <= 1'b1;
-                    fwd <= {cur_ts, 5'd0, firstm, cur_id, {2'd0, cur_lane}, cur_sess, 2'd0, es[255:0]};
+                    fwe <= ~byp;
+                    fwd <= f_wd;
                     ev_msg <= 1'b1;
                     firstm <= 1'b0;
                     left <= left - 1'b1;

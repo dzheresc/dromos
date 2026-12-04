@@ -148,7 +148,7 @@ the same way.
 Built on ku5p_10g (`rtl/top.v`, `qsfp10g.v`, `link_port.v`): PCIe endpoint, flash SPI and REBOOT
 unchanged (pcie_cq_pio.v, spi_regs.v, fpga_reboot.v are byte-identical to ku5p_pcie's), the 4 QSFP lanes
 with their MAC + ARP/ping/UDP-7 responders, the BAR0 map below 0xE00. ku5p_10g's latency generator is
-removed; 0xE00..0xFFC is the trading map above. VERSION 0x0010000C (0x0010000B + match engine latency options, ME_FAST: the 'A' 4 cycles after the engine takes the order, was 16 IOC / 24 passive; engine streams identical, but the 'A' of an IOC no-cross / self-cross now goes in its own OE datagram, one extra frame and header log record per such input; see hls/match_engine/README.md "ME_FAST"; 0x0010000B 0x0010000A + PHY pipeline trim: eth_phy_10g TX / RX_SERDES_PIPELINE 0, one PCS clock less each way, about -12.4 ns per direction in tb_gtll; 0x0010000A 0x00100009 + review-ll fixes: LL buffer-bypass reset, one CLR net per GT direction; 0x00100009 main 0x00100008 + the low-latency GTY lanes of tx-ex-gtll, see "GT lanes" below; 0x00100008 cut-through TX; 0x00100007 RX reset-window fix; 0x00100006 low-latency GTY lanes on tx-ex-gtll only; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
+removed; 0xE00..0xFFC is the trading map above. VERSION 0x0010000D (0x0010000C + TX / merge trims, see "TX trims" below: gate PRE 0, merge FIFO bypass, no MAC TX FIFO; trader order -> first response 339.2 -> 288.0 ns in tb_p90; 0x0010000C 0x0010000B + match engine latency options, ME_FAST: the 'A' 4 cycles after the engine takes the order, was 16 IOC / 24 passive; engine streams identical, but the 'A' of an IOC no-cross / self-cross now goes in its own OE datagram, one extra frame and header log record per such input; see hls/match_engine/README.md "ME_FAST"; 0x0010000B 0x0010000A + PHY pipeline trim: eth_phy_10g TX / RX_SERDES_PIPELINE 0, one PCS clock less each way, about -12.4 ns per direction in tb_gtll; 0x0010000A 0x00100009 + review-ll fixes: LL buffer-bypass reset, one CLR net per GT direction; 0x00100009 main 0x00100008 + the low-latency GTY lanes of tx-ex-gtll, see "GT lanes" below; 0x00100008 cut-through TX; 0x00100007 RX reset-window fix; 0x00100006 low-latency GTY lanes on tx-ex-gtll only; 0x00100004 OE close on idle; 0x00100003 cut-through RX; 0x00100001 before,
 0x00100000 before the log DMA),
 MAGIC "EXCH".
 
@@ -358,7 +358,7 @@ Not changed, and still the largest items:
 - **MAC.** link_port's MAC TX FIFO is no longer a frame FIFO, so TX_FRAMES now counts frames entering it,
   aborted ones included.
 - **Start gate.** A per-lane gate (`rtl/ex_txgate.v`, lane TX clock) sits behind ex_core's lane TX FIFO.
-  It starts a frame once PRE + 2 + (IPv4 total length >> 8) beats are buffered (PRE = 2), or once its
+  It starts a frame once PRE + 2 + (IPv4 total length >> 8) beats are buffered (PRE = 2; 0 since 0x0010000D), or once its
   last beat is in. That is at least PRE + frame_beats/32 + 1, enough for today's lane clock and for the
   gated 161.13 MHz one (one edge in 33 held). ex_tx only writes a frame once its datagram is complete,
   one beat per core cycle.
@@ -381,6 +381,31 @@ Not changed, and still the largest items:
   - A writer stall mid-frame gives one bad frame and one abort. A core reset mid-frame gives a bad frame.
   - Mutants that FAIL it: no prefill (gated mode: 142 of 400 frames aborted), no abort, rest of an
     aborted frame not dropped, and tuser not passed.
+
+**TX trims (ku5p-txtrim, VERSION 0x0010000D).** Items 1-3 of rtl-hls's input / output path design
+(`~/work/e2e_results/hls_profile_0948/KU5P_INPUT_PATH_DESIGN.md` on the VM), one image:
+- **Gate prefill PRE 2 -> 0** (`ex_txgate.v`, the `len >> 8` term kept). A frame starts once 2 + (length >> 8) beats
+  are in, but never before beat 2 (the length) is: 3 beats for an order-size frame (was 4), -1 lane cycle.
+  tb_cttx0..5 phase 1 (1500 frames each, 0 aborts): lowest level before a running frame's last beat 3 / 2 / 3 / 2 /
+  2 / 2 beats (modes 0..5; with PRE 2: 4 / 4 / 4 / 3 / 3 / 3). A mutant without the len term does not fail
+  tb_cttx1 / 3 (level still 2): the term is kept for the analysis' sake, not because a bench needs it.
+- **Merge FIFO bypass** (`ex_merge.v`, `BYPASS` = 1). An entry written while the input FIFO is empty, with no
+  write in flight (`fwe`) and the output register free or being taken, goes straight into the output register:
+  no fmem write and registered read, -2 core cycles per OE / CTRL input. Nothing can be ahead of it, so the
+  order is unchanged. tb_mergeq: the five pairs against ex_merge_base still match, plus a bypass pair (BYPASS 0
+  vs 1 on the same stream, lanes offered on a random half of the cycles, the engine ready on a random 3 in 4: the
+  FIFO fills to 7 and drains, 1883 of 3068 words bypassed) that must match word for word with the RX cycle.
+  Mutants that FAIL it: bypass past a queued entry (`MUT_BYP_NONEMPTY`), past a write in flight (`MUT_BYP_FWE`),
+  bypass without the RX cycle (`MUT_BYP_TS`, also fails every other pair).
+- **No MAC TX FIFO** (`link_port.v`, eth_mac_10g_fifo `TX_FIFO_BYPASS` = 1, a local change). It was an async FIFO
+  with tx_clk on both sides (pointer sync for nothing, not a frame FIFO since 0x00100008, so it never absorbed a
+  gap either). Both sources (the gate, the responder's RX frame FIFO) already stream a frame without gaps; the
+  MAC's tready stalls them directly. -5 lane cycles per frame, responder replies included. tb_cttx phase 4
+  (responder mix) and phase 6 (lane TX resets) unchanged: all replies exact, no aborts.
+- **Measured.** tb_p90 trader order -> first response 339.2 -> 288.0 ns (-51.2: gate -6.4, merge -12.8, MAC TX
+  FIFO -32.0, each alone), 'A' aux 41 -> 39 cycles, 'E' 71 -> 69. tb_ex client 'O' -> 'A' /S/ 332.8 -> 281.6 ns.
+  The double sweep at R = 256 ns now shows A1 45 (was 41): the MD datagram reaches the trader earlier, so its
+  order (sent R after the MD /S/) meets the client's second 'O' still in the engine; at R >= 512 A1 is 39.
 
 The core clock (system oscillator since 0x00100009 on main) and the lane TX clocks (QSFP oscillator) are about
 1.5 ppm apart on the card, far inside the +-200 ppm tb_cttx covers. So a cut-through TX FIFO,

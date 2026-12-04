@@ -61,7 +61,10 @@ module link_port #(
         // TX FIFO not a frame FIFO (tx-ex-cttx): frames go out cut-through. The responder's frames come from
         // the RX frame FIFO, so they are whole and stream without gaps; the exchange's aux frames are
         // gated in ex_core (ex_txgate.v), which also ends a frame that runs dry with tuser (/E/).
-        .TX_FIFO_DEPTH(16384), .TX_FRAME_FIFO(0),
+        // No TX FIFO at all since 0x0010000D (TX_FIFO_BYPASS, a local eth_mac_10g_fifo change): it was an async
+        // FIFO with tx_clk on both sides, about 3 cycles of pointer sync for nothing; both sources already
+        // stream a frame without gaps, and the MAC's tready stalls them directly.
+        .TX_FIFO_DEPTH(16384), .TX_FRAME_FIFO(0), .TX_FIFO_BYPASS(1),
         .RX_FIFO_DEPTH(16384), .RX_FRAME_FIFO(1),
         .PTP_TS_ENABLE(1), .PTP_TS_FMT_TOD(0), .PTP_TS_WIDTH(64), .TX_PTP_TAG_ENABLE(0)
     ) u_mac (
