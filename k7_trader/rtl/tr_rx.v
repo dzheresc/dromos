@@ -214,6 +214,21 @@ module tr_rx #(
     wire        o_rst   = ~cm_md & o_diff[31] & ~o_dup;
     wire        o_gap   = ~cm_md & ~o_diff[31] & (o_diff != 32'd0);
 
+    // The buffer's single write port (it must stay one port so the buffer infers RAM): a message on its own beat
+    // (mw_now), the held datagram's header entry at its commit (cm_hw), or the registered path (mwe: the speculative
+    // header at beat 8, rollback markers). The three are exclusive by design (checked below in sim).
+    wire         cm_hw  = cm & ~cm_spec & ~o_dup;
+    wire         mem_we = mw_now | cm_hw | mwe;
+    wire [AW:0]  mem_wa = mw_now ? wp : cm_hw ? hp : mwa;
+    wire [281:0] mem_wd = mw_now ? {9'd0, 1'b0, 16'd0, aw, mbuf[255:64]}
+                        : cm_hw ? {9'd0, 1'b1, cm_md ? {cm_ep_flags(c_ep, c_snap, c_gap, c_ech)} : 16'd0,
+                                   id_in, cm_port, cm_ip, cm_ts, cm_hdr}
+                        : mwd;
+    // synthesis translate_off
+    always @(posedge clk) if ((mw_now + cm_hw + mwe) > 1)
+        $display("ERROR: tr_rx: two buffer writes in one cycle (msg %b hdr %b reg %b) at %0t", mw_now, cm_hw, mwe, $time);
+    // synthesis translate_on
+
     always @(posedge clk) begin
         mwe <= 1'b0;  mw_rel <= 1'b0;  lg_push <= 1'b0;  cm2 <= 1'b0;
         sp_open <= 1'b0;  sp_close <= 1'b0;  mk_id <= 1'b0;  sp_lg <= 1'b0;
@@ -295,7 +310,7 @@ module tr_rx #(
                     end
                     if (mw_now) begin
                         // written on its own beat (k7-fcsrel: no write register); a speculative one is released now
-                        mem[wp[AW-1:0]] <= {9'd0, 1'b0, 16'd0, aw, mbuf[255:64]};
+                        // (written through the single write port below)
                         if (spec) cp <= wp + 1'b1;
                         wp <= wp + 1'b1;
                     end
@@ -415,8 +430,7 @@ module tr_rx #(
             // the header entry into its reserved slot and the release in the same cycle (k7-fcsrel: the messages
             // are in memory already, written on their beats; before, the header went through the write register
             // and cp moved one cycle later)
-            mem[hp[AW-1:0]] <= {9'd0, 1'b1, cm_md ? {cm_ep_flags(c_ep, c_snap, c_gap, c_ech)} : 16'd0,
-                                id_in, cm_port, cm_ip, cm_ts, cm_hdr};
+            // (header entry: through the single write port, cm_hw)
 `ifdef MUT_REL_NOLAST
             cp <= cm_wp - 1'b1;                  // mutant: released without the last message
 `else
@@ -453,7 +467,7 @@ module tr_rx #(
         endcase
 
         if (mwe & mw_rel) cp <= mwa + 1'b1;   // speculative entries: released as written
-        if (mwe) mem[mwa[AW-1:0]] <= mwd;
+        if (mem_we) mem[mem_wa[AW-1:0]] <= mem_wd;
 
         // read side (first word fall-through): OUTREG = 1 through one output register, else the head entry is read
         // straight from the buffer (e_valid = cp != rp) and popped by e_pop
