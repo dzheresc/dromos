@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 V=${VIVADO_BIN:-/opt/Xilinx/Vivado/2024.2/bin}
 R=../../rtl
 mkdir -p rx_work && cd rx_work
-$V/xvlog -sv -i $R ../tb_rx.sv $R/tr_rx.v > xvlog.out 2>&1 || { cat xvlog.out; echo "run_rx: FAIL (xvlog)"; exit 1; }
+$V/xvlog -sv ${XDEFS:-} -i $R ../tb_rx.sv $R/tr_rx.v > xvlog.out 2>&1 || { cat xvlog.out; echo "run_rx: FAIL (xvlog)"; exit 1; }
 $V/xelab -debug off tb_rx -s tb_rx > xelab.out 2>&1 || { cat xelab.out; echo "run_rx: FAIL (xelab)"; exit 1; }
 rc=0; $V/xsim tb_rx -R > xsim.out 2>&1 || rc=$?
 grep -E "^(FAIL|PASS|[0-9]+ entries)" xsim.out || true

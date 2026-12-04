@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 V=${VIVADO_BIN:-/opt/Xilinx/Vivado/2024.2/bin}
 R=../../rtl
 mkdir -p rxrand_work && cd rxrand_work
-$V/xvlog -sv -i $R ../tb_rxrand.sv $R/tr_rx.v > xvlog.out 2>&1 || { tail -5 xvlog.out; echo "run_rxrand: FAIL (xvlog)"; exit 1; }
+$V/xvlog -sv ${XDEFS:-} -i $R ../tb_rxrand.sv $R/tr_rx.v > xvlog.out 2>&1 || { tail -5 xvlog.out; echo "run_rxrand: FAIL (xvlog)"; exit 1; }
 f=0
 for s in ${*:-1 2 3}; do
   $V/xelab -debug off -generic_top "SEED=$s" tb_rxrand -s tb_rxrand_$s > xelab.out 2>&1 || { tail -5 xelab.out; echo "run_rxrand: FAIL (xelab)"; exit 1; }
