@@ -13,6 +13,7 @@
 #   tb_rrfull tb_rr with the core clock stopping at random (FIFO full): no hole in a frame
 #   tb_cttx0..5 cut-through TX: writer -> lane FIFO -> ex_txgate -> MAC -> peer at 6 lane clocks (same, +-200 ppm,
 #             gated 161.13 MHz, gated at +-200 ppm): frames exact, no aborts; a writer stall / core reset mid-frame -> /E/
+#   tb_rxfull ex_rx with the buffer full (reader stopped, 129 count-0 then a count-1): nothing committed is touched
 #   tb_cut    cut-through RX: bad FCS, truncated / abandoned frames, /E/, valid gaps (verif A1/A2/A8)
 #   tb_mergeq ex_merge against the c29443f merge (sim/ex_merge_base.v) on one random stream (verif A6)
 #   tb_ex     ex_core + the HLS match_engine RTL + real MACs per lane (see the TB header)
@@ -37,7 +38,7 @@ judge() {  # judge <xsim log> <xsim exit code> <pass regex> <fail regex> <name>
 }
 R=../rtl; E=../rtl/verilog-ethernet; H=../hls/match_engine/work/hls/impl/ip/hdl/verilog
 f=0
-for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_front tb_cut tb_rxrst tb_rr tb_rrfull tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_cttx4 tb_cttx5 tb_ex tb_model}; do
+for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_front tb_rxfull tb_cut tb_rxrst tb_rr tb_rrfull tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_cttx4 tb_cttx5 tb_ex tb_model}; do
   echo "== $tb"
   DEFS="${XDEFS:-}"; XA=""; src=$tb   # XDEFS: extra defines for every bench (mutants)
   case $tb in
@@ -52,6 +53,7 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_fro
     tb_rxwd) SRC="tb_rxwd.sv $R/rx_lock_wd.v" ;;
     tb_logdma) SRC="tb_logdma.sv $R/ex_log.v $R/ex_logdma.v $R/ex_lfifo.v $V/../data/verilog/src/glbl.v" ;;
     tb_front) SRC="tb_front.sv $R/ex_rx.v $R/ex_merge.v" ;;
+    tb_rxfull) SRC="tb_rxfull.sv $R/ex_rx.v" ;;
     tb_rxrst) SRC="tb_rxrst.sv $R/ex_rxcdc.v $R/ex_rx.v $V/../data/verilog/src/glbl.v" ;;
     tb_rr)    SRC="tb_rr.sv $R/ex_rxcdc.v $V/../data/verilog/src/glbl.v" ;;
     tb_cttx)  SRC="tb_cttx.sv $R/ex_txgate.v $R/link_port.v $R/echo_core.v $E/eth_mac_10g_fifo.v $E/eth_mac_10g.v

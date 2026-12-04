@@ -136,7 +136,13 @@ module ex_rx #(
     reg         h_ready = 1'b0;          // hdr holds both header words (after k == 1)
     reg         h_done = 1'b0;           // the header entry is in its slot
     wire [288:0] hdr_e = {1'b1, src_mac, sport, src_ip, ts_first, hdr};
-    wire        h_wr = cand & h_ready & ~h_done & ~mw_now & ~cm;   // early header write, this cycle
+    // ~ovf: a frame that found the buffer full at its header reservation (b == 4) has hp == wp, i.e. the slot of the
+    // oldest unread entry: its header must never be written (review-am B1)
+`ifdef MUT_HWR_OVF
+    wire        h_wr = cand & h_ready & ~h_done & ~mw_now & ~cm;
+`else
+    wire        h_wr = cand & h_ready & ~h_done & ~mw_now & ~cm & ~ovf;   // early header write, this cycle
+`endif
     // single write port: message (mw_now), early header (h_wr), or the old-path header (cm)
     wire        mem_we = mw_now | h_wr | cm;
     wire [AW:0] mem_wa = mw_now ? wp : hp;
