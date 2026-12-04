@@ -538,9 +538,9 @@ module tb_trader #(parameter integer HLS = 0);   // 1: the HLS strategy core, 0:
                 #2000;
                 logq = {};  drain_log();
                 if (logq.size() != 1) fail($sformatf("LOG_CLEAR left %0d records", logq.size()));
-                else if (logq[0][191:160] != 32'hE0C || logq[0][255:224] != 32'h8000_01FF || logq[0][159:128] != s0 + 4 + 2 * HLS)
+                else if (logq[0][191:160] != 32'hE0C || logq[0][255:224] != 32'h8000_01FF || logq[0][159:128] != s0 + 4 + 2 * (HLS != 0))
                     fail($sformatf("LOG_CLEAR record: addr %h value %h seq %0d (want %0d)", logq[0][191:160],
-                                   logq[0][255:224], logq[0][159:128], s0 + 4 + 2 * HLS));
+                                   logq[0][255:224], logq[0][159:128], s0 + 4 + 2 * (HLS != 0)));
             end
             rd(12'hE08, v);  if (v != 0) fail("LOG_DROPS after LOG_CLEAR");
             // (the clk side is jammed by forcing clr_busy, which stops both the pop and the apply branch;

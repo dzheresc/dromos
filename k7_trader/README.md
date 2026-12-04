@@ -28,7 +28,7 @@ HLS strategy core (bit-exact against the model); see its README.
 
 ## Design
 
-Built on `k7_link`, VERSION 0x00110009 (ID "K7PC"; 0x00110009: 0x00110006 plus the strategy parameter replay after a shell reset (see "Parameters after a shell reset"); 0x00110007 / 0x00110008: verif-only SFP A TX bypass experiments E1 / E2 on branch tx-k7-gtll-txexp, never flashed; 0x00110006: SFP A GTX RX buffer bypass on top of the PHY trim (see Design); 0x00110005: TX and RX bypass, bad TX on hardware, never flashed; 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
+Built on `k7_link`, VERSION 0x0011000A (ID "K7PC"; 0x0011000A: 0x00110009 with the strategy core in hand-written RTL (`rtl/tr_strat_core.v`, tr_shell HLS_CORE = 2, build.tcl STRAT=rtl; see "RTL strategy core"); 0x00110009: 0x00110006 plus the strategy parameter replay after a shell reset (see "Parameters after a shell reset"); 0x00110007 / 0x00110008: verif-only SFP A TX bypass experiments E1 / E2 on branch tx-k7-gtll-txexp, never flashed; 0x00110006: SFP A GTX RX buffer bypass on top of the PHY trim (see Design); 0x00110005: TX and RX bypass, bad TX on hardware, never flashed; 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
 programmer and REBOOT, JTAG-to-AXI, both 10GBASE-R cages, and the k7_link BAR0 map, all
 unchanged. Port B is the k7_link responder (10.10.0.1). Port A (10.20.0.1, KU5P lane 1) carries the trader
 and keeps k7_link's SFP A MAC, 02:4B:37:00:00:6E: the exchange's reset MD destination for
@@ -260,6 +260,29 @@ Tick-to-trade in simulation (`sim/run_t2t.sh`, cycles, HLS core; stub in bracket
 
 What is left in multi-message datagrams is the wire (4 cycles per message) and the core's time per earlier
 message (HLS backlog), and for a long datagram the 6-beat early gate.
+
+## RTL strategy core (0x0011000A)
+
+`rtl/tr_strat_core.v` (wrapper `rtl/tr_strat_rtl.v`, tr_shell `HLS_CORE = 2`, build.tcl `STRAT=rtl`, the default) is
+the strategy in hand-written RTL, bit-exact with the HLS core and `tr::Strategy`. Design:
+`~/work/e2e_results/hls_profile_0948/K7_RTL_STRATEGY_DESIGN.md` on the VM. The HLS core stays as `STRAT=hls`
+(HLS_CORE 1), the reference and A/B until the RTL core has a hardware soak.
+- One event at a time. A firing 'Q': order valid 2 cycles after the take, idle again after 3; other MD 2; OE
+  response 4-5; parameter write 4 (a global one 10). The wire delivers one message per 4 cycles, so no backlog.
+- now_ns / now_ms are sampled one cycle before the take, as the HLS core does. Log records go through a 16-entry
+  FIFO in the core (each carries its event's dgram id); no event is taken while the order register is full or with
+  fewer than 9 log entries free.
+- Tick-to-trade (`sim/run_t2t.sh`, cycles, rtl / hls / stub): 1 msg 18 / 24 / 19; 4 msg 'Q' first 19 / 23.5 / 19,
+  second 22 / 36.5 / 24, last 30 / 62.5 / 34; 'A', 'Q' 22 / 30.5 / 23; 3 'A', 'Q' 30 / 44.5 / 31; 7 'A', 'Q' 46 / 72.5
+  / 47.
+- OOC (`hls/strategy/ooc_impl_rtl.tcl`, 6.2 ns): WNS +0.377 ns, 5.2k LUT, 7.8k FF, 4 DSP (HLS core: 20.7k LUT, 18k FF).
+- Verification (`hls/strategy/rtl/`): `regress_hand.sh` (tb_rtl.sv on the model's vectors: seeds 1-5, now ~2^60,
+  every 'Q' fires; isolated, stress, stress with `+longbp`), `run_sbs.sh` (tb_sbs.sv: the HLS core's RTL and the RTL
+  core side by side on one stream; random, a parameter between back-to-back 'Q's, rate across ms boundaries, token
+  wrap, long backpressure), `mutants_hand.sh` (the `MUT_*` defines in tr_strat_core.v); shell sims run_sim /
+  run_spec / run_t2t in mode `rtl` (tb_t2t's reset section catches `MUT_RST_EN`).
+- The token-wrap phase found an HLS core bug, fixed here: after 0xFFFFFFFF it sent token 0 (`next_token + 1 == 0`
+  is a 33-bit sum in ap_int); the model goes to 1.
 
 ## Strategy core interface
 

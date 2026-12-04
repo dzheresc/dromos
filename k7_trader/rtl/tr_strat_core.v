@@ -7,7 +7,7 @@
 //   firing 'Q':      take -> T1 (compares, timeouts) -> DEC (decide, order register) = order valid 2 cycles after
 //                    the take, back to idle 3 cycles after it (the wire delivers one message per 4 cycles)
 //   other MD:        take -> T1 -> idle (2 cycles)
-//   OE response:     take -> T1 -> OE (decide, records) -> [RQ] -> idle (3-4 cycles)
+//   OE response:     take -> T1 -> OD (decide) -> OE (apply, records) -> [RQ] -> idle (3-5 cycles)
 //   parameter write: take -> T1 (apply) -> PRM (record, compares) -> DEC [-> EC -> DEC] x3 for a global write
 // Extra record cycles only when there is something to log: ack timeouts (one per symbol hit) and the gap / epoch
 // record, before the event's own records, as the HLS core writes them.
@@ -130,7 +130,7 @@ module tr_strat_core (
 
     // ---- FSM ----
     localparam [3:0] ST_IDLE = 4'd0, ST_T1 = 4'd1, ST_TO = 4'd2, ST_GAP = 4'd3, ST_PRM = 4'd4, ST_EC = 4'd5,
-                     ST_DEC = 4'd6, ST_OE = 4'd7, ST_RQ = 4'd8;
+                     ST_DEC = 4'd6, ST_OE = 4'd7, ST_RQ = 4'd8, ST_OD = 4'd9;
     reg  [3:0]   st = ST_IDLE;
     wire         can_take = (st == ST_IDLE) && !(o_valid && !o_ready) && lcnt <= 5'd7;
 `ifdef MUT_TAKE_FULL
@@ -202,21 +202,25 @@ module tr_strat_core (
     wire         c_buy  = c_fl[1] && $signed({3'd0, c_apx}) <= p_lo[cs];
 `endif
     wire         c_sell = c_fl[0] && $signed({3'd0, c_bpx}) >= p_hi[cs];
-    wire [31:0]  c_qty  = c_buy ? c_aq : c_bq;
-    wire signed [63:0] c_room = c_buy ? room_b[cs] : room_s[cs];
+    // both sides in parallel (the side is picked in DEC): no compare waits for c_buy
+    wire signed [63:0] c_rb = room_b[cs], c_rs = room_s[cs];
     wire [31:0]  c_clip = {12'd0, p_clip[cs]};
-    wire         c_clipq = c_clip < c_qty;                                 // clip < qty
-    wire         c_rq    = c_room < $signed({32'd0, c_qty});               // room < qty
-    wire         c_rc    = c_room < $signed({32'd0, c_clip});              // room < clip
+    wire         c_clipq_b = c_clip < c_aq,  c_clipq_s = c_clip < c_bq;    // clip < qty
+    wire         c_rq_b = c_rb < $signed({32'd0, c_aq}), c_rq_s = c_rs < $signed({32'd0, c_bq});    // room < qty
+    wire         c_rc_b = c_rb < $signed({32'd0, c_clip}), c_rc_s = c_rs < $signed({32'd0, c_clip}); // room < clip
 `ifdef MUT_WIN_NORESET
     wire         c_newwin = !win_ok;
 `else
     wire         c_newwin = !win_ok || ms_l != window;
 `endif
     // registered compare results
-    reg          r_buy = 0, r_sell = 0, r_clipq = 0, r_rq = 0, r_rc = 0, r_newwin = 0, r_auxv = 0;
-    reg  [31:0]  r_qty = 0, r_clip = 0, r_apx = 0, r_bpx = 0;
-    reg  signed [63:0] r_room = 0;
+    reg          r_buy = 0, r_sell = 0, r_newwin = 0, r_auxv = 0;
+    reg          r_clipq_b = 0, r_clipq_s = 0, r_rq_b = 0, r_rq_s = 0, r_rc_b = 0, r_rc_s = 0;
+    reg  [31:0]  r_aq = 0, r_bq = 0, r_clip = 0, r_apx = 0, r_bpx = 0;
+    reg  signed [63:0] r_rb = 0, r_rs = 0;
+    wire         r_clipq = r_buy ? r_clipq_b : r_clipq_s, r_rq = r_buy ? r_rq_b : r_rq_s, r_rc = r_buy ? r_rc_b : r_rc_s;
+    wire [31:0]  r_qty = r_buy ? r_aq : r_bq;
+    wire signed [63:0] r_room = r_buy ? r_rb : r_rs;
     reg  [199:0] r_tp = 0;
     reg  [1:0]   r_s = 0;
     reg  [31:0]  r_aux = 0;
@@ -320,8 +324,13 @@ module tr_strat_core (
             x_pre = 1'b1; x_pkind = K_STATE; x_pcode = S_DONE; x_paux = o_filled[e_s];
         end
     end
+    // OD registers the decision (y_*), OE applies it: the token compares and the 64-bit updates in separate cycles
+    localparam [2:0] Y_BAD = 3'd0, Y_UNMFILL = 3'd1, Y_LATE = 3'd2, Y_UNM = 3'd3, Y_FILL = 3'd4, Y_DONE = 3'd5, Y_NONE = 3'd6;
+    reg  [2:0]   y_br = 3'd0;
+    reg          y_pre = 0, y_fill = 0, y_sell = 0, y_post = 0;
+    reg  [7:0]   y_pkind = 0;  reg [15:0] y_pcode = 0;  reg [31:0] y_paux = 0, y_fv = 0;
     wire signed [63:0] x_op = pos64[e_s];
-    wire signed [63:0] x_np = x_sell ? x_op - $signed({32'd0, m_q}) : x_op + $signed({32'd0, m_q});
+    wire signed [63:0] x_np = y_sell ? x_op - $signed({32'd0, m_q}) : x_op + $signed({32'd0, m_q});
     wire [31:0]  x_filled = o_filled[e_s] + m_q;    // after this fill (S_DONE aux)
     // the queued records of an OE event (position, done) written after the first
     reg          q1_v = 0, q2_v = 0;
@@ -379,8 +388,8 @@ module tr_strat_core (
             end
             n_timeouts <= n_timeouts + hit[0] + hit[1] + hit[2] + hit[3];
             // compares of a 'Q' on its own new top (used in DEC)
-            r_buy <= c_buy;  r_sell <= c_sell;  r_clipq <= c_clipq;  r_rq <= c_rq;  r_rc <= c_rc;  r_newwin <= c_newwin;
-            r_qty <= c_qty;  r_clip <= c_clip;  r_apx <= c_apx;  r_bpx <= c_bpx;  r_room <= c_room;  r_tp <= ctp;  r_s <= cs;
+            r_buy <= c_buy;  r_sell <= c_sell;  r_newwin <= c_newwin;  r_clipq_b <= c_clipq_b;  r_clipq_s <= c_clipq_s;  r_rq_b <= c_rq_b;  r_rq_s <= c_rq_s;  r_rc_b <= c_rc_b;  r_rc_s <= c_rc_s;
+            r_aq <= c_aq;  r_bq <= c_bq;  r_clip <= c_clip;  r_apx <= c_apx;  r_bpx <= c_bpx;  r_rb <= c_rb;  r_rs <= c_rs;  r_tp <= ctp;  r_s <= cs;
             r_aux <= e_aux;  r_auxv <= 1'b1;
             r_dep <= e_dep;
             gap_pend <= 1'b0;
@@ -443,7 +452,7 @@ module tr_strat_core (
                 st <= hit != 4'd0 ? ST_TO : (e_gap || e_ep) ? ST_GAP : e_isq ? ST_DEC : ST_IDLE;
                 if (e_isq) ev_mask <= 4'd1 << e_s;
             end else begin
-                st <= hit != 4'd0 ? ST_TO : ST_OE;
+                st <= hit != 4'd0 ? ST_TO : ST_OD;
             end
         end
         ST_TO: begin   // one timeout record per cycle, ascending symbol
@@ -458,7 +467,7 @@ module tr_strat_core (
                 rq_aux = o_filled[k];
                 to_pend[k] <= 1'b0;
                 if ((to_pend & ~(4'd1 << k)) == 4'd0)
-                    st <= e_prm ? ST_PRM : !e_md ? ST_OE : gap_pend ? ST_GAP : e_isq ? ST_DEC : ST_IDLE;
+                    st <= e_prm ? ST_PRM : !e_md ? ST_OD : gap_pend ? ST_GAP : e_isq ? ST_DEC : ST_IDLE;
             end
         end
         ST_GAP: begin
@@ -474,14 +483,14 @@ module tr_strat_core (
             end else begin
                 rq_kind = K_STATE;  rq_code = S_PARAM;  rq_w20 = {24'd0, e_pid};  rq_w24 = p_per ? {8'd0, e_psym} : 16'd0;
                 rq_aux = p_v;
-                r_buy <= c_buy;  r_sell <= c_sell;  r_clipq <= c_clipq;  r_rq <= c_rq;  r_rc <= c_rc;  r_newwin <= c_newwin;
-                r_qty <= c_qty;  r_clip <= c_clip;  r_apx <= c_apx;  r_bpx <= c_bpx;  r_room <= c_room;  r_tp <= ctp;  r_s <= cs;
+                r_buy <= c_buy;  r_sell <= c_sell;  r_newwin <= c_newwin;  r_clipq_b <= c_clipq_b;  r_clipq_s <= c_clipq_s;  r_rq_b <= c_rq_b;  r_rq_s <= c_rq_s;  r_rc_b <= c_rc_b;  r_rc_s <= c_rc_s;
+                r_aq <= c_aq;  r_bq <= c_bq;  r_clip <= c_clip;  r_apx <= c_apx;  r_bpx <= c_bpx;  r_rb <= c_rb;  r_rs <= c_rs;  r_tp <= ctp;  r_s <= cs;
                 st <= ST_DEC;
             end
         end
         ST_EC: begin   // compares for the next evaluation of a global parameter write
-            r_buy <= c_buy;  r_sell <= c_sell;  r_clipq <= c_clipq;  r_rq <= c_rq;  r_rc <= c_rc;  r_newwin <= c_newwin;
-            r_qty <= c_qty;  r_clip <= c_clip;  r_apx <= c_apx;  r_bpx <= c_bpx;  r_room <= c_room;  r_tp <= ctp;  r_s <= cs;
+            r_buy <= c_buy;  r_sell <= c_sell;  r_newwin <= c_newwin;  r_clipq_b <= c_clipq_b;  r_clipq_s <= c_clipq_s;  r_rq_b <= c_rq_b;  r_rq_s <= c_rq_s;  r_rc_b <= c_rc_b;  r_rc_s <= c_rc_s;
+            r_aq <= c_aq;  r_bq <= c_bq;  r_clip <= c_clip;  r_apx <= c_apx;  r_bpx <= c_bpx;  r_rb <= c_rb;  r_rs <= c_rs;  r_tp <= ctp;  r_s <= cs;
             st <= ST_DEC;
         end
         ST_DEC: if (o_full_hold) ; else begin
@@ -521,40 +530,50 @@ module tr_strat_core (
             if ((ev_mask & ~(4'd1 << r_s)) != 4'd0) st <= ST_EC;
             else st <= ST_IDLE;
         end
-        ST_OE: begin   // oe_resp(): decide, update, first record; position / done records queued
-            if (x_bad) n_unmatched <= n_unmatched + 1'b1;
-            else if (x_exec && !x_live && !x_late) ;
-            else if (x_late && x_known) begin
-                n_late <= n_late + 1'b1;
+        ST_OD: begin   // oe_resp(): decide (on the state after this event's timeouts)
+            y_pre <= x_pre;  y_pkind <= x_pkind;  y_pcode <= x_pcode;  y_paux <= x_paux;
+            y_fill <= x_fill;  y_sell <= x_sell;  y_fv <= x_fv;  y_post <= x_post;
+            y_br <= x_bad ? Y_BAD : (x_exec && !x_live && !x_late) ? Y_UNMFILL : (x_late && x_known) ? Y_LATE :
+                    (!x_live || !x_known) ? Y_UNM : x_exec ? Y_FILL : (e_type == "C" || e_type == "J") ? Y_DONE : Y_NONE;
+            st <= ST_OE;
+        end
+        ST_OE: begin   // apply: counters, order state, position / room, the edge product; first record, rest queued
+            case (y_br)
+                Y_BAD, Y_UNM: n_unmatched <= n_unmatched + 1'b1;
+                Y_LATE: begin
+                    n_late <= n_late + 1'b1;
 `ifndef MUT_LATE_KEEP
-                if (e_type == "C" || e_type == "J" || (x_exec && m_lv == 32'd0)) l_act[e_s] <= 1'b0;
+                    if (e_type == "C" || e_type == "J" || (x_exec && m_lv == 32'd0)) l_act[e_s] <= 1'b0;
 `endif
-            end else if (!x_live || !x_known) n_unmatched <= n_unmatched + 1'b1;
-            else if (x_exec) begin
-                o_filled[e_s] <= x_filled;
-                if (m_lv == 32'd0) o_act[e_s] <= 1'b0;
-            end else if (e_type == "C" || e_type == "J") o_act[e_s] <= 1'b0;
-            if (x_fill) begin
+                end
+                Y_FILL: begin
+                    o_filled[e_s] <= x_filled;
+                    if (m_lv == 32'd0) o_act[e_s] <= 1'b0;
+                end
+                Y_DONE: o_act[e_s] <= 1'b0;
+                default: ;
+            endcase
+            if (y_fill) begin
                 pos64[e_s] <= x_np;
 `ifndef MUT_ROOM_FILL
-                room_b[e_s] <= x_sell ? room_b[e_s] + $signed({32'd0, m_q}) : room_b[e_s] - $signed({32'd0, m_q});
-                room_s[e_s] <= x_sell ? room_s[e_s] - $signed({32'd0, m_q}) : room_s[e_s] + $signed({32'd0, m_q});
+                room_b[e_s] <= y_sell ? room_b[e_s] + $signed({32'd0, m_q}) : room_b[e_s] - $signed({32'd0, m_q});
+                room_s[e_s] <= y_sell ? room_s[e_s] - $signed({32'd0, m_q}) : room_s[e_s] + $signed({32'd0, m_q});
 `endif
-                f1 <= 1'b1;  f1_sell <= x_sell;  f1_s <= e_s;  f1_q <= $signed({2'd0, m_q});
-                f1_d <= x_sell ? $signed({2'd0, m_px}) - $signed({2'd0, x_fv}) : $signed({2'd0, x_fv}) - $signed({2'd0, m_px});
+                f1 <= 1'b1;  f1_sell <= y_sell;  f1_s <= e_s;  f1_q <= $signed({2'd0, m_q});
+                f1_d <= y_sell ? $signed({2'd0, m_px}) - $signed({2'd0, y_fv}) : $signed({2'd0, y_fv}) - $signed({2'd0, m_px});
             end
             q1_v <= 1'b0;  q2_v <= 1'b0;
             q1_w20 <= x_np[31:0];  q1_aux <= m_q;  q2_w20 <= m_tok;  q2_aux <= x_filled;
-            if (x_pre) begin
-                rq_push = 1'b1;  rq_kind = x_pkind;  rq_code = x_pcode;  rq_w20 = m_tok;  rq_w24 = e_sym16;  rq_aux = x_paux;
+            if (y_pre) begin
+                rq_push = 1'b1;  rq_kind = y_pkind;  rq_code = y_pcode;  rq_w20 = m_tok;  rq_w24 = e_sym16;  rq_aux = y_paux;
                 rq_msg = e_m;
-                q1_v <= x_fill;  q2_v <= x_post;
-                st <= (x_fill || x_post) ? ST_RQ : ST_IDLE;
-            end else if (x_fill) begin
+                q1_v <= y_fill;  q2_v <= y_post;
+                st <= (y_fill || y_post) ? ST_RQ : ST_IDLE;
+            end else if (y_fill) begin
                 rq_push = 1'b1;  rq_kind = K_STATE;  rq_code = S_POSITION;  rq_w20 = x_np[31:0];  rq_w24 = e_sym16;
                 rq_aux = m_q;  rq_msg = e_m;
-                q2_v <= x_post;
-                st <= x_post ? ST_RQ : ST_IDLE;
+                q2_v <= y_post;
+                st <= y_post ? ST_RQ : ST_IDLE;
             end else st <= ST_IDLE;
         end
         ST_RQ: begin

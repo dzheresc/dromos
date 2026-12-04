@@ -381,6 +381,7 @@ module tb_spec #(parameter integer HLS = 0);
             end
         end
 
+        drain_log();                          // keep the 4096-record log FIFO from overflowing (a faster core fires more)
         // ---- B6: an OE fill with a bad FCS changes nothing (OE responses are held until the FCS) ----
         begin
             automatic bq_t pl = hdr(16'h454F, 1, oe_seq, 1);
@@ -472,6 +473,7 @@ module tb_spec #(parameter integer HLS = 0);
             end
         end
 
+        drain_log();                          // keep the 4096-record log FIFO from overflowing (a faster core fires more)
         // ---- injection deferral: (a) tr_rx's id_may forced high for a while, so a 'C' waits while datagrams flow
         //      past it, then goes in; (b) back-to-back bad / good datagrams, so the 'C' of each abort meets the
         //      next frame's id cycles for real. Ids and the 'C' order are checked on the whole log at the end ----
