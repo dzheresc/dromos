@@ -43,6 +43,7 @@ module tb_rtl;
   reg [127:0] s_pos [0:MAXE-1]; reg [255:0] s_eb [0:MAXE-1], s_es [0:MAXE-1];
   reg [31:0]  s_nto [0:MAXE-1], s_nlate [0:MAXE-1], s_nunm [0:MAXE-1];
   integer ne = 0, nxo = 0, nxl = 0;
+  reg [31:0] tok0 = 0; reg tok0_v = 0;
 
   // ---- collected output beats (handshake = TVALID & TREADY) ----
   reg [288:0] go [0:MAXO-1]; reg [511:0] gl [0:MAXL-1];
@@ -59,10 +60,18 @@ module tb_rtl;
     if (prm_v || in_v || in_rd || prm_r)
       $display("%t prm_v %b prm_r %b in_v %b in_rd %b", $time, prm_v, prm_r, in_v, in_rd);
   end
-  integer nobp = 0, nosim = 0;
+  integer nobp = 0, nosim = 0, longbp = 0, bp_left = 0, bp_hold = 0;
   always @(negedge clk) if (stress && !nobp) begin  // random backpressure on orders and log
-    ord_r = ($urandom(seed) % 10) >= 3; seed = seed + 1;
-    log_r = ($urandom(seed) % 10) >= 3; seed = seed + 1;
+    if (longbp) begin
+      // +longbp: orders TREADY held low for long stretches (50..800 cycles), and log TREADY too (independently)
+      if (bp_left == 0) begin bp_left = 50 + $urandom(seed) % 750; seed = seed + 1; bp_hold = ($urandom(seed) % 2); seed = seed + 1; end
+      bp_left = bp_left - 1;
+      ord_r = !bp_hold;
+      log_r = ($urandom(seed) % 100) >= (bp_hold ? 90 : 20); seed = seed + 1;
+    end else begin
+      ord_r = ($urandom(seed) % 10) >= 3; seed = seed + 1;
+      log_r = ($urandom(seed) % 10) >= 3; seed = seed + 1;
+    end
   end
 
   // ---- latency (isolated mode only; reported, not checked) ----
@@ -108,6 +117,7 @@ module tb_rtl;
       while (!$feof(fd)) begin
         r = $fscanf(fd, " %s", tok);
         if (r != 1) break;
+        if (tok == "N") begin r = $fscanf(fd, " %h", tok0); tok0_v = 1; continue; end   // ST_TOK0: preset next_token
         e_isp[ne] = tok == "P";
         r = $fscanf(fd, " %h %h %h", tns, tms, w);
         e_ns[ne] = tns; e_ms[ne] = tms; e_w[ne] = w;
@@ -152,11 +162,17 @@ module tb_rtl;
   initial begin
     stress = $test$plusargs("stress");
     dbg = $test$plusargs("dbg");
-    nobp = $test$plusargs("nobp"); nosim = $test$plusargs("nosim");  // debugging aids: switch one stressor off
+    nobp = $test$plusargs("nobp"); longbp = $test$plusargs("longbp"); nosim = $test$plusargs("nosim");  // debugging aids: switch one stressor off
     if ($value$plusargs("seed=%d", seed)) ;
     load_vectors;
     for (k = 0; k < 16; k = k + 1) ev_got[k] = 0;
     repeat (10) @(posedge clk); rst_n = 1; repeat (10) @(posedge clk);
+    // ST_TOK0 vectors: the core's next order token, as the C TB set it in the core and the model
+`ifdef HAND
+    if (tok0_v) dut.core.next_token = tok0;
+`else
+    if (tok0_v) dut.next_token = tok0;
+`endif
     if (!stress) begin
       // ---- isolated: event by event ----
       for (e = 0; e < ne; e = e + 1) begin

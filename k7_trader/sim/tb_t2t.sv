@@ -97,6 +97,57 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
         oe_seq++;
         send(udp_frame(16'd9000, 16'd9200, pl));
     endtask
+    // one OE response alone in its datagram (as the exchange's ME_FAST packing, PR #15): type ty, byte 1 rs ('C' reason /
+    // 'E' side), byte 2 liq ('E': A aggressor), token t, px, qty, leaves 0
+    task automatic oe1(input [7:0] ty, input [7:0] rs, input [7:0] liq, input int t, input int sym, input int px, input int q);
+        bq_t pl = hdr(16'h454F, 1, oe_seq, 1);  bq_t c;
+`ifdef MUT_OE_NOEND
+        if (ty != 8'h41) ty = 8'h58;               // control: the closing 'C' / 'E' becomes an unknown type 'X'
+`endif
+        c.push_back(ty); c.push_back(rs); c.push_back(liq); c.push_back(0); putle(c, sym, 2); putle(c, 100, 2);
+        putle(c, t, 4); putle(c, px, 4); putle(c, q, 4); putle(c, 1000 + t, 4); putle(c, 0, 8);
+        foreach (c[i]) pl.push_back(c[i]);
+        oe_seq++;
+        send(udp_frame(16'd9000, 16'd9200, pl));
+    endtask
+    // an IOC's partial fill and its 'C' I together in one OE datagram (count 2): 'E' (aggressor, qty f, leaves rem)
+    // then 'C' 'I' (qty rem)
+    task automatic oe_ec(input int t, input int sym, input int px, input int f, input int rem);
+        bq_t pl = hdr(16'h454F, 2, oe_seq, 1);  bq_t e, c;
+        e.push_back("E"); e.push_back("B"); e.push_back("A"); e.push_back(0); putle(e, sym, 2); putle(e, 100, 2);
+        putle(e, t, 4); putle(e, px, 4); putle(e, f, 4); putle(e, 1000 + t, 4); putle(e, 1, 4); putle(e, rem, 4);
+        c.push_back("C"); c.push_back("I"); c.push_back(0); c.push_back(0); putle(c, sym, 2); putle(c, 100, 2);
+        putle(c, t, 4); putle(c, px, 4); putle(c, rem, 4); putle(c, 1000 + t, 4); putle(c, 0, 8);
+        foreach (e[i]) pl.push_back(e[i]);
+        foreach (c[i]) pl.push_back(c[i]);
+        oe_seq += 2;
+        send(udp_frame(16'd9000, 16'd9200, pl));
+    endtask
+    // the core's S_DONE records (kind 0x20 code 4): count and the last aux (filled qty)
+    int n_done = 0;  bit [31:0] done_aux = 0;
+    generate if (HLS != 0) begin : g_done
+        always @(posedge clk)
+            if (shell.g_core.u_core.l_valid & shell.g_core.u_core.l_ready & (shell.g_core.u_core.l_rec[79:72] == 8'h20)
+                & (shell.g_core.u_core.l_rec[111:96] == 16'd4)) begin n_done++; done_aux = shell.g_core.u_core.l_rec[255:224]; end
+    end endgenerate
+    // the log as it leaves the FIFO (this bench ties the DMA take high: every record is taken at the head)
+    typedef bit [511:0] rec_t;
+    rec_t logq[$];
+    // the log FIFO's write-side reset window after a shell reset, and what it costs the order path: cycles with
+    // wr_rst_busy, the core's busiest log room during it, and cycles the core refused an input it was offered
+    int wb_cyc = 0, wb_last = 0, core_wait = 0;  bit in_rst_win = 0;
+    always @(posedge clk) begin
+        if (rst) begin in_rst_win <= 1; wb_cyc <= 0; core_wait <= 0; end
+        else if (in_rst_win) begin
+            if (shell.u_log.wr_busy) wb_cyc <= wb_cyc + 1;
+            if (shell.c_valid && !shell.c_ready) core_wait <= core_wait + 1;
+            if (!shell.u_log.wr_busy && wb_cyc > 0) begin in_rst_win <= 0; wb_last <= wb_cyc; end
+        end
+    end
+    always @(posedge uclk) if (shell.u_log.rd_en && shell.u_log.have && !shell.u_log.mark_head) logq.push_back(shell.u_log.dout);
+    task automatic drain_log(ref rec_t q[$]);
+        q = logq;  logq.delete();
+    endtask
     task automatic wr(input [11:0] a, input [31:0] d);
         @(posedge uclk); req <= 1; we <= 1; addr <= a[11:2]; wdata <= d;
         @(posedge uclk); req <= 0; we <= 0;
@@ -194,6 +245,59 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
         begin bq_t m[$]; m.push_back(fire(0)); for (int i = 0; i < 15; i++) m.push_back(msg_a(i % 4));
               shape("16 msg: Q, 15 A", m, 0); end
 
+        // ---- an IOC's responses in separate OE datagrams (the exchange's ME_FAST packing, PR #15): the order's 'A'
+        //      alone, then its 'C' I (no fill) or its last 'E' (leaves 0) in the next datagram. The order stays
+        //      outstanding after the lone 'A' (core modes: one outstanding per symbol), ends on the 'C' / 'E' (the
+        //      next firing top fires again), and the core counts no unmatched / late response and no ack timeout.
+        //      MUT_OE_NOEND (the closing message sent as an unknown type) must FAIL here (hls / rtl). ----
+        begin
+            int no0, unm0, tmo0, late0, t, px, q;
+            md1(quiet(0));  repeat (300) @(posedge clk);   // (a parameter write re-evaluates: no firing top left)
+            wr(12'hE3C, 20);                               // ACK_TO 20 us
+            repeat (200) @(posedge clk);
+            unm0 = shell.c_unm;  tmo0 = shell.c_tmo;  late0 = shell.c_late;
+            for (int c = 0; c < 3; c++) begin               // 0: 'A' + 'C' I, 1: 'A' + aggressor 'E' (leaves 0),
+                                                            // 2: 'A', then 'E' (leaves > 0) + 'C' I in one datagram
+                int nd0;
+                no0 = ords.size();  md1(fire(0));  repeat (300) @(posedge clk);
+                if (ords.size() != no0 + 1) begin $display("FAIL split %0d: %0d orders, want 1", c, ords.size() - no0); errors++; end
+                t = ords[no0][95:64];  px = ords[no0][127:96];  q = ords[no0][159:128];
+                md1(quiet(0));  repeat (300) @(posedge clk);
+                oe1("A", 8'h00, 8'h00, t, 0, px, q);  repeat (300) @(posedge clk);
+                if (HLS != 0) begin
+                    no0 = ords.size();  md1(fire(0));  repeat (300) @(posedge clk);
+                    if (ords.size() != no0) begin $display("FAIL split %0d: an order after the lone 'A' (still outstanding)", c); errors++; end
+                    md1(quiet(0));  repeat (300) @(posedge clk);
+                end
+                nd0 = n_done;
+                if (c == 0) oe1("C", "I", 8'h00, t, 0, px, 0);
+                else if (c == 1) oe1("E", "B", "A", t, 0, px, q);
+                else        oe_ec(t, 0, px, q - 1, 1);       // filled q - 1, the last 1 canceled
+                repeat (300) @(posedge clk);
+                if (HLS != 0 && c == 2) begin                // S_DONE on the 'C' I: aux = the filled qty
+                    if (n_done != nd0 + 1 || done_aux != q - 1) begin
+                        $display("FAIL split 2: %0d S_DONE records, aux %0d, want 1 with aux %0d (the filled qty)", n_done - nd0, done_aux, q - 1);
+                        errors++;
+                    end else $display("SPLIT partial fill + 'C' I in one datagram: S_DONE aux %0d = filled qty", done_aux);
+                end
+                no0 = ords.size();  md1(fire(0));  repeat (300) @(posedge clk);
+                if (ords.size() != no0 + 1) begin $display("FAIL split %0d: %0d orders after the %0s, want 1", c, ords.size() - no0, c ? "'E'" : "'C'"); errors++; end
+                else begin
+                    t = ords[no0][95:64];
+                    md1(quiet(0));  repeat (300) @(posedge clk);
+                    ack(t, 0);  repeat (300) @(posedge clk);
+                end
+            end
+            repeat (6250) @(posedge clk);                   // 40 us > ACK_TO; the core checks timeouts per event
+            md1(quiet(1));  repeat (300) @(posedge clk);
+            if (shell.c_unm != unm0 || shell.c_tmo != tmo0 || shell.c_late != late0) begin
+                $display("FAIL split: unmatched %0d, timeouts %0d, late %0d, want 0", shell.c_unm - unm0, shell.c_tmo - tmo0, shell.c_late - late0);
+                errors++;
+            end else $display("SPLIT 'A' / 'C' I and 'A' / 'E' in separate datagrams: order ends on the 'C' / 'E', 0 unmatched / timeouts / late");
+            wr(12'hE3C, 1000);
+            repeat (200) @(posedge clk);
+        end
+
         // ---- shell reset mid-run (as tx_pcs_rst after a GT soft reset / por on the card; the uclk side keeps
         //      its state). Every replayable item gets a distinct value first; after the reset the core must get
         //      all 19 back (checked at the core's parameter input), trading is off, the readback says so, and
@@ -209,8 +313,32 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
             end
             repeat (500) @(posedge clk);
             pbeats.delete();
-            @(posedge clk); rst <= 1;  repeat (20) @(posedge clk);  rst <= 0;
-            repeat (300) @(posedge clk);
+            // the log across the reset: no record dropped, no log_seq gap, every replayed item's S_PARAM record
+            // there (verif-am, HW: the first replay records were lost after each vio_rst). MUT_LOG_NOHOLD must FAIL.
+            begin
+                rec_t lq[$];  bit [31:0] d0, d1, s_last;  int nparam;
+                repeat (2000) @(posedge uclk);
+                drain_log(lq);  rd(12'hE08, d0);
+                s_last = lq.size() ? lq[$][159:128] : 32'd0;
+                @(posedge clk); rst <= 1;  repeat (20) @(posedge clk);  rst <= 0;
+                repeat (300) @(posedge clk);
+                repeat (2000) @(posedge uclk);
+                lq.delete();  drain_log(lq);  rd(12'hE08, d1);
+                nparam = 0;
+                begin bit gap; gap = 0;
+                    foreach (lq[i]) begin
+                        if (!gap && lq[i][159:128] != s_last + 1 + i) begin
+                            $display("FAIL reset log: record %0d has log_seq %0d, want %0d (a gap: records lost)", i, lq[i][159:128], s_last + 1 + i);
+                            errors++;  gap = 1;
+                        end
+                        if (lq[i][79:72] == 8'h20 && lq[i][111:96] == 16'd1) nparam++;
+                    end
+                end
+                if (d1 != d0) begin $display("FAIL reset log: LOG_DROPS %0d -> %0d across the reset (%0d records after it, first seq %0d, last before %0d)", d0, d1, lq.size(), lq.size() ? lq[0][159:128] : 0, s_last); errors++; end
+                if (HLS != 0 && nparam != 19) begin $display("FAIL reset log: %0d S_PARAM records after the reset, want 19", nparam); errors++; end
+                $display("RESET log: the FIFO write side was busy %0d cycles after the reset; the core refused an offered input %0d cycles in that window", wb_last, core_wait);
+                if (d1 == d0) $display("RESET log: %0d records after the reset, log_seq from %0d without a gap, LOG_DROPS %0d unchanged, %0d S_PARAM", lq.size(), s_last + 1, d1, nparam);
+            end
             // the replay at the core's parameter input: each of the 19 items exactly once, with the host's value
             for (int i = 0; i < 20; i++) for (int j = 0; j < 4; j++) begin cnt[i][j] = 0; got[i][j] = 0; end
             nb = pbeats.size();
@@ -338,6 +466,10 @@ module tb_t2t #(parameter integer HLS = 0, parameter integer REP = 4);
             else $display("RESET race: %0d orders, all with the host's USER", nfire);
         end
 
+        // no log record lost anywhere in the run, all the reset races included (tr_log holds its sources while
+        // the FIFO's write side is busy after a reset; MUT_LOG_NOHOLD fails here and in the reset section)
+        begin bit [31:0] d; rd(12'hE08, d); if (d != 0) begin $display("FAIL LOG_DROPS %0d at the end of the run", d); errors++; end
+              else $display("RESET log: LOG_DROPS 0 at the end of the run (every reset race included)"); end
         if (errors == 0) $display("TEST PASSED");
         else $display("TEST FAILED (%0d errors)", errors);
         $finish;

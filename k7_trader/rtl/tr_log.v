@@ -95,12 +95,25 @@ module tr_log #(
     // bit 512 set (they were pushed in the same cycle, so it is there); otherwise port 0 first,
     // then the others from port 2 up.
     reg          hdr_done = 1'b0;
+    wire         wr_busy;                    // the log FIFO's write side in reset (below)
     reg          sel_v;
     reg [511:0]  sel_r;
     integer i;
+    // The FIFO's write side is busy for a while after every reset (xpm wr_rst_busy: the shell's reset, e.g. a GT
+    // soft reset / vio_rst). Nothing is taken from the source queues then: they hold (and back-pressure their
+    // writers) instead of the record being written into a busy FIFO and dropped. Before this, every shell reset lost
+    // the first records after it, the parameter replay's (verif-am on HW: 2-3 with the HLS core, 5 with the RTL
+    // core, a LOG_DROPS step and a log_seq gap each time).
+`ifdef MUT_LOG_NOHOLD
+    wire         hold = 1'b0;
+`else
+    wire         hold = wr_busy;
+`endif
     always @* begin
         pop = 0;  sel_v = 1'b0;  sel_r = 512'd0;
-        if (cl_st == 2'd1 || cl_st == 2'd2 || clr_v) begin
+        if (hold) begin
+            pop = 0;                                    // FIFO write side still in reset
+        end else if (cl_st == 2'd1 || cl_st == 2'd2 || clr_v) begin
             pop = 0;                                    // marker / LOG_CLEAR record go in
         end else if (hdr_done) begin
             pop[1] = hv[1];  sel_v = hv[1];  sel_r = hq[513 +: 512];
@@ -122,7 +135,7 @@ module tr_log #(
     // stamp and write
     reg          w_en = 1'b0, w_mark = 1'b0;
     reg [511:0]  w_d;
-    wire         full, wr_busy;
+    wire         full;
     always @(posedge clk) begin
         w_en <= 1'b0;  w_mark <= 1'b0;
         if (clr_v) begin

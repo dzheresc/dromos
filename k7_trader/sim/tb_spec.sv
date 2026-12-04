@@ -381,6 +381,7 @@ module tb_spec #(parameter integer HLS = 0);
             end
         end
 
+        drain_log();                          // keep the 4096-record log FIFO from overflowing (RTL core: 32 orders killed on the wire vs 17 with HLS)
         // ---- B6: an OE fill with a bad FCS changes nothing (OE responses are held until the FCS) ----
         begin
             automatic bq_t pl = hdr(16'h454F, 1, oe_seq, 1);
@@ -472,6 +473,7 @@ module tb_spec #(parameter integer HLS = 0);
             end
         end
 
+        drain_log();                          // keep the 4096-record log FIFO from overflowing (RTL core: 32 orders killed on the wire vs 17 with HLS)
         // ---- injection deferral: (a) tr_rx's id_may forced high for a while, so a 'C' waits while datagrams flow
         //      past it, then goes in; (b) back-to-back bad / good datagrams, so the 'C' of each abort meets the
         //      next frame's id cycles for real. Ids and the 'C' order are checked on the whole log at the end ----
@@ -615,6 +617,9 @@ module tb_spec #(parameter integer HLS = 0);
             if (n_vc != n_aborts_exp) fail($sformatf("%0d synthetic 'C's in the log, want %0d", n_vc, n_aborts_exp));
             if (n_tmo != 0) fail($sformatf("%0d order timeouts", n_tmo));
             if (n_gap != 0) fail($sformatf("%0d MD seq gaps (a failed datagram must not advance the seq)", n_gap));
+            // no record was lost anywhere in the run (the counts above are only meaningful then; the RTL core fires
+            // more orders before the frame ends: 32 killed on the wire against 17 with the HLS core)
+            begin bit [31:0] drops; rd(12'hE08, drops); if (drops != 0) fail($sformatf("LOG_DROPS %0d", drops)); end
             if (n_ab[1] == 0 || n_ab[2] == 0) fail("not both abort kinds (dropped, killed) covered");
             // datagram structure: every input message record (0x04 / 0x01) belongs to the datagram of the last
             // header record (0x05 code 1 / 3) and comes right after it or its other messages, `count` of them

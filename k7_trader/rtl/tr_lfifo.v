@@ -15,7 +15,10 @@ module tr_lfifo #(
     input  wire         pop
 );
     (* ram_style = "distributed" *) reg [W-1:0] mem [0:(1<<AW)-1];
-    reg [AW:0] wp = 0, rp = 0;
+    // (#17 N4) the write pointer drives the LUTRAM write address of every column (513-bit records in tr_log):
+    // let Vivado replicate it
+    (* max_fanout = 32 *) reg [AW:0] wp = 0;
+    reg [AW:0] rp = 0;
     // the fill count at the pointers' own width: `wp - rp` against the 32-bit `1 << AW` would be a
     // 32-bit difference, wrong once wp has wrapped and rp not (room 1 while full, room2 0 while not)
     wire [AW:0] cnt = wp - rp;
