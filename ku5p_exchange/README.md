@@ -395,6 +395,10 @@ Not changed, and still the largest items:
   (3 / 2 / 3 / 2 / 2 / 2, `MUT_LEN_TERM` restores the term and gives the same), 0 aborts. Start wait of frames of
   256 B or more (multi-message OE, MD bursts; tb_cttx phase 1, lane cycles with the frame at the head, not
   started): mean 3.3-3.4 -> 1.9, max 6-7 -> 2-3, i.e. -1.5 cycles (-9 ns) mean and up to -4 cycles (-26 ns).
+  Counted from the frame's first beat entering the gate instead (independent of when it reaches the head):
+  >= 256 B mean 4.66-4.76 -> 3.01-3.07, max 8 -> 5; < 256 B mean 3.21-3.29 -> 3.01-3.11, max 7 -> 5 (a short frame
+  behind a long one waits less too). The head-based count shows short frames 0.2 cycles slower only because they
+  reach the head earlier.
 - **Merge FIFO bypass** (`ex_merge.v`, `BYPASS` = 1). An entry written while the input FIFO is empty, with no
   write in flight (`fwe`) and the output register free or being taken, goes straight into the output register:
   no fmem write and registered read, -2 core cycles per OE / CTRL input. Nothing can be ahead of it, so the
