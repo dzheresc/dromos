@@ -277,8 +277,20 @@ the TB and
 
 ## ME_FAST (2026-12-04, VERSION 0x0010000C)
 
-`ME_FAST` (default 1; `-DME_FAST=0` restores the v0 schedule) changes the schedule only, not the output streams
-(word for word identical, C-sim against both references and co-sim):
+`ME_FAST` (default 1; `-DME_FAST=0` restores the v0 schedule) changes the engine's schedule only, not its output
+streams (word for word identical, C-sim against both references and co-sim). The OE datagram packing on the wire
+does change: ex_tap closes the open OE datagram on any cycle without an OE word (`bo_close`), and the early `'A'`
+now always leaves well before the next OE word. So the `'A'` of an IOC that does not cross (`'A'` + `'C'` reason I,
+the trader's IOC no-fill response) and of a self-cross against the same session (`'A'` + the passive `'E'`) goes in
+its own OE datagram: one extra frame and one extra header log record per such input (tb_model frame counts, v0 ->
+ME_FAST: 999 -> 1008, 968 -> 970, 849 -> 852). Message seqs are unchanged (the OE header seq counts messages).
+Holding the datagram open for the rest would give the latency back. The consumers were audited for an `'A'` /
+`'C'` (or `'A'` / `'E'`) same-datagram assumption (PR #15): the K7 trader (tr_rx seq per message, the HLS and RTL
+strategy cores close the order on the `'C'` / last `'E'` per message; a tb_t2t run with `'A'` and `'C'` I in separate
+datagrams ends the order on the `'C'`, no timeout / unmatched / late), order_client and simcheck (per-message seq and
+per-token matching) are unaffected. What shifts: first-datagram latencies (simcheck ex_lat, trader RTT, oec `lat`:
+the first response is now the lone `'A'`), printed tx datagram counts, and exlat2's per-class rows (use exlat3,
+which tags a datagram that follows its order's lone `'A'` with `+A`).
 - every helper is inlined (each was a sub-FSM with call / return states; FF 20.1k -> 10.8k);
 - an `'O'`'s `'A'` is written at once with `last` computed up front (`!cross && tif != IOC`), instead of waiting
   in the one-deep output buffer for the next OE word (the first fill, or the end of the message);
@@ -297,4 +309,5 @@ In handshake -> first OE word (engine-only bench, hls-profile `lat/`, cycles):
 | issue interval passive / 1 fill | 24 / 29 | 23 / 28 |
 
 Mutants that FAIL the C-sim TB: `ME_MUT_LAST` (`last` ignores IOC), `ME_MUT_DG` (`'A'` without the dgram_id),
-`ME_MUT_PF` (no prefetch refresh after a cancel).
+`ME_MUT_PF` (no prefetch refresh after a cancel); review-am's source edits: no prefetch refresh after a CLEAR
+(`pf_refresh()` removed from the CLEAR path) and none after an accepted `'O'` (refresh on `'X'` only).
