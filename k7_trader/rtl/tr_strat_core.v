@@ -620,6 +620,7 @@ module tr_strat_core (
 
         if (rst) begin
             st <= ST_IDLE;  o_valid <= 1'b0;  lp_v <= 1'b0;  lcnt <= 5'd0;  ev_v <= 1'b0;
+            f1 <= 1'b0;   // (#17 N2) a fill decided in the reset cycle must not reach eb / es after it
 `ifndef MUT_RST_EN
             p_en <= 4'd0;
 `endif
