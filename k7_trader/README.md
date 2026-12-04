@@ -451,11 +451,22 @@ Before, a reset left the core with fv / clip / max_pos 0 while the readback show
 replays every item the host has written since configuration (fv / edge / clip / max_pos per symbol, USER, RATE,
 ACK_TO; never-written items keep the core's defaults, so power-up sends nothing) after each reset, at the lowest
 priority of the parameter FIFO; the core logs each as a normal S_PARAM record. ENABLE stays cleared by the reset
-(and reads back 0): trading is off until the host re-enables a symbol. tb_t2t covers it: reset mid-run, no order
-while disabled, readback ENABLE 0 / FV / CLIP kept, enabling symbol 0 alone fires (on the top the core still has);
-mutant MUT_NO_REPLAY fails it (HLS core; the stub reads the shell's copies directly). RX resets (data_valid restart,
-rx_lock_wd, escalation) never reset the shell. Older images: after a vio_rst, rewrite every symbol's parameters
-(`trctl set SYM fv=.. edge=.. clip=.. max_pos=..`), then `trctl enable SYM on`.
+(and reads back 0): trading is off until the host re-enables a symbol. Host writes wait while the replay runs (about
+20 cycles), so it always completes before any host beat: an ENABLE written right after the reset reaches the core
+after USER / RATE / ACK_TO, and the first order carries the host's USER. LOG_CTRL's kind enables (0xE0C [8:0], p_kind_en)
+also go back to 0x1FF (all kinds) on the reset and are not replayed: re-write them after a reset if they were narrowed. A host write that
+is still in the PCIe-write CDC when the reset hits is applied before it and then cleared by it, or refused and
+counted as WR_LOST; either way the readback agrees with the core. tb_t2t covers it: power-up sends no beat; every
+replayable item gets a distinct value (USER, RATE, ACK_TO, fv / edge / clip / max_pos per symbol), and after a reset
+mid-run all 19 reach the core's parameter input once with the host's value; no order while disabled; readback ENABLE
+0, FV / CLIP kept; re-enabling each symbol alone: a top one tick inside the edge does nothing, one at the edge buys at
+fv - edge with qty min(clip, max_pos) (clip binds on 0 / 2, max_pos on 1 / 3) and the host's USER; four orders in one
+ms (RATE); symbol 3's unanswered order times out after ACK_TO (HLS core). Then 16 resets with an ENABLE written from
+6 cycles before the reset (still in the CDC) to 24 cycles after its release, a firing top on its heels: the ENABLE beat follows all 19
+replay beats and every order carries the host's USER. Mutants (MUT_NO_REPLAY, MUT_NO_RP_HOLD, MUT_SKIP_LO..HI: skip
+replay items LO..HI) all fail it, see PR #16. RX resets (data_valid restart, rx_lock_wd, escalation) never reset the
+shell. Older images: after a vio_rst, rewrite every symbol's parameters (`trctl set SYM fv=.. edge=.. clip=..
+max_pos=..`), then `trctl enable SYM on`.
 Review additions to tb_spec: MAC backpressure throughout (ot_ready low on 30 % of cycles) with every frame's IP
 checksum checked, a parameter-write order on a top whose datagram is still pending after a synthetic 'C' (must carry
 that datagram's dep), the RX buffer full with the core stalled (two phases: spec start with marker room only, and

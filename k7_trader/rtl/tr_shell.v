@@ -334,7 +334,15 @@ module tr_shell #(
     reg        st_pend = 1'b0, st_pend2 = 1'b0;
     reg        m_push = 1'b0;
     reg [512:0] m_rec = 513'd0;
-    assign     w_pop = w_v & lp_room[5] & ~kill_drop & ~clr_busy & pf_room;
+    // host writes wait while the parameter replay after a reset runs (rp_hold): the replay always completes
+    // before any host beat, so an ENABLE written right after a reset can never fire with a default USER.
+`ifdef MUT_NO_RP_HOLD
+    wire       rp_hold = 1'b0;
+`else
+    wire       rp_hold = rp_act;
+`endif
+    wire       w_go = w_v & lp_room[5] & ~clr_busy & pf_room & ~rp_hold;
+    assign     w_pop = w_go & ~kill_drop;
     wire       pf_push_w = w_pop & ((wa >= 7'h04 && wa <= 7'h06) || wa == 7'h0F || (wa >= 7'h10 && wa < 7'h30));
     wire [31:0] log_drops, log_seq;
     always @(posedge clk) begin
@@ -347,7 +355,7 @@ module tr_shell #(
             m_push <= 1'b1;
             m_rec <= {1'b0, lrec(64'd0, K_ERROR, E_KILL_GATE, 16'd0, p_exip, 16'd9000,
                                                 o_aux, o_msg)};
-        end else if (w_v & lp_room[5] & ~clr_busy & pf_room) begin
+        end else if (w_go) begin
             // logged after it takes effect; a LOG_CLEAR record goes to tr_log's clear path
             if (wa == 7'h03 && wv[31]) begin
                 clr_v <= 1'b1;
@@ -434,9 +442,14 @@ module tr_shell #(
         // (and the core's enables are 0 after it), so trading is off until the host re-enables a symbol, and
         // then the core has its parameters again. Only items the host has written since configuration are
         // replayed (p_set), so the reset at power-up sends nothing and the core logs nothing extra; after a later
-        // reset the core logs each replayed item as a normal S_PARAM record. A host write racing the replay is
-        // harmless: either beat carries the shell's current value.
+        // reset the core logs each replayed item as a normal S_PARAM record. Host writes are held
+        // (rp_hold) while the replay runs, so it completes before any host beat: USER / RATE / ACK_TO are in place
+        // before a host ENABLE reaches the core, and a host write's beat (newer value) always follows the replay's.
+`ifdef MUT_SKIP_LO
+        if (rp_act && !rst && (!p_set[rp_idx] || (rp_idx >= `MUT_SKIP_LO && rp_idx <= `MUT_SKIP_HI))) begin
+`else
         if (rp_act && !rst && !p_set[rp_idx]) begin              // never written: the core's default holds
+`endif
             rp_idx <= rp_idx + 5'd1;
             if (rp_idx == 5'd18) rp_act <= 1'b0;
         end else if (rp_act && !rst && !pf_push_w && !(kill_pend && pf_room) && pf_room) begin
