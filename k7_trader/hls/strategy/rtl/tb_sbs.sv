@@ -17,6 +17,15 @@
 //   across ms boundaries (rate 1..3, 'Q's on both sides of a boundary); 3 token wrap (both cores' next_token set
 //   to 0xFFFFFFF0 first); 4 long order / log backpressure (TREADY low 50..800 cycles).
 // Plusargs: +n=<events per phase> (default 4000), +seed=<n>, +ph=<mask> (default all).
+//
+// Why time is per event: the HLS core takes an event 1-2 cycles after it is offered (its 2-state poll loop), the
+// RTL core in the offer cycle, so with a free-running clock the two cores see different now values for the same
+// event, and a decision at a ms or ack-timeout boundary can legitimately differ. The bit-exact runs therefore set
+// each event's own now one cycle before the offer and hold it until the take (both cores sample now one cycle
+// before their take, so both see it). +freeclk=<ns per cycle> is the informational alternative: both cores on one
+// free-running clock (now += that many ns per cycle), everything compared, nothing gated; it prints how many
+// evaluations differ in a time-derived decision (rate, outstanding / disabled after a timeout) and how many differ
+// otherwise, and the order / log stream lengths.
 `timescale 1ns/1ps
 module tb_sbs;
   reg clk = 0, rst_n = 0;
@@ -45,6 +54,7 @@ module tb_sbs;
   assign r_inr = r_sr & r_inv;
   assign r_pr  = r_prr & r_pv;
 
+  integer freeclk = 0;  bit [63:0] fc_ns = 64'd5_000_000;
   // ---------------- event queues ----------------
   typedef struct { bit isp; bit [408:0] w; bit [47:0] p; bit [63:0] ns, ms; } ev_t;
   ev_t qh[$], qr[$];
@@ -58,7 +68,7 @@ module tb_sbs;
   initial forever begin
     @(posedge clk);
     if (rst_n && qh.size() && !h_inv && !h_pv) begin
-      h_ns <= qh[0].ns; h_ms <= qh[0].ms;
+      if (!freeclk) begin h_ns <= qh[0].ns; h_ms <= qh[0].ms; end
       @(posedge clk);
       if (qh[0].isp) begin h_pd <= qh[0].p; h_pv <= 1; end else begin h_in <= qh[0].w; h_inv <= 1; end
       @(posedge clk); while (!(qh[0].isp ? h_pr : h_inr)) @(posedge clk);
@@ -68,7 +78,7 @@ module tb_sbs;
   initial forever begin
     @(posedge clk);
     if (rst_n && qr.size() && !r_inv && !r_pv) begin
-      r_ns <= qr[0].ns; r_ms <= qr[0].ms;
+      if (!freeclk) begin r_ns <= qr[0].ns; r_ms <= qr[0].ms; end
       @(posedge clk);
       if (qr[0].isp) begin r_pd <= qr[0].p; r_pv <= 1; end else begin r_in <= qr[0].w; r_inv <= 1; end
       @(posedge clk); while (!(qr[0].isp ? r_pr : r_inr)) @(posedge clk);
@@ -77,6 +87,10 @@ module tb_sbs;
   end
 
   // ---------------- backpressure ----------------
+  always @(posedge clk) if (freeclk) begin
+    fc_ns = fc_ns + freeclk;
+    h_ns <= fc_ns; r_ns <= fc_ns; h_ms <= fc_ns / 64'd1000000; r_ms <= fc_ns / 64'd1000000;
+  end
   integer seed = 1, longbp = 0, bl_h = 0, bl_r = 0, bh_h = 0, bh_r = 0;
   always @(negedge clk) begin
     if (longbp) begin
@@ -93,6 +107,7 @@ module tb_sbs;
 
   // ---------------- output capture and compare ----------------
   bit [297:0] ho[$], ro[$];  bit [511:0] hl[$], rl[$];  bit [3:0] he[$], re[$];
+  integer fc_time = 0, fc_other = 0, fc_ord = 0, fc_log = 0;
   integer n_o = 0, n_l = 0, n_e = 0, errors = 0, n_hi = 0, n_wrapped = 0;
   integer hist [0:15];
   initial for (int k = 0; k < 16; k++) hist[k] = 0;
@@ -106,17 +121,23 @@ module tb_sbs;
   end
   always @(posedge clk) begin
     while (ho.size() && ro.size()) begin
-      if (ho[0] !== ro[0]) begin errors++; if (errors < 10) $display("MISMATCH order %0d hls %h rtl %h", n_o, ho[0], ro[0]); end
+      if (ho[0] !== ro[0] && freeclk) fc_ord++;
+      else if (ho[0] !== ro[0]) begin errors++; if (errors < 10) $display("MISMATCH order %0d hls %h rtl %h", n_o, ho[0], ro[0]); end
       if (ho[0][95:64] >= 32'hFFFF_FFF0) n_hi++;
       if (n_hi > 0 && ho[0][95:64] < 32'h10) n_wrapped++;
       void'(ho.pop_front()); void'(ro.pop_front()); n_o++;
     end
     while (hl.size() && rl.size()) begin
-      if (hl[0] !== rl[0]) begin errors++; if (errors < 10) $display("MISMATCH log %0d\n  hls %h\n  rtl %h", n_l, hl[0], rl[0]); end
+      if (hl[0] !== rl[0] && freeclk) fc_log++;
+      else if (hl[0] !== rl[0]) begin errors++; if (errors < 10) $display("MISMATCH log %0d\n  hls %h\n  rtl %h", n_l, hl[0], rl[0]); end
       void'(hl.pop_front()); void'(rl.pop_front()); n_l++;
     end
     while (he.size() && re.size()) begin
-      if (he[0] !== re[0]) begin errors++; if (errors < 10) $display("MISMATCH ev %0d hls %0d rtl %0d", n_e, he[0], re[0]); end
+      if (he[0] !== re[0]) begin
+        if (freeclk) begin
+          if (he[0] == 4 || re[0] == 4 || he[0] == 5 || re[0] == 5 || he[0] == 7 || re[0] == 7) fc_time++; else fc_other++;
+        end else begin errors++; if (errors < 10) $display("MISMATCH ev %0d hls %0d rtl %0d", n_e, he[0], re[0]); end
+      end
       hist[he[0]]++;
       void'(he.pop_front()); void'(re.pop_front()); n_e++;
     end
@@ -136,12 +157,17 @@ module tb_sbs;
     begin
       while (qh.size() || qr.size() || h_inv || h_pv || r_inv || r_pv) @(posedge clk);
       repeat (200) @(posedge clk);
-      if (h_pos !== r_pos || h_eb !== r_eb || h_es !== r_es || h_nto !== r_nto || h_nla !== r_nla || h_nun !== r_nun) begin
+      if (freeclk) ;
+      else if (h_pos !== r_pos || h_eb !== r_eb || h_es !== r_es || h_nto !== r_nto || h_nla !== r_nla || h_nun !== r_nun) begin
         errors++;
         $display("MISMATCH status at %s: pos %h/%h eb %h/%h es %h/%h n %0d/%0d %0d/%0d %0d/%0d", where, h_pos, r_pos,
                  h_eb, r_eb, h_es, r_es, h_nto, r_nto, h_nla, r_nla, h_nun, r_nun);
       end
-      if (ho.size() || ro.size() || hl.size() || rl.size() || he.size() || re.size()) begin
+      if (freeclk) begin
+        $display("FREECLK at %s: left over orders %0d/%0d logs %0d/%0d ev %0d/%0d (hls/rtl)", where, ho.size(), ro.size(),
+                 hl.size(), rl.size(), he.size(), re.size());
+        ho.delete(); ro.delete(); hl.delete(); rl.delete(); he.delete(); re.delete();
+      end else if (ho.size() || ro.size() || hl.size() || rl.size() || he.size() || re.size()) begin
         errors++;
         $display("MISMATCH counts at %s: orders %0d/%0d logs %0d/%0d ev %0d/%0d left over (hls/rtl)", where,
                  ho.size(), ro.size(), hl.size(), rl.size(), he.size(), re.size());
@@ -262,6 +288,7 @@ module tb_sbs;
     if ($value$plusargs("seed=%d", seed)) ;
     if ($value$plusargs("n=%d", N)) ;
     if ($value$plusargs("ph=%d", ph)) ;
+    if ($value$plusargs("freeclk=%d", freeclk)) ;
     for (s = 0; s < 4; s++) begin fv[s] = 0; edg[s] = 0; end
     repeat (10) @(posedge clk); rst_n = 1; repeat (10) @(posedge clk);
     setup();
@@ -309,7 +336,11 @@ module tb_sbs;
     end
     $display("decisions: fired %0d edge %0d pos %0d rate %0d outst %0d kill %0d disabled %0d unknown %0d; tokens >= 0xFFFFFFF0: %0d, after the wrap: %0d",
              hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7], hist[8], n_hi, n_wrapped);
-    if (errors == 0 && n_o > 0) $display("PASS: side by side, %0d events, %0d orders, %0d log records, %0d evaluations", n_ev, n_o, n_l, n_e);
+    if (freeclk)
+      $display("FREECLK (informational, %0d ns per cycle): %0d evaluations compared, %0d differ in a time-derived decision (rate / outstanding / disabled), %0d differ otherwise; %0d order and %0d log records differ of %0d / %0d compared",
+               freeclk, n_e, fc_time, fc_other, fc_ord, fc_log, n_o, n_l);
+    if (freeclk) ;
+    else if (errors == 0 && n_o > 0) $display("PASS: side by side, %0d events, %0d orders, %0d log records, %0d evaluations", n_ev, n_o, n_l, n_e);
     else $display("FAIL: %0d errors", errors);
     $finish;
   end
