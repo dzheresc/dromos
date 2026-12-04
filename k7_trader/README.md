@@ -28,7 +28,7 @@ HLS strategy core (bit-exact against the model); see its README.
 
 ## Design
 
-Built on `k7_link`, VERSION 0x0011000B (ID "K7PC"; 0x0011000B: 0x0011000A plus #16's review fixes (host writes wait for the parameter replay); 0x0011000A: 0x00110009 with the strategy core in hand-written RTL (`rtl/tr_strat_core.v`, tr_shell HLS_CORE = 2, build.tcl STRAT=rtl; see "RTL strategy core"); 0x00110009: 0x00110006 plus the strategy parameter replay after a shell reset (see "Parameters after a shell reset"); 0x00110007 / 0x00110008: verif-only SFP A TX bypass experiments E1 / E2 on branch tx-k7-gtll-txexp, never flashed; 0x00110006: SFP A GTX RX buffer bypass on top of the PHY trim (see Design); 0x00110005: TX and RX bypass, bad TX on hardware, never flashed; 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
+Built on `k7_link`, VERSION 0x0011000C (ID "K7PC"; 0x0011000C: 0x0011000B plus the tr_log hold across a shell reset ("Log records across a shell reset") and tr_rx's 2-cycle-shorter release after the FCS verdict ("FCS release"); 0x0011000B: 0x0011000A plus #16's review fixes (host writes wait for the parameter replay); 0x0011000A: 0x00110009 with the strategy core in hand-written RTL (`rtl/tr_strat_core.v`, tr_shell HLS_CORE = 2, build.tcl STRAT=rtl; see "RTL strategy core"); 0x00110009: 0x00110006 plus the strategy parameter replay after a shell reset (see "Parameters after a shell reset"); 0x00110007 / 0x00110008: verif-only SFP A TX bypass experiments E1 / E2 on branch tx-k7-gtll-txexp, never flashed; 0x00110006: SFP A GTX RX buffer bypass on top of the PHY trim (see Design); 0x00110005: TX and RX bypass, bad TX on hardware, never flashed; 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
 programmer and REBOOT, JTAG-to-AXI, both 10GBASE-R cages, and the k7_link BAR0 map, all
 unchanged. Port B is the k7_link responder (10.10.0.1). Port A (10.20.0.1, KU5P lane 1) carries the trader
 and keeps k7_link's SFP A MAC, 02:4B:37:00:00:6E: the exchange's reset MD destination for
@@ -261,6 +261,15 @@ Tick-to-trade in simulation (`sim/run_t2t.sh`, cycles, HLS core; stub in bracket
 What is left in multi-message datagrams is the wire (4 cycles per message) and the core's time per earlier
 message (HLS backlog), and for a long datagram the 6-beat early gate.
 
+## FCS release (0x0011000C, `rtl/tr_rx.v`)
+
+Not speculation: a held datagram (an OE response) is still released only after a good FCS on its last beat. Messages
+are written into the buffer on their own beat (no write register; a speculative MD message is released on it), the
+commit writes the header entry and releases in the same cycle, and the head entry is read straight from the LUTRAM
+buffer (OUTREG = 0; OUTREG = 1 restores the output register). Sim (tb_t2t, RTL core): OE frame first beat -> core
+takes the response 16.09 -> 14.09 cycles; tick-to-trade 1-message 'Q' 18 -> 16 cycles. Mutants MUT_REL_NOFCS /
+MUT_REL_NOLAST fail tb_rx.
+
 ## RTL strategy core (0x0011000A, 0x0011000B)
 
 `rtl/tr_strat_core.v` (wrapper `rtl/tr_strat_rtl.v`, tr_shell `HLS_CORE = 2`, build.tcl `STRAT=rtl`, the default) is
@@ -470,14 +479,16 @@ nothing moves), KILL engaged while an order is pending, T2T_COUNT without killed
 speculation logic (no kill, no bad verdict, gate open, EARLY 12, no synthetic 'C', marker without gap, no dep in
 stub / core, pending = good, every close good, no marker, seq advanced on failure, no pend timeout) all fail it or
 run_t2t.sh (which fails on any killed good order).
-**Log records across a shell reset (`rtl/tr_log.v`, next image after 0x0011000B).** The log FIFO (xpm, 4096
+**Log records across a shell reset (`rtl/tr_log.v`, since 0x0011000C).** The log FIFO (xpm, 4096
 records) is reset with the shell, and its write side stays busy (wr_rst_busy) for a while after it. tr_log used
 to write records into it anyway, so they were dropped: every vio_rst / GT soft reset lost the first records after it,
 which are the parameter replay's (verif-am on hardware: 2-3 per reset with the HLS core, 5 with the RTL core, a
 LOG_DROPS step and a log_seq gap each time; the parameters themselves were applied). Now the arbiter takes nothing
 from the source queues while the write side is busy; they hold their records and their writers wait on room. tb_t2t
 checks the log across its reset (no log_seq gap, LOG_DROPS unchanged, all 19 S_PARAM records) and LOG_DROPS = 0 at
-the end of the run (every reset race included); MUT_LOG_NOHOLD (the old behaviour) fails both.
+the end of the run (every reset race included); MUT_LOG_NOHOLD (the old behaviour) fails both. Note (review-am): the hold waits for the FIFO's write side, which leaves reset only
+with both clocks running; if uclk (PCIe user clock) is stopped during a shell reset, the log sources stay held and MD
+stays blocked behind them (the core takes no message whose log record has no room) until uclk returns.
 
 **Parameters after a shell reset (`rtl/tr_shell.v`, since 0x00110009).** The strategy core keeps its own
 parameter copy, fed by one beat per host write, and is reset with the shell (tr_rst = the TX PCS reset: power-up, or
