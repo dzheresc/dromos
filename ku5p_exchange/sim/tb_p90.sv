@@ -141,7 +141,15 @@ module tb_p90;
     localparam [31:0] CIP  = 32'h0A1E0002,     BIP  = 32'h0A140001;
     reg [31:0] v;
     reg  armed = 0;  realtime t_md1 = 0, t_ord = 0, t_resp = 0;  integer aux_a = -1, aux_e = -1;
-    integer ta [0:7];  integer nta = 0;    // every trader (port 9200) output header's aux, in order
+    integer ta [0:15];  integer nta = 0;    // every trader (port 9200) output header's aux, in order
+    // and the identity of each: the type and token of its datagram's first message (from the tap's 0x02 copies),
+    // so the checks index by message, not by position (the per-symbol engines reorder A2 / E1)
+    reg [7:0] tt [0:15];  reg [31:0] tk [0:15];
+    reg [7:0] cp_type [0:65535];  reg [31:0] cp_tok [0:65535];
+    function integer find(input [7:0] t, input [31:0] k);
+        integer i;
+        begin find = -1; for (i = nta - 1; i >= 0; i = i - 1) if (tt[i] == t && tk[i] == k) find = i; end
+    endfunction
     reg  ord_sent = 0;
     // lane 1, our TX: first /S/ after armed = the MD copy; after the order, the first /S/ = the response
     wire s1_tx = (ln[1].txc[0] && ln[1].txd[7:0] == 8'hFB) || (ln[1].txc[4] && ln[1].txd[39:32] == 8'hFB);
@@ -155,7 +163,11 @@ module tb_p90;
     always @(posedge core_clk) if (armed && dut.u_tx.lg_push && dut.u_tx.lg_rec[79:72] == 8'h05 &&
                                     dut.u_tx.lg_rec[111:96] == 16'd2 && dut.u_tx.lg_rec[207:192] == 16'd9200) begin
         if (aux_a < 0) aux_a = dut.u_tx.lg_rec[255:224]; else if (aux_e < 0) aux_e = dut.u_tx.lg_rec[255:224];
-        if (nta < 8) begin ta[nta] = dut.u_tx.lg_rec[255:224]; nta = nta + 1; end
+        if (nta < 16) begin
+            ta[nta] = dut.u_tx.lg_rec[255:224];
+            tt[nta] = cp_type[dut.u_tx.lg_rec[127:112]];  tk[nta] = cp_tok[dut.u_tx.lg_rec[127:112]];
+            nta = nta + 1;
+        end
     end
     // timeline (+TRACE): engine OE / MD words, ex_tx frame starts, relative to the first trader order's
     // MAC RX first beat, in core cycles
@@ -166,6 +178,32 @@ module tb_p90;
         if (dut.em_v && dut.em_r) $display("  %4.0f  engine MD '%s'", ($realtime - t0) / 6.4, dut.em_d[7:0]);
         if (dut.u_tx.st == 2'd1 && dut.u_tx.f_b == 8'd0 && !dut.u_tx.busy_out) $display("  %4.0f  ex_tx frame %s lane %0d", ($realtime - t0) / 6.4, dut.u_tx.f_md ? "MD" : "OE", dut.u_tx.f_lane);
     end
+    // ---------------- per-symbol engines (doc/symeng.md, review-am B1) ----------------
+    // In the double sweep the trader session's OE words at the tap, in order (the session of the first 'A' after the
+    // trader's order is sent; the client's resting orders come before). With
+    // EX_NENG = 2 its second word must be A2 (engine 1), ahead of order 1's 'E' (engine 0): the overtake.
+`ifndef EX_NENG
+`define EX_NENG 2
+`endif
+    reg dbl = 0;  integer tsess = -1, ntw = 0;  reg [7:0] tw [0:7];
+    always @(posedge core_clk) if (armed && dbl && dut.eo_v && dut.eo_r && !dut.eo_d[261]) begin
+        if (tsess < 0 && ord_sent && dut.eo_d[7:0] == "A") tsess = dut.eo_d[259:256];   // the trader's first 'A'
+        if (dut.eo_d[259:256] == tsess && ntw < 8) begin tw[ntw] = dut.eo_d[7:0]; ntw = ntw + 1; end
+    end
+
+`ifdef EX_MULTI
+    // sticky hold (review-am): cycles an engine's valid, untagged OE head waits while the other engine's words go
+    // through the arbiter (hold_max: transfer cycles; hold_cyc_max: all cycles incl. tap back-pressure)
+    integer hold [0:1] = '{0, 0}, holdc [0:1] = '{0, 0}, hold_max = 0, hold_cyc_max = 0;
+    always @(posedge core_clk) for (int e = 0; e < 2; e++) begin
+        if (dut.sym.u_earb.o_v[e] && !dut.sym.u_earb.otag[e] && !(dut.sym.u_earb.o_r[e])) begin
+            holdc[e] = holdc[e] + 1;
+            if (dut.eo_v && dut.eo_r) hold[e] = hold[e] + 1;
+            if (hold[e] > hold_max) hold_max = hold[e];
+            if (holdc[e] > hold_cyc_max) hold_cyc_max = holdc[e];
+        end else begin hold[e] = 0; holdc[e] = 0; end
+    end
+`endif
     // ---------------- output datagram ids (review of 2636a16) ----------------
     // Every OE output header record (ex_tx 0x05 code 2, port != 9100) has a dgram id that no earlier
     // header used, and that the tap's 0x02 message copies carried first.
@@ -173,7 +211,13 @@ module tb_p90;
     integer id_err = 0, nhdr = 0;
     always @(posedge core_clk) begin : ids
         reg [15:0] id;
-        if (dut.u_tap.rec_valid && dut.u_tap.rec_data[79:72] == 8'h02) copy_seen[dut.u_tap.rec_data[127:112]] = 1'b1;
+        if (dut.u_tap.rec_valid && dut.u_tap.rec_data[79:72] == 8'h02) begin
+            if (!copy_seen[dut.u_tap.rec_data[127:112]]) begin
+                cp_type[dut.u_tap.rec_data[127:112]] = dut.u_tap.rec_data[263:256];
+                cp_tok[dut.u_tap.rec_data[127:112]] = dut.u_tap.rec_data[351:320];
+            end
+            copy_seen[dut.u_tap.rec_data[127:112]] = 1'b1;
+        end
         if (dut.u_tx.lg_push && dut.u_tx.lg_rec[79:72] == 8'h05 && dut.u_tx.lg_rec[111:96] == 16'd2 &&
             dut.u_tx.lg_rec[207:192] != 16'd9100) begin
             id = dut.u_tx.lg_rec[127:112];  nhdr = nhdr + 1;
@@ -191,7 +235,11 @@ module tb_p90;
     integer e, r, rmin, rstep, rmax, tok, two, ph, err = 0, worst1 = 0, worst2 = 0;
     // two = 0: single IOC; 1: two IOCs back to back; 2: one IOC that fills two resting client orders;
     // 3: the trader crosses its own resting order (all OE words of the IOC go to one session, with
-    // gaps between them: the datagram-id check; no MD wait, the trader rests first)
+    // gaps between them: the datagram-id check; no MD wait, the trader rests first);
+    // 4 (sweep6): as 1, but order 1 (sym 0) sweeps 6 resting client orders, so engine 0 streams a 13-word OE run
+    //   (A1, then 'E' client + 'E' trader per fill) under ex_tx back-pressure while A2 (sym 1) is ready: the
+    //   sticky-hold bound of review-am (doc/symeng.md)
+    integer tok1, worst4 = 0;
     task sweep(input integer two);
         if (two == 3) for (r = 0; r < 4; r = r + 1) begin
             nta = 0;  armed = 1;
@@ -204,7 +252,21 @@ module tb_p90;
         end
         else for (r = rmin; r <= rmax; r = r + rstep) begin
             aux_a = -1;  aux_e = -1;  t_md1 = 0;  t_ord = 0;  t_resp = 0;  ord_sent = 0;  nta = 0;  armed = 1;
-            if (two == 2) build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 2, msg_o("B", 0, 0, 16'd1, tok, 32'd10100, 32'd4),
+            dbl = two == 1 || two == 4;  tsess = -1;  ntw = 0;
+            if (two == 4) begin
+                build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 2, msg_o("B", 0, 0, 16'd1, tok, 32'd10100, 32'd4),
+                      msg_o("B", 0, 0, 16'd1, tok + 1, 32'd10099, 32'd4));
+                send(2);  #300;
+                build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 2, msg_o("B", 0, 0, 16'd1, tok + 2, 32'd10098, 32'd4),
+                      msg_o("B", 0, 0, 16'd1, tok + 3, 32'd10097, 32'd4));
+                send(2);  #300;
+                build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 2, msg_o("B", 0, 0, 16'd1, tok + 4, 32'd10096, 32'd4),
+                      msg_o("B", 0, 0, 16'd1, tok + 5, 32'd10095, 32'd4));
+                send(2);  #300;
+                build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 1, msg_o("B", 0, 1, 16'd1, tok + 6, 32'd10100, 32'd4), 0);
+                tok = tok + 5;   // (+2 below)
+            end
+            else if (two == 2) build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 2, msg_o("B", 0, 0, 16'd1, tok, 32'd10100, 32'd4),
                            msg_o("B", 0, 0, 16'd1, tok + 1, 32'd10099, 32'd4));
             else if (two) build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 2, msg_o("B", 0, 0, 16'd1, tok, 32'd10100, 32'd4),
                            msg_o("B", 0, 1, 16'd1, tok + 1, 32'd10100, 32'd4));
@@ -212,21 +274,41 @@ module tb_p90;
             send(2);  tok = tok + 2;
             wait (t_md1 != 0);
             #(r);
-            ord_sent = 1;
+            if (two == 4) #1000;                // (all four client datagrams rest first)
+            ord_sent = 1;  tok1 = tok;
             build(ADDR1[79:32], BMAC, ADDR1[31:0], BIP, 16'd9200, 2, 1,
-                  msg_o("S", 1, 0, 16'd100, tok, (two == 2) ? 32'd10099 : 32'd10100, (two == 2) ? 32'd8 : 32'd4), 0);
+                  msg_o("S", 1, 0, 16'd100, tok, (two == 2) ? 32'd10099 : (two == 4) ? 32'd10095 : 32'd10100,
+                        (two == 2) ? 32'd8 : (two == 4) ? 32'd24 : 32'd4), 0);
             send(1);  tok = tok + 1;
-            if (two == 1) begin
+            if (two == 1 || two == 4) begin
                 build(ADDR1[79:32], BMAC, ADDR1[31:0], BIP, 16'd9200, 2, 1, msg_o("S", 1, 1, 16'd100, tok, 32'd10100, 32'd4), 0);
                 send(1);  tok = tok + 1;
             end
             #3000;
             if (two == 2) begin
                 $display("2-fill R %4d: %0d trader outputs, first 'A' aux %0d", r, nta, ta[0]);
-            end else if (two) begin
-                $display("double R %4d: trader outputs aux (cyc) A1 %0d E1 %0d A2 %0d E2 %0d", r, ta[0], ta[1], ta[2], ta[3]);
-                if (nta != 4) begin $display("FAIL double R %0d: %0d trader outputs, want 4", r, nta); err = err + 1; end
-                else if (ta[2] > worst2) worst2 = ta[2];
+            end else if (two == 1 || two == 4) begin : dbl_rep
+                // by message identity (type, token of each output datagram's first message), not by position
+                integer a1, e1, a2, e2;
+                a1 = find("A", tok1);  e1 = find("E", tok1);  a2 = find("A", tok1 + 1);  e2 = find("E", tok1 + 1);
+                $display("%s R %4d: trader outputs aux (cyc) A1 %0d E1 %0d A2 %0d E2 %0d; send order A1 %0d E1 %0d A2 %0d E2 %0d (%0d outputs)",
+                         two == 4 ? "sweep6" : "double", r, a1 >= 0 ? ta[a1] : -1, e1 >= 0 ? ta[e1] : -1, a2 >= 0 ? ta[a2] : -1,
+                         e2 >= 0 ? ta[e2] : -1, a1, e1, a2, e2, nta);
+                if (a1 < 0 || e1 < 0 || a2 < 0 || e2 < 0) begin
+                    $display("FAIL %s R %0d: a trader output is missing", two == 4 ? "sweep6" : "double", r); err = err + 1;
+                end else begin
+                    if (two == 1 && nta != 4) begin $display("FAIL double R %0d: %0d trader outputs, want 4", r, nta); err = err + 1; end
+                    // per-symbol engines: A2 goes out before order 1's 'E' (the overtake), and passes the tap first (B1)
+                    if (`EX_NENG > 1 && a2 > e1) begin
+                        $display("FAIL %s R %0d: A2 sent after E1 (per-symbol engines: A2 overtakes)", two == 4 ? "sweep6" : "double", r); err = err + 1;
+                    end
+                    if (`EX_NENG > 1 && two == 1 && (ntw < 2 || tw[1] != "A")) begin
+                        $display("FAIL double R %0d: the trader's 2nd OE word at the tap is '%s', want A2 ahead of E1 (B1)", r, ntw > 1 ? tw[1] : 8'h3F);
+                        err = err + 1;
+                    end
+                    if (two == 1 && ta[a2] > worst2) worst2 = ta[a2];
+                    if (two == 4 && ta[a2] > worst4) worst4 = ta[a2];
+                end
             end else begin
                 $display("single R %4d: trader 'A' aux %0d, 'E' aux %0d cycles; order -> first response %0.1f ns", r, aux_a, aux_e, t_resp - t_ord);
                 if (aux_a < 0) begin $display("FAIL single R %0d: no 'A'", r); err = err + 1; end
@@ -251,8 +333,20 @@ module tb_p90;
         if (!$test$plusargs("TWO")) sweep(0);
         if (!$test$plusargs("ONE")) sweep(1);
         if (!$test$plusargs("ONE") && !$test$plusargs("TWO")) begin sweep(2); sweep(3); end
+        if (!$test$plusargs("ONE")) sweep(4);
         if (!$test$plusargs("TWO") && worst1 > 55) begin $display("FAIL single 'A' aux %0d > 55", worst1); err = err + 1; end
-        if (!$test$plusargs("ONE") && worst2 > 90) begin $display("FAIL double second 'A' aux %0d > 90", worst2); err = err + 1; end
+        if (!$test$plusargs("ONE") && worst2 > (`EX_NENG > 1 ? 55 : 90)) begin
+            $display("FAIL double second 'A' aux %0d > %0d", worst2, `EX_NENG > 1 ? 55 : 90); err = err + 1; end
+        // per-symbol engines (doc/symeng.md S3): the single 'A' must not get slower than main (243.2 ns, aux 32)
+        if (`EX_NENG > 1 && !$test$plusargs("TWO") && worst1 > 32) begin
+            $display("FAIL single 'A' aux %0d > 32 (main)", worst1); err = err + 1; end
+        if (`EX_NENG > 1 && !$test$plusargs("ONE") && worst4 > 55) begin
+            $display("FAIL sweep6 A2 aux %0d > 55 (A2 held behind engine 0's sweep)", worst4); err = err + 1; end
+`ifdef EX_MULTI
+        $display("sticky hold: an engine's valid OE head waited at most %0d cycles while the other engine's words went (%0d cycles incl. back-pressure); bound 4",
+                 hold_max, hold_cyc_max);
+        if (hold_max > 4) begin $display("FAIL sticky hold %0d > 4 (review-am)", hold_max); err = err + 1; end
+`endif
         if (nhdr == 0) begin $display("FAIL no OE output headers seen"); err = err + 1; end
         err = err + id_err;
         if (err == 0) $display("PASS p90: single 'A' <= %0d, double second 'A' <= %0d cycles, %0d OE output dgram ids unique and matching their copies", worst1, worst2, nhdr);

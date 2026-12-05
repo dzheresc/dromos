@@ -29,14 +29,29 @@ match_engine e: oe_out / md_out / log_out -> ex_earb -> ex_tap (eo / em / el por
     - band / halt CTRL → engine sym mod N;
     - a bad symbol, an unknown type, or an unknown CTRL → E0 (rejects consume nothing).
   - **Broadcast:** CLEAR and the 1 ms snapshot CTRL go to every engine. They are accepted only when every FIFO has room.
-  - **FIFOs:** one 32 × 288 FIFO per engine (LUTRAM), fall-through when empty, so 0..1 added cycle.
+  - **FIFOs:** one 32 × 288 FIFO per engine (LUTRAM). **0 added cycles (S3, a requirement):** when the target FIFO
+    is empty and the engine is ready, the word goes straight to the engine combinationally, as ex_merge's BYPASS.
+    The FIFO pointers have a synchronous reset from core rst, and nothing asynchronous reaches their next state.
   - **Back-pressure:** the tap accepts an input only when its target FIFO(s) have room. A full E0 FIFO can block E1
     (head of line); with 32 entries this happens only under overload, as today's single input FIFO does.
 - **ex_earb (output arbiter), one per stream:**
-  - **OE and MD:** an engine is switched only at a `last` word (the end of one input's outputs), so each input's
-    outputs and each MD event stay contiguous, with the `'Q'` last. Round-robin between engines.
+  - **OE (review-am B1):** per word. When only one engine has a word, it goes. When both have one, they alternate
+    word by word (round-robin). Each engine's own order is kept.
+    - Why not hold until `last`: order 1's E0 output runs A1 (29, last = 0), the client 'E' (36), then the trader 'E'
+      (51, last). Holding would keep A2 (E1, ready at 43..45) until ~52, after the trader's E1.
+    - Why not "sticky while the head is valid" (the first RTL, 49a4fe9): under ex_tx back-pressure an engine's head
+      stays valid for a whole run. In tb_p90 sweep6, order 1 sweeps 6 resting orders (a 13-word OE run), and A2 waited
+      11 transfers (168 cycles), aux 213, the same as one engine. With round-robin A2 aux is 48; the measured hold is
+      1 transfer (review-am's bound ≤ 4; asserted in tb_p90 and tb_earb). Mutant MUT_EARB_STICKY restores the hold.
+    - What changes downstream: only the packing. The tap closes a datagram on a session change or an idle cycle, and
+      the per-session seq stays gap-free in send order.
+  - **MD:** switch only at `last`. An event stays contiguous with its `'Q'` last, and an event's datagram packing is
+    unchanged.
   - **Log:** any order. One record per cycle.
+  - **0 added cycles (S3):** when only one engine has output, its words reach the tap through an unregistered path.
   - **Into the tap:** the formats are unchanged, so the tap makes datagram boundaries, ids and log copies as today.
+  - **Shared rules:** CLEAR and snapshot use the tagged merge below, in both streams.
+- **PR gate (S3):** tb_p90 single 'A' must be 243.2 ns / aux 32 or better (main). Anything slower blocks the PR.
 
 ## Protocol changes (protocol.md rev, model and simcheck follow)
 
@@ -50,27 +65,46 @@ match_engine e: oe_out / md_out / log_out -> ex_earb -> ex_tap (eo / em / el por
 2. **Match id = N × (k − 1) + 1 + e** for an engine's k-th fill in the epoch. That is E0: 1, 3, 5…; E1: 2, 4, 6…
    - It is unique exchange-wide and increasing per symbol. N = 1 gives today's ids.
    - simcheck only uses (epoch, match id) as a key for fill consistency.
-3. **OE across symbols** may interleave, as the user allowed above. A `'J'` for a bad symbol or type (E0) may also pass
-   or trail responses for sym-1 orders of the same session; per token, the order is unchanged.
+3. **OE across symbols** may interleave, as the user allowed above. **Tokens (S1, lead's decision):**
+   - protocol.md requires order tokens to be unique per session, as OUCH-style protocols do.
+   - The per-token guarantee holds for well-formed traffic: a token's messages carry one symbol, so they all go to one
+     engine.
+   - Routing facts for the rest:
+     - a message with a bad symbol or an unknown type goes to E0, which sends a 'J' (`'S'` / `'T'`);
+     - an `'X'` goes to the engine of the symbol it carries, so a mismatched `'X'` symbol gives `'R'` from that
+       engine.
+   - Such a 'J' / 'R' may cross another symbol's responses on the same session, including those for a reused token.
+   - simcheck keys its order checks per (session, symbol, token) (verif-am).
 4. **MD across symbols** interleaves at event granularity, in arrival order at the arbiter. MD seq is still assigned at
    send (gap-free per lane), and per-symbol event order is the engine's order, which is what the L3 replay needs.
    CLEAR and snapshot stay exactly as specified (below).
 
 ## CLEAR, snapshot, epoch (kept bit-exact on the wire)
 
-- **Merge rule.** Engines tag CLEAR outputs (the OE `'C' 'K'`, the MD `'X'` / `'Q'`) and snapshot `'Q'`s. When one
-  engine's head is a tagged word, the arbiter holds it until every engine's head is tagged. It then merges by the key
-  below, emitting the smallest key among the heads.
-  - **CLEAR key** = (X phase / Q phase, sym). Each engine emits its own symbols ascending, so a merge of sorted streams
-    gives `X…X` in symbol order, then `Q Q` in symbol order, as protocol.md requires.
-  - **Snapshot:** the N engines' `'Q'`s merge into **one** datagram of NSYM `'Q'`s in symbol order. The arbiter clears
-    `last` on all but the final one.
-- **Epoch barrier.** The epoch beats (oe and md) pass as **one** beat, only when every engine presents its own.
+- **Merge rule.** Engines tag their CLEAR outputs (oe [278], md [259]: the OE `'C' 'K'`, the MD `'X'` / `'Q'`). The
+  snapshot `'Q'`s are tagged by their snapshot bit.
+  - Untagged heads pass as usual. A tagged head waits until every engine's head is tagged, or is its epoch beat
+    (CLEAR), or until every engine has a snapshot head.
+  - The merge then emits the smallest key among the heads. Each engine's tagged words are already in key order, so
+    this is a merge of sorted streams.
+  - An engine with no orders has only its epoch beat, which counts as the highest key.
+- **Keys (S2):**
+  - **OE `'C' 'K'`:** sym, then the engine's own order. Each engine walks its books bids then asks per symbol, so
+    this reproduces today's book order b = sym × 2 + side.
+  - **MD:** (`'X'` before `'Q'`, sym). That gives `X…X` in symbol order, then `Q Q` in symbol order, never interleaved
+    per symbol.
+  - **Snapshot:** sym, so the N engines' `'Q'`s form **one** datagram of NSYM `'Q'`s in symbol order.
+- **`last` (S2):** the arbiter clears `last` on every merged word except the final one, for CLEAR (OE and MD) and for
+  the snapshot. An engine's run ends at its epoch beat (CLEAR) or at its word with `last` (snapshot).
+- **Epoch barrier (S2).** Exactly **one** OE epoch beat and **one** MD epoch beat go on, only when every engine
+  presents its own; the other engines' beats are dropped.
   - Each engine's CLEAR-done state record (0x20 code 1) is held until then.
   - Only one record goes on, with the summed cancel count, because simcheck checks that the L3 book is empty at that
     record.
 - **Engine state.** Each engine resets its own match id, free list and high-water mark. The session table stays in
   ex_merge, as today.
+- **Book full (nit).** EV_BOOK_FULL and its `full_logged` latch are per engine. Each engine logs its own first `'F'`
+  since one of its slots was last free, with aux = its capacity 16384 / N. That is the engine code at 900c477.
 
 ## Cost (0x00100012 routed: 68,299 LUT, 97,383 FF, 83 BRAM tiles, 24 URAM)
 
@@ -84,19 +118,37 @@ The engine today is 12,470 LUT, 11,053 FF, 18 RAMB36 + 3 RAMB18 and 16 URAM. Cha
 - rtl-trp's ex_tx change comes on top of this; ex_tx is 17k LUT today. An OOC synth of engine + ex_disp + ex_earb runs
   against base before any full build.
 
-## Expected A2 path (cycles from order 1's lane-1 MAC RX first beat; base from §8's tb_p90 +TWO +TRACE)
+## Expected A2 path (S4; all columns assume B1 is fixed)
 
-| step | base | E0/E1 + today's 1-beat/cycle ex_tx | E0/E1 + per-lane ex_tx (2-beat ex_tx: ~50-51, see below) |
-|---|---|---|---|
-| order 2 into the engine | 40 (E0, busy on order 1 until 52) | 40..41 (E1 idle) | 40..41 |
-| A2 leaves its engine (ME_FAST +3) | 61 | 43..45 | 43..45 |
-| A2 frame start, lane 1 | 77 (behind E1's frame) | 62 (serializer: client E 47..61) | **~48** (lane 1 free after A1 at 46) |
-| A2 aux (frame + 7 − 14) | 70 | ~55 | **~41** |
-| pair-class RTT p99 / all-orders p99 | 813 / 800 | ~720 / ~720 | **~630 / ~630** |
+Basis:
+- **Cycles:** 6.4 ns core cycles from order 1's lane-1 MAC RX first beat, as in breakdown_report §8's tb_p90 +TWO
+  +TRACE (sim): orders 14 cycles apart, A1 frame 32..46.
+- **A2 aux:** frame start + 7 − 14 cycles, §8's definition.
+- **RTT:** the bd scale of §11 (HW, GOAL run on 0x00100012). Pair-class RTT = 813 (p99 today) − 6.4 ns × (63 − A2 aux).
+  63 is A2's aux on current main in tb_p90 (NENG = 1). §8's 70 was measured on older images; the first version of
+  this table used it and was 45 ns too optimistic. All-orders p99 = max(pair class, single class ~608).
+- **Measured (49a4fe9, tb_p90, NENG = 2, today's 1-beat ex_tx):** A2 aux **48**; A1 32, E1 78, E2 107 in send order;
+  single 'A' unchanged at 243.2 ns / aux 32.
+- The table rows below are the §8 cycle reasoning (A1 frame 32..46). The measured A2 frame starts at 55 on the 1-beat
+  ex_tx, not 62: the client's 'E' frame went ahead of A2's on lane 2 earlier.
 
-- The E1 that goes to the trader (E0, ~51) then follows A2 on lane 1 at ~63, which the user rule allows.
-- p50 is unchanged: the single class takes the same path plus 0..2 cycles of dispatcher / arbiter, which I aim to keep
-  at 0 (fall-through FIFO, unregistered arbiter mux where timing allows).
+| step | base (main) | E0/E1 + today's 1-beat ex_tx | E0/E1 + rtl-trp's 2-beat ex_tx | E0/E1 + per-lane ex_tx (not chosen) |
+|---|---|---|---|---|
+| order 2 into its engine | 40 (E0, busy on order 1 until 52) | 40 (E1 idle, 0-cycle bypass) | 40 | 40 |
+| A2 leaves its engine (ME_FAST +3) | 61 | 43 | 43 | 43 |
+| A2 word passes the tap | 61 (after E1 at 51) | 43 (**before** the trader's E1 at 51, B1) | 43 | 43 |
+| A2 frame start, lane 1 | 77 (behind E1's frame) | 62 (shared serializer: client 'E' 47..61) | **~50..51** (A1 32..40, client 'E' 41..49) | ~47 (lane 1 free after A1) |
+| A2 aux (cycles) | 70 (§8) / **63 measured on main** | ~55 / **48 measured** | ~41..42 (≈ 1-beat − 7) | ~40 |
+| pair-class RTT p99 (ns, bd; 813 − 6.4 × (63 − aux)) | 813 | **~717** (measured aux) | **~670..677** | ~662 |
+| all-orders p99 (ns, bd) | 800 | ~717 | **~670..677** | ~662 |
+
+- The trader's E1 (E0, 51) then follows A2 on lane 1, which the user rule allows.
+- **p50:** unchanged, because ex_disp and ex_earb add 0 cycles on the single path (S3). It is gated in tb_p90:
+  single 'A' 243.2 ns / aux 32.
+- **The 2-beat ex_tx** also shortens a single frame (15 → 9 cycles) without moving its first beats (rtl-trp's
+  section).
+- **§8 had ~680** for a similar frame start. That figure was taken on the pre-v0.3 images; the RTT above is rebased to
+  the GOAL run's 813 / 608.
 
 ## Boundary with rtl-trp (ex_tx)
 
@@ -106,7 +158,8 @@ The engine today is 12,470 LUT, 11,053 FF, 18 RAMB36 + 3 RAMB18 and 16 URAM. Cha
 - If a per-lane ex_tx wants per-lane streams out of the tap, the split goes after the tap, on rtl-trp's side. The
   arbiter needs nothing from ex_tx except bo_ready / bm_ready back-pressure.
 - Agreed with rtl-trp (07:40): ex_tx keeps the tap's bo_* / bm_* input unchanged and becomes a 2-beat/cycle emitter
-  (section below). The A2 frame then starts at ~50-51 instead of ~47 (per-lane), so p99 ≈ 630-640.
+  (section below). The A2 frame then starts at ~50-51 instead of ~47 (per-lane), so p99 ≈ 670-677 (table above,
+  basis corrected to main's measured A2 aux 63).
 - Branches: rtl-trp's ex_tx RTL goes on ku5p-symtx, stacked on ku5p-symeng.
 
 ## Verification plan
@@ -118,9 +171,21 @@ The engine today is 12,470 LUT, 11,053 FF, 18 RAMB36 + 3 RAMB18 and 16 URAM. Cha
 3. **N = 2 against N = 1, per symbol:** on one random stream, the OE stream per token and the MD stream per symbol
    must be equal up to a ref / match-id bijection (a side-by-side bench). Also: CLEAR / snapshot datagrams
    byte-identical, the MD seq gap-free, and session seqs contiguous.
-4. **Pair case:** tb_p90 +TWO +TRACE, A2 aux as in the table.
-5. **Mutants:** dispatch by the wrong symbol bit, no CLEAR / snapshot merge, no epoch barrier, arbiter switching
-   mid-event, ref engine check off.
+4. **Pair case:** tb_p90 +TWO +TRACE.
+   - A2 aux as in the table.
+   - **A2's word passes the tap before the trader's 'E' from order 1 (B1).**
+   - Single 'A' 243.2 ns / aux 32 or better (S3).
+5. **Mutants:**
+   - MUT_EARB_LAST: the OE arbiter switches only at `last`. It must FAIL the B1 check.
+   - MUT_EARB_STICKY: the OE arbiter stays on an engine while its head is valid. It must FAIL the sweep6 A2 bound
+     and the hold bound.
+   - Dispatch by the wrong symbol bit.
+   - No CLEAR / snapshot merge.
+   - No epoch barrier, or two epoch beats.
+   - `last` not cleared in a merge.
+   - The MD arbiter switching mid-event.
+   - The ref engine check off.
+   - A registered ex_disp / ex_earb path: it must FAIL the single-'A' gate.
 6. **Builds:** OOC util against base, then the full build with cdc_gate / RXCDC DATA.
 
 Model / simcheck / protocol.md updates (items 1-4 above) are needed before HW.
@@ -183,8 +248,13 @@ Datagrams are sent in the order their buffers closed (`o_first`). Per session, t
 increasing in send order. Cross-symbol reordering, which the user has approved, happens upstream in the arbiter, not
 here.
 
-ex_tap closes a datagram on a session change, `last`, 40 messages, or a cycle with no OE word. The arbiter (ex_earb)
-switches engines only at a `last` word, so an engine switch always falls on a boundary the tap already closes at.
+ex_tap closes a datagram on a session change, `last`, 40 messages, or a cycle with no OE word. The OE arbiter (ex_earb,
+after review-am's B1) switches engines per word, whenever the current engine has no word ready, so the two engines'
+words can interleave. Nothing changes in the tap or in ex_tx for that: an interleave only changes the packing (more,
+shorter datagrams wherever the session changes between consecutive words), and the per-session seq stays gap-free
+in send order. With more datagram closes, ex_tx's two OE assembly buffers can fill sooner; tb_p90 +TWO reports
+whether A2 then waits for a free buffer (`bo_ready` low), and tb_txorder gets a case with two engines' words of one
+session interleaved per word.
 
 ### Overtake: decided upstream, sent in arrival order
 - **ex_tap** passes OE words to ex_tx in the order the engine stream presents them (`eo_*` -> `bo_*`, one word per
@@ -213,10 +283,10 @@ needed for the pair case: A2 and E1 come 10+ cycles apart.
 - tb_ex and tb_model (bit-exact frames).
 - tb_cttx0..5 with the 128-bit FIFO and the half-select in front of the gate.
 - Lane-clock timing of the half-select path (FIFO read data -> half mux -> ex_txgate's skid memory / m_tdata):
-  - the OOC check reports its lane-clock WNS;
-  - if synthesis makes the FIFO RAM LUTRAM (its read is then asynchronous into the mux), a post-route gate like
-    RXCDC DATA covers the FIFO data into the lane clock.
-  - At depth 2048 x 147 b it should be BRAM, with a registered output.
+  - axis_async_fifo always registers its RAM read in m_clk (`m_axis_pipe_reg`, axis_async_fifo.v:669), BRAM or LUTRAM,
+    so the half-select is lane-clock register-to-register logic, not a crossing: no RXCDC-style gate is needed;
+  - the OOC check reports its lane-clock WNS (ex_txw d9e5270 + ex_txgate, routed: FIFO in 9 RAMB36 per lane, lane
+    WNS +3.070 ns, +3.184 ns from the BRAM through the half-select).
 - tb_p90 +TWO for the A2 cycle.
 - Mutants:
   - upper-half keep ignored on a frame with an odd beat count (tb_ex frame compare);

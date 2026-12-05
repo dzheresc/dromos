@@ -28,6 +28,14 @@ MatchEngine::MatchEngine(uint32_t capacity, uint32_t band_base)
   for (auto& s : sym_) s.base = band_base;
 }
 
+void MatchEngine::engines(uint32_t n, uint32_t e) {
+  n_eng_ = n;
+  eng_ = e;
+  const uint32_t c = uint32_t(tp::kOrderSlots) / n;
+  if (cap_ > c) cap_ = c;
+  slots_.assign(cap_, Slot{});
+}
+
 // Slot allocation (bit-exact): LIFO of released slots, else the next never-used slot. The generation goes +1 on
 // every allocation, wrapping kGenMax -> 1, and survives CLEAR.
 int32_t MatchEngine::alloc() {
@@ -36,7 +44,7 @@ int32_t MatchEngine::alloc() {
   else s = int32_t(hwm_++);
   Slot& o = slots_[s];
   o.gen = o.gen >= tp::kGenMax ? 1 : o.gen + 1;
-  o.ref = tp::make_ref(o.gen, uint32_t(s));
+  o.ref = tp::make_ref(o.gen, gslot(s));
   o.live = false;
   return s;
 }
@@ -177,7 +185,7 @@ void MatchEngine::process(const tp::Msg& in, Tag tag, uint64_t now, Output& out)
 void MatchEngine::enter(const tp::Enter& o, Tag tag, uint64_t now, Output& out) {
   const tp::Msg in = as_msg(o);
   // Validation order (bit-exact): S, D, Q, H, P, F ('T' is decided in process())
-  if (o.symbol >= tp::kNumSymbols) return reject(in, tp::kRejSymbol, tag, now, out);
+  if (!owns(o.symbol)) return reject(in, tp::kRejSymbol, tag, now, out);
   if ((o.side != tp::kBuy && o.side != tp::kSell) || o.tif > tp::kIoc) return reject(in, tp::kRejSideTif, tag, now, out);
   if (o.qty == 0 || o.qty > tp::kMaxQty) return reject(in, tp::kRejQty, tag, now, out);
   Sym& S = sym_[o.symbol];
@@ -203,7 +211,7 @@ void MatchEngine::enter(const tp::Enter& o, Tag tag, uint64_t now, Output& out) 
   ns.tag = tag;
   const uint32_t ref = ns.ref;
   st_.orders++;
-  decision(kEvAccept, now, ref, uint32_t(s), in.raw, out);
+  decision(kEvAccept, now, ref, gslot(s), in.raw, out);
   auto a = zero<tp::Accepted>();
   a.type = tp::kAccepted;
   a.side = o.side;
@@ -228,7 +236,7 @@ void MatchEngine::enter(const tp::Enter& o, Tag tag, uint64_t now, Output& out) 
     const int32_t rsi = L.head;
     Slot& rs = slots_[rsi];
     const uint32_t fill = leaves < rs.qty ? leaves : rs.qty;
-    const uint32_t mid = next_match_++;
+    const uint32_t mid = mid_of(next_match_++);
     rs.qty -= fill;
     L.total -= fill;
     leaves -= fill;
@@ -284,7 +292,7 @@ void MatchEngine::enter(const tp::Enter& o, Tag tag, uint64_t now, Output& out) 
     ma.price = o.price;
     ma.qty = leaves;
     ma.ts = now;
-    decision(kEvRest, now, ref, uint32_t(s), &ma, out);
+    decision(kEvRest, now, ref, gslot(s), &ma, out);
     emit_md(as_msg(ma), now, out);
   } else {
     if (leaves) {  // IOC remainder
@@ -310,9 +318,10 @@ void MatchEngine::enter(const tp::Enter& o, Tag tag, uint64_t now, Output& out) 
 void MatchEngine::cancel(const tp::Cancel& x, Tag tag, uint64_t now, Output& out) {
   const tp::Msg in = as_msg(x);
   // Validation order (bit-exact): S, R (not live, or another symbol), W
-  if (x.symbol >= tp::kNumSymbols) return reject(in, tp::kRejSymbol, tag, now, out);
-  const uint32_t si = tp::ref_slot(x.order_ref);
-  if (si >= cap_ || !slots_[si].live || slots_[si].ref != x.order_ref || slots_[si].sym != x.symbol)
+  if (!owns(x.symbol)) return reject(in, tp::kRejSymbol, tag, now, out);
+  const uint32_t gs = tp::ref_slot(x.order_ref);
+  const uint32_t si = gs / n_eng_;  // another engine's ref (gs % n != e) is not live here: 'R'
+  if (gs % n_eng_ != eng_ || si >= cap_ || !slots_[si].live || slots_[si].ref != x.order_ref || slots_[si].sym != x.symbol)
     return reject(in, tp::kRejUnknownRef, tag, now, out);
   Slot& o = slots_[si];
   if (o.user != x.user) return reject(in, tp::kRejNotOwner, tag, now, out);
@@ -352,6 +361,7 @@ void MatchEngine::do_clear(const tp::Msg& in, uint64_t now, Output& out) {
   // Old epoch: symbols ascending, bids then asks, best price first, oldest first.
   bool had[tp::kNumSymbols] = {};
   for (uint16_t sym = 0; sym < tp::kNumSymbols; sym++) {
+    if (!owns(sym)) continue;
     Sym& S = sym_[sym];
     had[sym] = S.bid.count || S.ask.count;
     for (int side = 0; side < 2; side++) {
@@ -413,7 +423,7 @@ void MatchEngine::process_ctrl(const tp::Msg& in, uint8_t lane, uint64_t now, Ou
     case kCtrlBand: {
       // Applied only while both books of the symbol are empty and base + 4095 <= 2^32-1; otherwise ignored
       // and logged (kind 0x30).
-      if (sym >= tp::kNumSymbols || sym_[sym].bid.count || sym_[sym].ask.count ||
+      if (!owns(sym) || sym_[sym].bid.count || sym_[sym].ask.count ||
           base > 0xFFFFFFFFu - (tp::kBandTicks - 1)) {
         log_event(tp::kLogError, kEvBandIgnored, now, base, 0, in.raw, out, sym);
       } else {
@@ -429,6 +439,7 @@ void MatchEngine::process_ctrl(const tp::Msg& in, uint8_t lane, uint64_t now, Ou
       break;
     case kCtrlSnapshot:
       for (uint16_t s = 0; s < tp::kNumSymbols; s++) {  // not logged by the engine: the logger copies MD
+        if (!owns(s)) continue;
         tp::MdTop q = top(s, now);
         tp::Msg m;
         std::memcpy(m.raw, &q, 32);

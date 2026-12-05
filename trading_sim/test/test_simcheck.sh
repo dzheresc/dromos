@@ -1,6 +1,6 @@
 #!/bin/bash
 # test_simcheck.sh SIMCHECK LOG_DIR [TRADER_PORT]: simcheck must pass the clean logs and catch each corruption with the
-# right check (one planted corruption per check, all 22 checks). TRADER_PORT is the trader's source port in the logs (29200 for run.sh logs). Also runs test_layout.py.
+# right check (one planted corruption per check, all 24 checks, 8 OE-order mutants). TRADER_PORT is the trader's source port in the logs (29200 for run.sh logs). Also runs test_layout.py.
 set -u
 SC=$1 LOGS=$2 TP=${3:-29200} HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d /tmp/simcheck_test.XXXXXX)
@@ -37,7 +37,18 @@ tif_day trader order
 mixed mixed components
 rate_burst trader rate
 fault_record test faults injected
+oe_e_before_a OE token order
+oe_after_final OE token order
+oe_leaves OE token order
+oe_sym_swap OE symbol order
+oe_match_swap OE symbol order
+oe_match_dup OE symbol order
+jr_swap OE symbol order
+late_1024 OE symbol order
 LIST
+# cross-symbol reorder is allowed (protocol.md): a trader 'A' moved ahead of an earlier one on another symbol passes
+python3 "$HERE/mutate.py" "$LOGS" "$T/oe_cross_sym_swap" oe_cross_sym_swap "$TP" && run "$T/oe_cross_sym_swap"; rc=$?
+if [ $rc = 0 ]; then echo "PASS oe_cross_sym_swap: cross-symbol reorder on one session passes"; else echo "FAIL oe_cross_sym_swap: exit $rc"; fail=1; fi
 # the fault guard with an expect file: a fault the scenario doesn't expect (range excluding 0) must fail it
 EXP=$HERE/../configs/scenarios/baseline.expect
 python3 "$HERE/mutate.py" "$LOGS" "$T/fault_vs_expect" fault_record "$TP" && \

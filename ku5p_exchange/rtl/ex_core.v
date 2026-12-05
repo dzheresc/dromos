@@ -14,7 +14,12 @@
 //   match_engine oe_out / md_out -> ex_tap -> ex_tx -> lane TX FIFOs -> lanes 0..3
 //   ex_tap + ex_rx + ex_merge + ex_tx + ex_regs records -> ex_log -> BAR0 (ex_regs)
 `default_nettype none
-module ex_core (
+`ifndef EX_NENG
+`define EX_NENG 2
+`endif
+module ex_core #(
+    parameter integer NENG = `EX_NENG     // match engines (doc/symeng.md): 1 = the single engine, 2 = per-symbol engines
+) (
     input  wire         freerun,          // 100 MHz, system oscillator (top.v)
     input  wire         por_async,        // reset request (any clock)
     output wire         core_clk,
@@ -147,17 +152,50 @@ module ex_core (
         .c_oe_in(c_oe_in), .c_acc(c_acc), .c_rej(c_rej), .c_fill(c_fill), .c_canc(c_canc), .c_md(c_md),
         .c_rest_inc(c_ri), .c_rest_dec(c_rd), .c_epoch(c_ep), .c_rej_i(c_rej_i), .dgram_id());
 
-    // build: the packaged IP (match_engine_0, build.tcl defines EX_HLS_IP); sim: the HLS RTL
+    // build: the packaged IPs (build.tcl defines EX_HLS_IP: match_engine_0, or match_engine_e0 / _e1 with NENG = 2);
+    // sim: the HLS RTL (match_engine, or e0_match_engine / e1_match_engine: each per-symbol engine has its own prefix)
+    generate if (NENG == 1) begin : one
 `ifdef EX_HLS_IP
-    match_engine_0 u_engine (.ap_clk(clk), .ap_rst_n(~rst),
+        match_engine_0 u_engine (.ap_clk(clk), .ap_rst_n(~rst),
 `else
-    match_engine u_engine (.ap_clk(clk), .ap_rst_n(~rst),
+        match_engine u_engine (.ap_clk(clk), .ap_rst_n(~rst),
 `endif
-        .in_r_TDATA(ei_d), .in_r_TVALID(ei_v), .in_r_TREADY(ei_r),
-        .oe_out_TDATA(eo_d), .oe_out_TVALID(eo_v), .oe_out_TREADY(eo_r),
-        .md_out_TDATA(em_d), .md_out_TVALID(em_v), .md_out_TREADY(em_r),
-        .log_out_TDATA(el_d), .log_out_TVALID(el_v), .log_out_TREADY(el_r),
-        .now_ns(now_ns));
+            .in_r_TDATA(ei_d), .in_r_TVALID(ei_v), .in_r_TREADY(ei_r),
+            .oe_out_TDATA(eo_d), .oe_out_TVALID(eo_v), .oe_out_TREADY(eo_r),
+            .md_out_TDATA(em_d), .md_out_TVALID(em_v), .md_out_TREADY(em_r),
+            .log_out_TDATA(el_d), .log_out_TVALID(el_v), .log_out_TREADY(el_r),
+            .now_ns(now_ns));
+    end else begin : sym
+        // per-symbol engines: ex_disp routes by symbol (CLEAR / snapshot to both), ex_earb merges the outputs
+        wire [1:0] qv, qr;  wire [2*288-1:0] qd;
+        wire [1:0] ov, orr, mvv, mrr, lv, lrr;  wire [2*280-1:0] od;  wire [2*264-1:0] mdd;  wire [2*512-1:0] ld;
+        ex_disp #(.NENG(2)) u_disp (.clk(clk), .rst(rst), .e_valid(ei_v), .e_data(ei_d), .e_ready(ei_r),
+            .q_valid(qv), .q_data(qd), .q_ready(qr));
+`ifdef EX_HLS_IP
+        match_engine_e0 u_e0 (.ap_clk(clk), .ap_rst_n(~rst),
+`else
+        e0_match_engine u_e0 (.ap_clk(clk), .ap_rst_n(~rst),
+`endif
+            .in_r_TDATA(qd[287:0]), .in_r_TVALID(qv[0]), .in_r_TREADY(qr[0]),
+            .oe_out_TDATA(od[279:0]), .oe_out_TVALID(ov[0]), .oe_out_TREADY(orr[0]),
+            .md_out_TDATA(mdd[263:0]), .md_out_TVALID(mvv[0]), .md_out_TREADY(mrr[0]),
+            .log_out_TDATA(ld[511:0]), .log_out_TVALID(lv[0]), .log_out_TREADY(lrr[0]),
+            .now_ns(now_ns));
+`ifdef EX_HLS_IP
+        match_engine_e1 u_e1 (.ap_clk(clk), .ap_rst_n(~rst),
+`else
+        e1_match_engine u_e1 (.ap_clk(clk), .ap_rst_n(~rst),
+`endif
+            .in_r_TDATA(qd[575:288]), .in_r_TVALID(qv[1]), .in_r_TREADY(qr[1]),
+            .oe_out_TDATA(od[559:280]), .oe_out_TVALID(ov[1]), .oe_out_TREADY(orr[1]),
+            .md_out_TDATA(mdd[527:264]), .md_out_TVALID(mvv[1]), .md_out_TREADY(mrr[1]),
+            .log_out_TDATA(ld[1023:512]), .log_out_TVALID(lv[1]), .log_out_TREADY(lrr[1]),
+            .now_ns(now_ns));
+        ex_earb #(.NENG(2)) u_earb (.clk(clk), .rst(rst),
+            .o_v(ov), .o_d(od), .o_r(orr), .eo_v(eo_v), .eo_d(eo_d), .eo_r(eo_r),
+            .m_v(mvv), .m_d(mdd), .m_r(mrr), .em_v(em_v), .em_d(em_d), .em_r(em_r),
+            .l_v(lv), .l_d(ld), .l_r(lrr), .el_v(el_v), .el_d(el_d), .el_r(el_r));
+    end endgenerate
 
     // ---------------- back end ----------------
     wire [3:0]   txv;  wire [127:0] txd;  wire [15:0] txk;  wire txl;  wire [3:0] txr;   // 2 beats per word (ku5p-symtx)

@@ -43,10 +43,16 @@ judge() {  # judge <xsim log> <xsim exit code> <pass regex> <fail regex> <name>
   echo "run_sim: FAIL $5 (xsim exit $2)"; return 1
 }
 R=../rtl; E=../rtl/verilog-ethernet; H=../hls/match_engine/work/hls/impl/ip/hdl/verilog
+# NENG=2 (default; doc/symeng.md): ex_core with per-symbol engines e0_/e1_match_engine (packaged by
+# ME_NENG=2 ME_ENG=0|1 ./run.sh csynth / package) + ex_disp + ex_earb. NENG=1: the single engine (work/).
+NENG=${NENG:-2}
+if [ "$NENG" = 1 ]; then HV="$H/*.v"; HD="$H"; ND="-d EX_NENG=1"
+else H=../hls/match_engine/work_n2e0/hls/impl/ip/hdl/verilog; H1=../hls/match_engine/work_n2e1/hls/impl/ip/hdl/verilog
+     HV="$H/*.v $H1/*.v $R/ex_disp.v $R/ex_earb.v"; HD="$H $H1"; ND="-d EX_NENG=2 -d EX_MULTI"; fi
 f=0
 for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_front tb_rxfull tb_exsbs0 tb_exsbs1 tb_cut tb_rxrst tb_rr tb_rrfull tb_rrraw tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_cttx4 tb_cttx5 tb_txw tb_ex tb_model}; do
   echo "== $tb"
-  DEFS="${XDEFS:-}"; XA=""; XE=""; src=$tb   # XDEFS: extra defines for every bench (mutants)
+  DEFS="$ND ${XDEFS:-}"; XA=""; XE=""; src=$tb   # XDEFS: extra defines for every bench (mutants)
   case $tb in
     tb_cttx[0-5]) XA="-testplusarg MODE=${tb#tb_cttx}"; src=tb_cttx ;;
     tb_rrfull) XA="-testplusarg STALL -testplusarg NRST=1000"; src=tb_rr ;;
@@ -71,31 +77,31 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_fro
            $E/axis_async_fifo_adapter.v $E/axis_adapter.v $E/ptp_clock_cdc.v $V/../data/verilog/src/glbl.v" ;;
     tb_p90)   # not in the default list (long): trader-order latency sweeps with limits + OE dgram-id checks
       [ -d "$H" ] || { echo "run_sim: FAIL tb_p90 (no HLS IP in $H)"; f=1; continue; }
-      cp $H/*.dat . 2>/dev/null || true
-      DEFS="${P90DEFS--d CT} ${XDEFS:-}"
+      for d in $HD; do cp $d/*.dat . 2>/dev/null || true; done
+      DEFS="$ND ${P90DEFS--d CT} ${XDEFS:-}"
       SRC="tb_p90.sv $R/ex_core.v $R/ex_rxcdc.v $R/ex_txgate.v $R/ex_txw.v $R/ex_rx.v $R/ex_merge.v $R/ex_tap.v $R/ex_tx.v $R/ex_log.v $R/ex_regs.v $R/ex_lfifo.v
            $R/link_port.v $R/echo_core.v $E/eth_mac_10g_fifo.v $E/eth_mac_10g.v $E/axis_xgmii_rx_64.v $E/axis_xgmii_tx_64.v
            $E/lfsr.v $E/axis_fifo.v $E/axis_async_fifo.v $E/axis_async_fifo_adapter.v $E/axis_adapter.v $E/ptp_clock_cdc.v
-           $H/*.v $V/../data/verilog/src/glbl.v" ;;
+           $HV $V/../data/verilog/src/glbl.v" ;;
     tb_cut) SRC="tb_cut.sv $R/ex_rx.v $R/ex_merge.v" ;;
     tb_mergeq) SRC="tb_mergeq.sv ex_merge_base.v $R/ex_merge.v" ;;
     tb_ex)
       [ -d "$H" ] || { echo "run_sim: FAIL tb_ex (no HLS IP in $H)"; f=1; continue; }
-      cp $H/*.dat . 2>/dev/null || true
+      for d in $HD; do cp $d/*.dat . 2>/dev/null || true; done
       SRC="tb_ex.sv $R/ex_core.v $R/ex_rxcdc.v $R/ex_txgate.v $R/ex_txw.v $R/ex_rx.v $R/ex_merge.v $R/ex_tap.v $R/ex_tx.v $R/ex_log.v $R/ex_regs.v $R/ex_lfifo.v
            $R/link_port.v $R/echo_core.v $E/eth_mac_10g_fifo.v $E/eth_mac_10g.v $E/axis_xgmii_rx_64.v $E/axis_xgmii_tx_64.v
            $E/lfsr.v $E/axis_fifo.v $E/axis_async_fifo.v $E/axis_async_fifo_adapter.v $E/axis_adapter.v $E/ptp_clock_cdc.v
-           $H/*.v $V/../data/verilog/src/glbl.v" ;;
+           $HV $V/../data/verilog/src/glbl.v" ;;
     tb_model)
       [ -d "$H" ] || { echo "run_sim: FAIL tb_model (no HLS IP in $H)"; f=1; continue; }
-      cp $H/*.dat . 2>/dev/null || true
+      for d in $HD; do cp $d/*.dat . 2>/dev/null || true; done
       mkdir -p model_run
       g++ -std=c++17 -O2 -o model_run/model_gen model_gen.cpp ../model/match_engine.cpp || exit 1
       model_run/model_gen ${SEED:-1} ${N:-300} model_run
       SRC="tb_model.sv $R/ex_core.v $R/ex_rxcdc.v $R/ex_txgate.v $R/ex_txw.v $R/ex_rx.v $R/ex_merge.v $R/ex_tap.v $R/ex_tx.v $R/ex_log.v $R/ex_regs.v $R/ex_lfifo.v
            $R/link_port.v $R/echo_core.v $E/eth_mac_10g_fifo.v $E/eth_mac_10g.v $E/axis_xgmii_rx_64.v $E/axis_xgmii_tx_64.v
            $E/lfsr.v $E/axis_fifo.v $E/axis_async_fifo.v $E/axis_async_fifo_adapter.v $E/axis_adapter.v $E/ptp_clock_cdc.v
-           $H/*.v $V/../data/verilog/src/glbl.v" ;;
+           $HV $V/../data/verilog/src/glbl.v" ;;
     tb_pcie)  SRC="-d DW=256 tb_pcie.v $R/pcie_cq_pio.v $R/spi_regs.v $R/ex_regs.v $R/ex_logdma.v $R/ex_lfifo.v $V/../data/verilog/src/glbl.v" ;;
     tb_reboot) SRC="tb_reboot.v $R/fpga_reboot.v" ;;
     *) echo "unknown $tb"; exit 2 ;;

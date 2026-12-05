@@ -1,3 +1,7 @@
 work/
 *.log
 work_cosim/
+work_n*/
+work_cosim_n*/
+hls_config_n*.cfg
+hls_config_cosim_n*.cfg
