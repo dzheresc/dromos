@@ -14,7 +14,8 @@ module trader_port #(
     parameter integer SNAP_BITS = 16,
     parameter integer HB_PERIOD = 0,
     parameter [31:0]  HB_TPA    = 32'd0,
-    parameter integer RXCDC     = 1
+    parameter integer RXCDC     = 1,     // 1: tr_rxcdc, 0: the axis_async_fifo 512 (0x0011000C and before)
+    parameter integer RXCDC_RDREG = 0    // tr_rxcdc RD_REG: 1 registers its output (+1 core cycle; timing fallback)
 ) (
     input  wire        tx_clk, tx_rst, rx_clk, rx_rst,
     output wire [63:0] xgmii_txd,
@@ -58,7 +59,7 @@ module trader_port #(
     // RXCDC 1 (default): tr_rxcdc, the low-latency LUTRAM crossing (2 core cycles less to the first beat);
     // 0: the axis_async_fifo 512 of 0x0011000C and before (kept for A/B sims).
     generate if (RXCDC != 0) begin : g_rxq
-        tr_rxcdc u_rxq (
+        tr_rxcdc #(.RD_REG(RXCDC_RDREG)) u_rxq (
             .wr_clk(rx_clk), .wr_rst(rx_rst),
             .s_valid(mrv), .s_last(mrl), .s_user(mru), .s_data(mrd), .s_keep(mrk),
             .rd_clk(tx_clk), .rd_rst(tx_rst),

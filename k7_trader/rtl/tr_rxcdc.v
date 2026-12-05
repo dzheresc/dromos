@@ -83,8 +83,8 @@ module tr_rxcdc #(
     always @(posedge rd_clk or posedge wr_rst)
         if (wr_rst) begin rxq_wrst_s1 <= 1'b1;  rxq_wrst_s2 <= 1'b1; end
         else        begin rxq_wrst_s1 <= 1'b0;  rxq_wrst_s2 <= rxq_wrst_s1; end
-    // not empty, as a register: rpg next vs rxq_wpg_s1 (= rxq_wpg_s2 next)
-    reg         ne = 1'b0;
+    // not empty: the read pointer against the write pointer after its 2 sync flops (no logic between the stages)
+    wire        ne = rpg != rxq_wpg_s2;
     wire [W-1:0] qa = mem[rp[AW-1:0]];
     wire        qfirst = qa[74];
     reg         inf = 1'b0;                   // the output is inside a frame
@@ -119,7 +119,6 @@ module tr_rxcdc #(
     always @(posedge rd_clk) begin
         rxq_wpg_s1 <= wpg;  rxq_wpg_s2 <= rxq_wpg_s1;
         rp <= rp_n;  rpg <= b2g(rp_n);
-        ne <= b2g(rp_n) != rxq_wpg_s1;
         hold_sr <= {hold_sr[HOLD-1:0], rd_rst};
         if (term) inf <= 1'b0; else if (pass) inf <= ~qa[72];
         idle <= (inf & ~ne & ~term) ? idle + 1'b1 : 4'd0;

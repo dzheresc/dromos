@@ -10,9 +10,9 @@ $V/xvlog -sv ${XDEFS:-} ../tb_rxcdc.sv $R/tr_rxcdc.v $R/verilog-ethernet/axis_as
 f=0
 for p in ${PPMS:-150 -150 0}; do
   for s in ${SEEDS:-1 2 3}; do
-    $V/xelab -debug off -generic_top "SEED=$s" -generic_top "PPM=$p" tb_rxcdc -s t_$s > xelab.out 2>&1 || { cat xelab.out; echo "run_rxcdc: FAIL (xelab)"; exit 1; }
+    $V/xelab -debug off -generic_top "SEED=$s" -generic_top "PPM=$p" -generic_top "RDREG=${RDREG:-0}" tb_rxcdc -s t_$s > xelab.out 2>&1 || { cat xelab.out; echo "run_rxcdc: FAIL (xelab)"; exit 1; }
     rc=0; $V/xsim t_$s -R > xsim_${s}_${p}.out 2>&1 || rc=$?
-    grep -E "^(FAIL|LAT|seed)" xsim_${s}_${p}.out | head -8
+    grep -E "^(FAIL|LAT|EMPTY|seed)" xsim_${s}_${p}.out | head -8
     if [ $rc -ne 0 ] || ! grep -q "^PASS rxcdc" xsim_${s}_${p}.out || grep -Eq "^(ERROR|FATAL|Fatal|Error)" xsim_${s}_${p}.out; then f=1; fi
   done
 done

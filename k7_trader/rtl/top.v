@@ -10,7 +10,8 @@
 `default_nettype none
 module top #(
   parameter TRADER_PORT = "A",    // "A" or "B": the SFP cage that carries the trader
-  parameter integer STRAT_CORE = 2 // strategy core: 2 RTL (tr_strat_rtl), 1 HLS, 0 stub (tr_shell HLS_CORE)
+  parameter integer STRAT_CORE = 2, // strategy core: 2 RTL (tr_strat_rtl), 1 HLS, 0 stub (tr_shell HLS_CORE)
+  parameter integer RXCDC_RDREG = 0 // trader_port's RX crossing (tr_rxcdc): 1 registers its output (+6.2 ns; timing fallback)
 ) (
   input  wire       sys_clk,        // 100 MHz board oscillator
   output wire [5:0] led,
@@ -253,7 +254,7 @@ module top #(
 
   wire        rb_valid, rb_last, rb_user;  wire [63:0] rb_data;  wire [7:0] rb_keep;
   wire        ot_valid, ot_ready, ot_last, ot_user;  wire [63:0] ot_data;  wire [7:0] ot_keep;
-  trader_port #(.LOCAL_MAC(TR_MAC), .LOCAL_IP(TR_IP), .HB_PERIOD(156_250_000), .HB_TPA(EX_IP)) port_tr (
+  trader_port #(.LOCAL_MAC(TR_MAC), .LOCAL_IP(TR_IP), .HB_PERIOD(156_250_000), .HB_TPA(EX_IP), .RXCDC_RDREG(RXCDC_RDREG)) port_tr (
     .tx_clk(tx_pcs_clk), .tx_rst(tr_rst), .rx_clk(tr_rx_clk), .rx_rst(tr_rx_rst),
     .xgmii_txd(tr_txd), .xgmii_txc(tr_txc), .xgmii_rxd(tr_rxd), .xgmii_rxc(tr_rxc),
     .rb_valid(rb_valid), .rb_data(rb_data), .rb_keep(rb_keep), .rb_last(rb_last), .rb_user(rb_user),

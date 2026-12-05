@@ -16,7 +16,7 @@
 `timescale 1ps / 1ps
 `default_nettype none
 module tb_rxcdc;
-    parameter int SEED = 1, PPM = 150, NQ = 3000, NC = 20000;
+    parameter int SEED = 1, PPM = 150, NQ = 3000, NC = 20000, RDREG = 0;
     localparam real P = 6206.0;
     localparam real PR = P * (1.0 + PPM * 1e-6), PT = P;
     int unsigned seed = SEED;
@@ -38,7 +38,7 @@ module tb_rxcdc;
     reg wrst = 1, rrst = 1;
     reg sv = 0, sl = 0, su = 0; reg [63:0] sd = 0; reg [7:0] sk = 0;
     wire mv, ml, mu; wire [63:0] md; wire [7:0] mk;
-    tr_rxcdc u_dut (.wr_clk(rclk), .wr_rst(wrst), .s_valid(sv), .s_last(sl), .s_user(su), .s_data(sd), .s_keep(sk),
+    tr_rxcdc #(.RD_REG(RDREG)) u_dut (.wr_clk(rclk), .wr_rst(wrst), .s_valid(sv), .s_last(sl), .s_user(su), .s_data(sd), .s_keep(sk),
         .rd_clk(tclk), .rd_rst(rrst), .m_valid(mv), .m_data(md), .m_keep(mk), .m_last(ml), .m_user(mu));
     wire av, al;
     axis_async_fifo #(.DEPTH(512), .DATA_WIDTH(64), .KEEP_ENABLE(1), .KEEP_WIDTH(8), .LAST_ENABLE(1),
@@ -83,7 +83,7 @@ module tb_rxcdc;
     // ---------------- consumer (tx_clk), reset one cycle longer than rd_rst (as tr_shell) ----------------
     reg rrst_d = 1; always @(posedge tclk) rrst_d <= rrst;
     wire crst = rrst | rrst_d;
-    bit cin = 0; int cid = -1, cb = 0, lastgood = -1, empt = 0, nout = 0, nbad = 0, ngood = 0;
+    bit cin = 0; int maxempt = 0; int cid = -1, cb = 0, lastgood = -1, empt = 0, nout = 0, nbad = 0, ngood = 0;
     bit got_good [int]; bit got_bad [int];
     real lat_new [$], lat_old [$];
     always @(posedge tclk) begin
@@ -111,7 +111,8 @@ module tb_rxcdc;
             end
         end else if (cin) begin
             empt++;
-            if (empt > 8 + 3) fail($sformatf("frame %0d open, %0d empty cycles", cid, empt));
+            if (phase == 1 && empt > maxempt) maxempt = empt;
+            if (empt > 8 + 3 + RDREG) fail($sformatf("frame %0d open, %0d empty cycles", cid, empt));
         end
     end
     // a frame open at a wr_rst assertion is closed within 3 core cycles
@@ -119,7 +120,7 @@ module tb_rxcdc;
     always @(posedge tclk) begin
         if (wrst && since_wrst < 0) since_wrst = 0; else if (since_wrst >= 0) since_wrst++;
         if (!wrst) since_wrst = -1;
-        if (since_wrst > 3 && cin && !crst) begin fail($sformatf("frame %0d still open %0d core cycles into wr_rst", cid, since_wrst)); cin = 0; end
+        if (since_wrst > 3 + RDREG && cin && !crst) begin fail($sformatf("frame %0d still open %0d core cycles into wr_rst", cid, since_wrst)); cin = 0; end
     end
     // old FIFO latency (phase 1)
     bit ain = 0; int aid = 0;
@@ -146,6 +147,7 @@ module tb_rxcdc;
             if (!fbad[i] && !got_good.exists(i)) fail($sformatf("quiet: good frame %0d lost", i));
         end
         stats("new (tr_rxcdc)    first beat written -> out", lat_new);
+        $display("EMPTY quiet phase: at most %0d empty core cycles inside a frame (the timeout closes a frame at 8)", maxempt);
         begin automatic real s = 0; automatic int n = 0; foreach (lat_old[k]) if (k < NQ) begin s += lat_old[k] - t_first[k]; n++; end
               $display("LAT old (axis_async_fifo 512) first beat written -> out: %0d frames, mean %0.3f ns (%0.2f cycles)", n, s/n/1e3, s/n/P); end
         // phase 2
