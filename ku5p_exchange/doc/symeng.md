@@ -105,7 +105,9 @@ The engine today is 12,470 LUT, 11,053 FF, 18 RAMB36 + 3 RAMB18 and 16 URAM. Cha
 - rtl-trp owns tap → ex_tx and ex_tx (per-lane or 2-beat).
 - If a per-lane ex_tx wants per-lane streams out of the tap, the split goes after the tap, on rtl-trp's side. The
   arbiter needs nothing from ex_tx except bo_ready / bm_ready back-pressure.
-- I'll confirm this directly with rtl-trp.
+- Agreed with rtl-trp (07:40): ex_tx keeps the tap's bo_* / bm_* input unchanged and becomes a 2-beat/cycle emitter
+  (section below). The A2 frame then starts at ~49-50 instead of ~48 (per-lane), so p99 ≈ 630-640.
+- Branches: rtl-trp's ex_tx RTL goes on ku5p-symtx, stacked on ku5p-symeng.
 
 ## Verification plan
 
@@ -126,3 +128,70 @@ Model / simcheck / protocol.md updates (items 1-4 above) are needed before HW.
 Open for review: who updates `ku5p_exchange/model` and simcheck (verif?). And is the per-engine `'F'` capacity
 acceptable, or should the slots stay one shared pool? A shared pool would need a cross-engine allocator, and
 allocation would depend on timing, so it could not be bit-exact.
+
+## ex_tx: 2 beats per core cycle (rtl-trp)
+
+### Problem
+ex_tx has one frame emitter. It writes 1 beat per core cycle into the per-lane TX FIFOs, for every lane in turn.
+
+A 1-message OE frame is 90 B, which is 12 beats. With S_IDLE, S_REC and S_GAP added, each frame occupies the
+emitter for 15 cycles.
+
+In the pair case (breakdown_report §8) the trader's A2 waits behind A1 (32-46) and the client's 'E' (47-61). The
+client's 'E' goes to a different lane, but it still holds the shared emitter.
+
+### Options costed
+| | per-lane (or 2 OE) emitters | **2-beat/cycle emitter (chosen)** |
+|---|---|---|
+| ordering | Concurrent frames need new rules: same session, same lane, and older-buffer-first across 2 emitters. MD copies interact with them. | **Unchanged.** It is one serial emitter, so the job order, `sseq` and the epoch beats stay exactly as on main. |
+| assembly | 2 ping-pong OE buffers are not enough to keep 2 emitters busy: needs 3-4, plus ex_tap/ex_tx boundary changes. | Unchanged: 2 OE + 2 MD buffers. |
+| read ports | `ob` / `mb` banks need a second read port per emitter (LUTRAM x2). | Two consecutive beats read 3 consecutive 64-bit message words. That is 3 distinct banks of the 4, one read each, so the read-port count is unchanged. |
+| datapath | the header/beat mux x2, `tx_data` x2, plus a per-lane source mux | The header/beat mux goes to 128 bits. The IPv4 checksum moves into a 1-cycle prep stage, because beat 2 (the checksum) now leaves in cycle 1. |
+| lane path | unchanged | Each lane's TX FIFO (`axis_async_fifo`, core -> lane clock) goes from 64 to 128 bits (keep 16), with an `axis_async_fifo_adapter` that narrows to 64 bits on the lane side. ex_txgate and link_port are unchanged. BRAM: 4 x 4096 x 147 b. Depth could drop to 2048 to keep the BRAM count, since a 40-message frame is 168 beats. |
+| A2 frame start (pair sim timeline, with per-symbol engines) | ~47 (lane 1 free after A1) | **~49-50**: A1 32-39, client 'E' 40-47, A2 48-49 |
+| risk | ordering bugs, which the per-session seq and token order would expose | width conversion (the last-beat keep on the upper half), checksum timing |
+
+### Frame timing (2-beat)
+Per frame: 1 cycle to select the job (S_IDLE), 1 prep cycle (checksum and header registers), ceil(nb/2) body cycles
+(6 for a 1-message frame), and 1 cycle for the record. S_GAP is folded into the record cycle, because the full-flag
+release must still precede the next job selection, and it does.
+
+So a 1-message OE frame takes 9 cycles instead of 15. A 40-message frame takes 87 instead of 171.
+
+The first beat reaches the lane FIFO at the same cycle as today. ex_txgate's 3-beat prefill (0x0010000E) is
+reached 1 core cycle earlier.
+
+However, the downsizer in `axis_async_fifo_adapter` (input wider: the FIFO is placed first, then `axis_adapter`)
+registers its output. That can add 1 lane cycle. The net effect on a single 'A' is about -1..+1 cycle, to be
+measured in tb_p90 before anything else.
+
+The downsizer ends a beat early when the remaining keep is 0 and copies tlast. So a frame with an odd beat count
+must carry keep = 0 in the upper half of its last 128-bit word. A mutant checks this.
+
+### Session seq with frames in flight
+There is still exactly one frame in the emitter at a time, so the session seq is assigned when that frame is chosen
+(S_IDLE, `sseq[s] += count`), as today.
+
+Datagrams are sent in the order their buffers closed (`o_first`). Per session, the seq is therefore gap-free and
+increasing in send order. Cross-symbol reordering, which the user has approved, happens upstream in the arbiter, not
+here.
+
+If per-symbol engines interleave words of the same session, ex_tap closes the datagram at each change of source
+engine or session. That gives more and shorter datagrams, which is legal.
+
+### Interface (to agree with rtl-hls)
+ex_tx keeps ex_tap's input unchanged: `bo_*`, one OE word per cycle, with `bo_dg[16]` marking the first word of a
+datagram, plus `bo_close`. The arbiter feeds ex_tap; ex_tx does not see engines.
+
+If the arbiter can deliver 2 OE words per cycle (both engines), ex_tap's tap rate becomes the next limit. Not
+needed for the pair case: A2 and E1 come 10+ cycles apart.
+
+### Verification
+- tb_txorder (per-session seq order under random traffic and back-pressure): unchanged expectations.
+- tb_ex and tb_model (bit-exact frames).
+- tb_cttx0..5 with the 128 -> 64 adapter in front of the gate.
+- tb_p90 +TWO for the A2 cycle.
+- Mutants:
+  - upper-half keep ignored on a frame with an odd beat count (tb_ex frame compare);
+  - checksum taken a cycle late (tb_ex / tb_model);
+  - REC/GAP fold releasing too late (tb_txorder).
