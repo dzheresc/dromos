@@ -174,6 +174,75 @@ int main(int argc, char** argv) {
   std::printf("\nchecks (violations are printed as found)\n");
   for (auto& f : files) check_log_seq(f);
 
+  // ================= OE response order (protocol.md "Order entry: exchange -> client") =================
+  // Responses to different symbols may interleave on one session; per token and per symbol the order must hold.
+  // Streams: the exchange's OE-out copies per destination peer (send order = session seq order), and each trader /
+  // client log's OE-in records (receive order). Per stream:
+  //  "OE token order": per token, the first response is 'A' / 'J' (to an 'O') or 'C' 'U' / 'J' (to an 'X'); 'E' and
+  //    'C' 'I'/'K' only after the token's 'A' (an 'A' arriving while the token is open = it came after its 'E'; a
+  //    token whose first record is an 'E' / 'C' is taken as opened before the log started); nothing after its final
+  //    ('J', 'C', 'E' with leaves 0) until a new first response (a token reused, e.g. the K7 after a shell reset);
+  //    'E' leaves strictly decreasing.
+  //  "OE symbol order": per symbol, the tokens of first responses ('A' / 'J' / 'C' 'U') increase (the session's
+  //    inputs are answered in input order per symbol; a drop of more than 1024 below the stream's previous first
+  //    response = a token restart, e.g. the K7 after a shell reset, starts afresh), and on
+  //    the exchange stream the 'E' match ids increase (reset at a CLEAR).
+  // Not checkable from logs: a resting-order 'E' (liquidity 'A', caused by another session's input) overtaking the
+  // same session's own later 'A' on that symbol; tb_model covers it against the golden model.
+  {
+    struct TokSt { int st = 0; uint32_t leaves = 0; bool no_a = false; };  // st 0 none, 1 open, 2 final; no_a: opened by an 'E'/'C'
+    struct Stream { std::map<uint32_t, TokSt> tok; std::map<uint16_t, uint32_t> last_first, last_match; uint32_t last_any = 0; };
+    auto feed = [&](Stream& S, const tp::Msg& m, const char* where, bool exch) {
+      uint16_t sym; uint32_t token; std::memcpy(&sym, m.raw + 4, 2); std::memcpy(&token, m.raw + 8, 4);
+      const char t = char(m.type);
+      const bool cu = t == tp::kCanceled && m.canceled.reason == 'U';
+      const bool firstr = t == tp::kAccepted || t == tp::kRejected || cu;
+      if (t == tp::kCanceled && m.canceled.reason == 'V') return;  // the K7 shell's synthetic cancel, not the exchange's
+      TokSt& k = S.tok[token];
+      if (firstr) {
+        if (k.st == 1 || k.no_a) V.add("OE token order", "%s: token %u: '%c' after its %s", where, token, t, k.no_a ? "'E' / 'C' (its first response came later)" : "first response, while open");
+        k.no_a = false;
+        k.st = t == tp::kAccepted ? 1 : 2;
+        if (t == tp::kAccepted) k.leaves = m.accepted.qty;
+        if (uint64_t(token) + 1024 < S.last_any) S.last_first.clear();  // tokens restarted (K7 shell reset): new life
+        S.last_any = token;
+        auto it = S.last_first.find(sym);
+        if (it != S.last_first.end() && token <= it->second)
+          V.add("OE symbol order", "%s: sym %u: first response for token %u after token %u", where, sym, token, it->second);
+        S.last_first[sym] = token;
+      } else if (t == tp::kExecuted || t == tp::kCanceled) {
+        if (k.st == 0) { k.st = 1; k.leaves = ~0u; k.no_a = true; }  // first seen mid-life (the log started after its 'A'): open
+        else if (k.st != 1) { V.add("OE token order", "%s: token %u: '%c' after its final response", where, token, t); return; }
+        if (t == tp::kExecuted) {
+          const auto& e = m.executed;
+          if (e.leaves >= k.leaves) V.add("OE token order", "%s: token %u: 'E' leaves %u not below %u", where, token, e.leaves, k.leaves);
+          k.leaves = e.leaves;
+          if (e.leaves == 0) k.st = 2;
+          if (exch) {
+            auto it = S.last_match.find(sym);
+            if (it != S.last_match.end() && e.match_id <= it->second)
+              V.add("OE symbol order", "%s: sym %u: 'E' match %u after match %u", where, sym, e.match_id, it->second);
+            S.last_match[sym] = e.match_id;
+          }
+        } else k.st = 2;
+      }
+    };
+    for (auto& f : files) {
+      if (f.comp == tp::kCompExchange) {
+        std::map<uint64_t, Stream> peers;
+        for (auto& r : f.recs) {
+          if (r.kind == tp::kLogState && r.code == 1) for (auto& kv : peers) kv.second.last_match.clear();  // CLEAR: new epoch
+          if (r.kind != tp::kLogOeOut) continue;
+          char where[64]; std::snprintf(where, sizeof where, "exchange to %u", r.peer_port);
+          feed(peers[uint64_t(r.peer_ip) << 16 | r.peer_port], msg_of(r), where, true);
+        }
+      } else if (f.comp == tp::kCompTrader || f.comp == tp::kCompClient) {
+        Stream S;
+        for (auto& r : f.recs) if (r.kind == tp::kLogOeIn) feed(S, msg_of(r), f.path.c_str(), false);
+      }
+    }
+  }
+
   // ================= exchange =================
   struct XFill { uint32_t ref, match, qty, price; uint8_t side; uint16_t sym; };
   std::vector<XFill> ex_to_trader;
@@ -587,7 +656,7 @@ int main(int argc, char** argv) {
                           "exchange MD seq", "exchange MD vs L3 replay", "exchange CLEAR", "OE responses complete",
                           "client L3 check", "client timeouts", "client cleanup", "socket drops", "log records lost",
                           "exchange transport drop", "trader transport drop", "trader order", "trader rate",
-                          "test faults injected",
+                          "test faults injected", "OE token order", "OE symbol order",
                           "mixed components"};
   for (auto c : checks) {
     auto it = V.count.find(c);

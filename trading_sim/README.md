@@ -130,6 +130,20 @@ triggers on `--t2t-scale` != 1, which a run with the KU5P exchange and trsim doe
 
 Each file's component is identified from its records.
 
+**OE response order** (protocol.md "Order entry: exchange -> client", 2026-12-05): responses for different symbols
+may interleave on one session; per token and per symbol the order must hold. On every stream (the exchange's OE-out
+per destination, each trader / client log's OE-in):
+- "OE token order": a token's first response is 'A' / 'J' (or 'C' 'U' / 'J' to a cancel); its 'E' and 'C' 'I'/'K' come
+  after its 'A'; nothing after its final until the token is reused; 'E' leaves fall. A token first seen through an
+  'E' / 'C' is taken as opened before the log started (an 'A' for it later is flagged).
+- "OE symbol order": per symbol, first-response tokens increase (a drop of more than 1024 = a token restart, e.g. the
+  K7 after a shell reset); on the exchange stream 'E' match ids increase (reset at a CLEAR).
+- Not visible in the logs: a resting-order 'E' caused by another session's input overtaking the session's own later
+  'A' on the same symbol; tb_model checks the full per-symbol order against the golden model.
+- The exchange summary's "OE in -> first response" pairs an input with the next output datagram to that peer, so with
+  cross-symbol reorder it can pair with another symbol's response (a metric, not a check); the trader's order -> first
+  response pairs by token.
+
 **Summary:**
 - exchange: OE datagrams in, fills, MD messages and `'Q'`s, CLEARs, the last stats record, rejects by
   reason, and the latency from OE datagram in to the first response datagram out;
@@ -206,7 +220,7 @@ violation. A third order decided inside 38.330 ms, also 11 ns after the boundary
 and 1 of 23047, 53096 and 115474 orders have a span that crosses a ms edge.
 
 `test/test_simcheck.sh SIMCHECK LOGDIR [TRADER_PORT]` takes a clean run's logs. It applies one corruption
-at a time with `test/mutate.py`, one per check (all 21 checks), and requires exit 1 with that check
+at a time with `test/mutate.py`, one per check (all 24 checks), and requires exit 1 with that check
 flagged. The clean logs must exit 0. The corruptions:
 - a duplicated fill, and a missing fill;
 - a lost MD `'A'`, a crossed `'Q'`, and an MD seq jump;
@@ -216,7 +230,10 @@ flagged. The clean logs must exit 0. The corruptions:
 - client L3, timeout and cleanup records, and a client socket drop;
 - an exchange transport drop;
 - a DAY trader order;
-- a dropped log record, and an exchange record spliced into the trader log.
+- a dropped log record, and an exchange record spliced into the trader log;
+- OE response order (one mutant per rule): a trader 'E' before its 'A', a response after the final one, an 'E' whose
+  leaves don't fall (OE token order); a same-symbol 'A' moved ahead of the earlier one, two same-symbol match ids
+  swapped (OE symbol order). A trader 'A' moved ahead of an earlier one on ANOTHER symbol must pass (allowed reorder).
 
 `test/test_layout.py` builds logs by hand in the FPGA/spec record layouts:
 - trader 0x10 fired: `peer_ip` = fv, `peer_port` = side << 8 | symbol;

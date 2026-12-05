@@ -95,8 +95,14 @@ every copy). ARP/ping/UDP-echo port 7 keep working on all ports as in ku5p_10g /
   `'E'` to the aggressor (`'R'`); then the aggressor's `'C'` `'I'` if any. `'A'`, `'E'` and `'C'` `'I'`/`'K'`
   go to the session that entered that order; a `'C'` `'U'` and every `'J'` go to the session that
   sent the message being answered (for a cancel from another session of the same user, the original
-  session gets nothing). Order is guaranteed **per session**; there is no ordering between
-  different sessions, or between OE and MD.
+  session gets nothing). Order is guaranteed **per symbol and per token** on a session: responses
+  for one symbol leave in the order the exchange processed that symbol's inputs, and a token's own
+  responses keep the order above (`'A'`/`'J'` first, then its `'E'`s, then its final `'C'`). Responses
+  for **different symbols may interleave in any order** on one session (user decision 2026-12-05:
+  per-symbol match engines / per-lane TX may answer them independently). The session's datagram `seq`
+  is still contiguous: it is assigned at send. There is no ordering between different sessions, or
+  between OE and MD. MD stays in MD `seq` order per lane, with each symbol's book updates in order.
+  simcheck checks this ("OE token order", "OE symbol order"); tb_model compares per port and symbol.
 
 ### `'A'` Accepted
 | off | size | field |
