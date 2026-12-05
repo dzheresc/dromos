@@ -3,8 +3,8 @@
 // eo / em / el ports (formats unchanged). All paths are unregistered: when one engine has output, its words reach the
 // tap in the same cycle (0 added cycles, doc S3).
 //
-// OE (review-am B1): an engine is kept only while its head word is valid. When the current engine has no word, any
-// other engine's word goes (a per-word switch). When both are ready, the arbiter alternates at each engine's `last`.
+// OE (review-am B1): per word. When only one engine has a word, it goes; when both have one, they alternate word by
+// word (round-robin; a hold until `last` let a long sweep run keep A2 waiting, tb_p90 sweep6).
 // Each engine's own order is kept; the tap closes datagrams on session changes / idle cycles as before.
 // MD: an engine is switched only at `last` (an MD event stays contiguous with its 'Q' last).
 // CLEAR (engine words tagged: oe [278], md [259]) and snapshot (md [257]), kept exactly as protocol.md:
@@ -98,8 +98,14 @@ module ex_earb #(
     end
     always @(posedge clk) begin
         if (eo_v & eo_r & ~(NENG > 1 && oall)) begin
-            // alternate at `last` (the other engine first if it has a word); keep the engine otherwise
-            ocur <= (eo_d[260] && NENG > 1) ? osel + 1'b1 : osel;
+`ifdef MUT_EARB_STICKY
+            ocur <= (eo_d[260] && NENG > 1) ? osel + 1'b1 : osel;   // mutant: sticky until `last` (the first RTL)
+`else
+            // per-word round-robin: after each word the other engine goes first if it has one (review-am's bound:
+            // a sticky hold let engine 0's 13-word sweep run, under ex_tx back-pressure, hold A2 for 11 transfers,
+            // tb_p90 sweep6)
+            ocur <= osel + 1'b1;
+`endif
             orun <= ~eo_d[260];
         end
         if (rst) begin ocur <= 0; orun <= 1'b0; end

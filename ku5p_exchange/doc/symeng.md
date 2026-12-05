@@ -35,12 +35,14 @@ match_engine e: oe_out / md_out / log_out -> ex_earb -> ex_tap (eo / em / el por
   - **Back-pressure:** the tap accepts an input only when its target FIFO(s) have room. A full E0 FIFO can block E1
     (head of line); with 32 entries this happens only under overload, as today's single input FIFO does.
 - **ex_earb (output arbiter), one per stream:**
-  - **OE (review-am B1):** switch at any word boundary where the current engine has no word ready. Stay on an engine
-    only while its head is valid; when both are valid, alternate at each engine's `last`. Each engine's own word
-    order is kept.
-    - Why not switch at `last`: order 1's E0 output runs A1 (29, last = 0), the client 'E' (36), then the trader 'E'
-      (51, last). Switching only at `last` would hold A2 (E1, ready at 43..45) until ~52, after the trader's E1, and
-      the overtake would never happen.
+  - **OE (review-am B1):** per word. When only one engine has a word, it goes. When both have one, they alternate
+    word by word (round-robin). Each engine's own order is kept.
+    - Why not hold until `last`: order 1's E0 output runs A1 (29, last = 0), the client 'E' (36), then the trader 'E'
+      (51, last). Holding would keep A2 (E1, ready at 43..45) until ~52, after the trader's E1.
+    - Why not "sticky while the head is valid" (the first RTL, 49a4fe9): under ex_tx back-pressure an engine's head
+      stays valid for a whole run. In tb_p90 sweep6, order 1 sweeps 6 resting orders (a 13-word OE run), and A2 waited
+      11 transfers (168 cycles), aux 213, the same as one engine. With round-robin A2 aux is 48; the measured hold is
+      1 transfer (review-am's bound ≤ 4; asserted in tb_p90 and tb_earb). Mutant MUT_EARB_STICKY restores the hold.
     - What changes downstream: only the packing. The tap closes a datagram on a session change or an idle cycle, and
       the per-session seq stays gap-free in send order.
   - **MD:** switch only at `last`. An event stays contiguous with its `'Q'` last, and an event's datagram packing is
@@ -122,8 +124,13 @@ Basis:
 - **Cycles:** 6.4 ns core cycles from order 1's lane-1 MAC RX first beat, as in breakdown_report §8's tb_p90 +TWO
   +TRACE (sim): orders 14 cycles apart, A1 frame 32..46.
 - **A2 aux:** frame start + 7 − 14 cycles, §8's definition.
-- **RTT:** the bd scale of §11 (HW, GOAL run). Pair-class RTT = 813 (p99 today) − 6.4 ns × (70 − A2 aux). All-orders
-  p99 = max(pair class, single class ~608).
+- **RTT:** the bd scale of §11 (HW, GOAL run on 0x00100012). Pair-class RTT = 813 (p99 today) − 6.4 ns × (63 − A2 aux).
+  63 is A2's aux on current main in tb_p90 (NENG = 1). §8's 70 was measured on older images; the first version of
+  this table used it and was 45 ns too optimistic. All-orders p99 = max(pair class, single class ~608).
+- **Measured (49a4fe9, tb_p90, NENG = 2, today's 1-beat ex_tx):** A2 aux **48**; A1 32, E1 78, E2 107 in send order;
+  single 'A' unchanged at 243.2 ns / aux 32.
+- The table rows below are the §8 cycle reasoning (A1 frame 32..46). The measured A2 frame starts at 55 on the 1-beat
+  ex_tx, not 62: the client's 'E' frame went ahead of A2's on lane 2 earlier.
 
 | step | base (main) | E0/E1 + today's 1-beat ex_tx | E0/E1 + rtl-trp's 2-beat ex_tx | E0/E1 + per-lane ex_tx (not chosen) |
 |---|---|---|---|---|
@@ -131,9 +138,9 @@ Basis:
 | A2 leaves its engine (ME_FAST +3) | 61 | 43 | 43 | 43 |
 | A2 word passes the tap | 61 (after E1 at 51) | 43 (**before** the trader's E1 at 51, B1) | 43 | 43 |
 | A2 frame start, lane 1 | 77 (behind E1's frame) | 62 (shared serializer: client 'E' 47..61) | **~50..51** (A1 32..40, client 'E' 41..49) | ~47 (lane 1 free after A1) |
-| A2 aux (cycles) | 70 | ~55 | **~43..44** | ~40 |
-| pair-class RTT p99 (ns, bd) | 813 | ~717 | **~640..646** | ~621 |
-| all-orders p99 (ns, bd) | 800 | ~717 | **~640..646** | ~621 |
+| A2 aux (cycles) | 70 (§8) / **63 measured on main** | ~55 / **48 measured** | ~41..42 (≈ 1-beat − 7) | ~40 |
+| pair-class RTT p99 (ns, bd; 813 − 6.4 × (63 − aux)) | 813 | **~717** (measured aux) | **~670..677** | ~662 |
+| all-orders p99 (ns, bd) | 800 | ~717 | **~670..677** | ~662 |
 
 - The trader's E1 (E0, 51) then follows A2 on lane 1, which the user rule allows.
 - **p50:** unchanged, because ex_disp and ex_earb add 0 cycles on the single path (S3). It is gated in tb_p90:
@@ -151,7 +158,8 @@ Basis:
 - If a per-lane ex_tx wants per-lane streams out of the tap, the split goes after the tap, on rtl-trp's side. The
   arbiter needs nothing from ex_tx except bo_ready / bm_ready back-pressure.
 - Agreed with rtl-trp (07:40): ex_tx keeps the tap's bo_* / bm_* input unchanged and becomes a 2-beat/cycle emitter
-  (section below). The A2 frame then starts at ~50-51 instead of ~47 (per-lane), so p99 ≈ 640-646 (table above).
+  (section below). The A2 frame then starts at ~50-51 instead of ~47 (per-lane), so p99 ≈ 670-677 (table above,
+  basis corrected to main's measured A2 aux 63).
 - Branches: rtl-trp's ex_tx RTL goes on ku5p-symtx, stacked on ku5p-symeng.
 
 ## Verification plan
@@ -169,6 +177,8 @@ Basis:
    - Single 'A' 243.2 ns / aux 32 or better (S3).
 5. **Mutants:**
    - MUT_EARB_LAST: the OE arbiter switches only at `last`. It must FAIL the B1 check.
+   - MUT_EARB_STICKY: the OE arbiter stays on an engine while its head is valid. It must FAIL the sweep6 A2 bound
+     and the hold bound.
    - Dispatch by the wrong symbol bit.
    - No CLEAR / snapshot merge.
    - No epoch barrier, or two epoch beats.

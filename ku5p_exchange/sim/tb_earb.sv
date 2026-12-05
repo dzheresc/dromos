@@ -126,6 +126,14 @@ module tb_earb;
     // ---------------- checks ----------------
     int err = 0, no = 0, nm = 0, nl = 0, nep_o = 0, nep_m = 0, nclr_l = 0, nsn = 0, nidle = 0;
     task automatic fail(string s); begin if (err < 20) $display("FAIL %s (t %0t)", s, $time); err++; end endtask
+    // sticky hold (review-am): transfers of the other engine while an engine's untagged OE head waits; bound 4
+    int ohold [2] = '{0, 0}, ohold_max = 0;
+    always @(posedge clk) if (!rst) for (int e = 0; e < 2; e++) begin
+        if (o_v[e] && !o_d[280*e + 278] && !o_d[280*e + 261] && !o_r[e]) begin
+            if (eo_v && eo_r) ohold[e]++;
+            if (ohold[e] > ohold_max) ohold_max = ohold[e];
+        end else ohold[e] = 0;
+    end
     // OE
     bit o_in_clr = 0;  int o_last_key = -1;
     always @(posedge clk) if (!rst) begin
@@ -235,6 +243,8 @@ module tb_earb;
         for (int e = 0; e < 2; e++) if (oe_x[e].size() || md_x[e].size() || lg_x[e].size())
             fail($sformatf("engine %0d: %0d OE / %0d MD / %0d log words never came out", e, oe_x[e].size(), md_x[e].size(), lg_x[e].size()));
         if (nep_o != nclr || nep_m != nclr || nclr_l != nclr) fail($sformatf("%0d CLEARs: %0d OE / %0d MD epoch beats, %0d CLEAR-done", nclr, nep_o, nep_m, nclr_l));
+        if (ohold_max > 4) fail($sformatf("sticky hold %0d > 4 transfers (review-am)", ohold_max));
+        $display("OE sticky hold max %0d transfers (bound 4)", ohold_max);
         if (nsn != nsnap) fail($sformatf("%0d snapshots, %0d snapshot runs out", nsnap, nsn));
         $display("seed %0d: OE %0d, MD %0d, log %0d words out; %0d CLEARs, %0d snapshots; errors %0d", SEED, no, nm, nl, nclr, nsnap, err);
         if (err == 0) $display("PASS earb (TEST PASSED)"); else $display("FAIL earb (TEST FAILED)");
