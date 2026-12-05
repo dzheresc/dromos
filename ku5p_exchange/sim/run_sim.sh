@@ -19,6 +19,7 @@
 #             one random stream; MODE 0 readers always ready (sequences equal, new <= base, held entries only after
 #             a good last beat), MODE 1 one shared random reader. (MODE 2, a slow reader with drops, is not equal by
 #             design: the earlier release frees buffer room earlier.)
+#   tb_txw    ex_txw (128-bit lane TX crossing + half-select): 3000 frames at +200 ppm, every beat / keep / tlast exact
 #   tb_cut    cut-through RX: bad FCS, truncated / abandoned frames, /E/, valid gaps (verif A1/A2/A8)
 #   tb_mergeq ex_merge against the c29443f merge (sim/ex_merge_base.v) on one random stream (verif A6)
 #   tb_ex     ex_core + the HLS match_engine RTL + real MACs per lane (see the TB header)
@@ -43,7 +44,7 @@ judge() {  # judge <xsim log> <xsim exit code> <pass regex> <fail regex> <name>
 }
 R=../rtl; E=../rtl/verilog-ethernet; H=../hls/match_engine/work/hls/impl/ip/hdl/verilog
 f=0
-for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_front tb_rxfull tb_exsbs0 tb_exsbs1 tb_cut tb_rxrst tb_rr tb_rrfull tb_rrraw tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_cttx4 tb_cttx5 tb_ex tb_model}; do
+for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_front tb_rxfull tb_exsbs0 tb_exsbs1 tb_cut tb_rxrst tb_rr tb_rrfull tb_rrraw tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_cttx4 tb_cttx5 tb_txw tb_ex tb_model}; do
   echo "== $tb"
   DEFS="${XDEFS:-}"; XA=""; XE=""; src=$tb   # XDEFS: extra defines for every bench (mutants)
   case $tb in
@@ -58,6 +59,7 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_fro
     tb_logrst) SRC="tb_logrst.sv $R/ex_log.v $R/ex_lfifo.v $V/../data/verilog/src/glbl.v" ;;
     tb_txorder) SRC="tb_txorder.sv $R/ex_tx.v" ;;
     tb_rxwd) SRC="tb_rxwd.sv $R/rx_lock_wd.v" ;;
+    tb_txw)  SRC="tb_txw.sv $R/ex_txw.v $E/axis_async_fifo.v" ;;
     tb_logdma) SRC="tb_logdma.sv $R/ex_log.v $R/ex_logdma.v $R/ex_lfifo.v $V/../data/verilog/src/glbl.v" ;;
     tb_front) SRC="tb_front.sv $R/ex_rx.v $R/ex_merge.v" ;;
     tb_rxfull) SRC="tb_rxfull.sv $R/ex_rx.v" ;;
