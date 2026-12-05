@@ -69,6 +69,18 @@ module ex_tx (
     // byte 3. MD word 0: bits 1 and 5, bytes 2-3 and 6-7.
     localparam [63:0] OB0_MASK = ~64'h00000000_FF000030;
     localparam [63:0] MB0_MASK = ~64'hFFFF0000_FFFF0022;
+    // (protocol.md "Message layout constraints" relies on this; simulation flags any word that has a masked bit set,
+    // which would otherwise be corrupted on the wire without a trace)
+`ifndef SYNTHESIS
+    always @(posedge clk) begin
+        if (!rst && bo_valid && bo_ready && !bo_data[261] && |(bo_data[63:0] & ~OB0_MASK))
+            $display("ERROR ex_tx: OE word 0 '%c' has bits %h set that ex_tx stores as 0 (protocol.md: message layout constraints)",
+                     bo_data[7:0], bo_data[63:0] & ~OB0_MASK);
+        if (!rst && bm_valid && bm_ready && !bm_data[258] && |(bm_data[63:0] & ~MB0_MASK))
+            $display("ERROR ex_tx: MD word 0 '%c' has bits %h set that ex_tx stores as 0 (protocol.md: message layout constraints)",
+                     bm_data[7:0], bm_data[63:0] & ~MB0_MASK);
+    end
+`endif
     // message m of buffer b, 64-bit word j: bank j, address 40b + m
     reg [63:0] ob [0:3][0:79];
     reg [63:0] mb [0:3][0:79];
@@ -280,6 +292,7 @@ module ex_tx (
     wire [7:0] kb  = f_b - 8'd8;                            // word index of wk0 (8-bit wrap: f_b < 8 is out of range)
     wire       kh  = kb[1];
     wire [7:0] kn  = {f_n, 2'b00};
+    // (8-bit wrap: f_b = 6 -> kb + 2 = word 0, valid; do not widen these)
     wire       kv0 = kb < kn, kv1 = (kb + 8'd1) < kn, kv2 = (kb + 8'd2) < kn;
     wire [5:0] q1  = kb[7:2];                               // row of words kb, kb + 1 (banks 1-3)
     wire [5:0] q0  = kb[7:2] + {5'd0, kh};                  // row of bank 0's word (6-bit wrap: f_b = 6 reads row 0)

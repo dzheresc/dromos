@@ -248,6 +248,15 @@ cumulative executed qty reaches its qty. `'X'` is for cancels; in v1 there is no
 | 20 | 4 | total qty at best ask |
 | 24 | 8 | ts |
 
+### Message layout constraints (KU5P ex_tx relies on them)
+
+The exchange's TX path (`ex_tx`, since 0x00100015) stores a message's first 8 bytes with some bits forced to 0, so
+synthesis can prune them. Every message type must keep them 0, or its frames are silently corrupted on the wire (a
+simulation check in `ex_tx` reports a violation):
+- OE responses (`'A' 'E' 'C' 'J'`): type code bits 4-5 = 0 (type codes `0x40`-`0x4F`; a new OE type `>= 0x50` would
+  break this), and byte 3 (reserved) = 0;
+- MD messages (`'A' 'E' 'X' 'Q'`): type code bits 1 and 5 = 0, and bytes 2-3 and 6-7 (reserved) = 0.
+
 ## Matching rules (exchange)
 - One book per symbol, **price-time priority**. A buy matches asks priced ≤ its limit, best price
   first, oldest first within a price; a sell matches bids ≥ its limit. Every fill is at the resting
