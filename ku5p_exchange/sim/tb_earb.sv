@@ -129,7 +129,7 @@ module tb_earb;
     // sticky hold (review-am): transfers of the other engine while an engine's untagged OE head waits; bound 4
     int ohold [2] = '{0, 0}, ohold_max = 0;
     always @(posedge clk) if (!rst) for (int e = 0; e < 2; e++) begin
-        if (o_v[e] && !o_d[280*e + 278] && !o_d[280*e + 261] && !o_r[e]) begin
+        if (o_v[e] && !o_d[280*e + 261] && !o_r[e]) begin
             if (eo_v && eo_r) ohold[e]++;
             if (ohold[e] > ohold_max) ohold_max = ohold[e];
         end else ohold[e] = 0;
@@ -138,7 +138,7 @@ module tb_earb;
     bit o_in_clr = 0;  int o_last_key = -1;
     always @(posedge clk) if (!rst) begin
         // B1: never idle while an engine offers an untagged OE word (and no CLEAR merge is pending on both)
-        if (!eo_v && ((o_v[0] && !o_d[278] && !o_d[261]) || (o_v[1] && !o_d[558] && !o_d[541]))) begin
+        if (!eo_v && ((o_v[0] && !o_d[261]) || (o_v[1] && !o_d[541]))) begin
             nidle++;  fail("OE arbiter idle while an engine offers an untagged word (B1)");
         end
         if (eo_v && eo_r) begin
@@ -156,12 +156,7 @@ module tb_earb;
                 if (e > 1 || oe_x[e].size() == 0) begin fail($sformatf("OE word from engine %0d unexpected", e)); end
                 else begin
                     x = oe_x[e].pop_front();
-                    if (x[278]) begin                        // CLEAR word: last cleared, keys ascending
-                        if (w[260]) fail("OE CLEAR word with last");
-                        x[260] = 0;
-                        if (int'(w[47:32]) < o_last_key) fail($sformatf("OE CLEAR sym %0d after %0d", w[47:32], o_last_key));
-                        o_last_key = w[47:32];  o_in_clr = 1;
-                    end else if (o_in_clr) fail("untagged OE word inside a CLEAR merge");
+                    // CLEAR 'C' 'K' words pass like any OE word (per engine in order; checked below)
                     if (w !== x) fail($sformatf("OE engine %0d word seq %0d out, want seq %0d", e, w[127:96], x[127:96]));
                 end
             end

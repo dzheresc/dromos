@@ -254,9 +254,9 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
 #pragma HLS INTERFACE mode=ap_ctrl_none port=return
 #endif
 #pragma HLS INTERFACE mode=axis port=in
-#pragma HLS INTERFACE mode=axis port=oe_out
-#pragma HLS INTERFACE mode=axis port=md_out
-#pragma HLS INTERFACE mode=axis port=log_out
+#pragma HLS INTERFACE mode=axis register_mode=both port=oe_out   // register_mode: see me_types.h (symeng)
+#pragma HLS INTERFACE mode=axis register_mode=both port=md_out
+#pragma HLS INTERFACE mode=axis register_mode=both port=log_out
 #pragma HLS INTERFACE mode=ap_none port=now_ns
 #pragma HLS BIND_STORAGE variable=lvl_mem type=ram_2p impl=uram
 #pragma HLS BIND_STORAGE variable=ord_mem type=ram_2p impl=uram

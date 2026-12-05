@@ -81,26 +81,50 @@ match_engine e: oe_out / md_out / log_out -> ex_earb -> ex_tap (eo / em / el por
 
 ## CLEAR, snapshot, epoch (kept bit-exact on the wire)
 
-- **Merge rule.** Engines tag their CLEAR outputs (oe [278], md [259]: the OE `'C' 'K'`, the MD `'X'` / `'Q'`). The
-  snapshot `'Q'`s are tagged by their snapshot bit.
+- **OE: epoch barrier only.** The CLEAR's OE `'C' 'K'` words (tagged [278], informational) pass like any OE word,
+  in each engine's own order: per symbol, bids then asks, best first. OE for different symbols may interleave (user
+  rule), so they are identical to N = 1 per (session, symbol).
+  - S2's OE key merge (by symbol) was built first and deadlocked with live traffic on the real engines (tb_clr):
+    - E0's MD `'Q'` (key (Q, sym 0)) waited, correctly, for E1's remaining MD `'X'`s (key (X, sym 1));
+    - E1 could not emit them: its HLS was blocked writing an OE `'C'`, which waited in the OE merge for a head
+      from E0;
+    - E0 had none: its OE epoch beat only comes after its MD `'Q'`s.
+  - The engine writes OE and MD alternately, so two key merges on two streams can wait on each other. Mutant
+    MUT_EARB_OEMERGE restores the OE merge; tb_clr then never completes the CLEAR.
+- **MD merge rule.** Engines tag their CLEAR MD words (md [259]: `'X'`, `'Q'`); snapshot `'Q'`s are tagged by their
+  snapshot bit.
   - Untagged heads pass as usual. A tagged head waits until every engine's head is tagged, or is its epoch beat
     (CLEAR), or until every engine has a snapshot head.
   - The merge then emits the smallest key among the heads. Each engine's tagged words are already in key order, so
     this is a merge of sorted streams.
   - An engine with no orders has only its epoch beat, which counts as the highest key.
-- **Keys (S2):**
-  - **OE `'C' 'K'`:** sym, then the engine's own order. Each engine walks its books bids then asks per symbol, so
-    this reproduces today's book order b = sym × 2 + side.
-  - **MD:** (`'X'` before `'Q'`, sym). That gives `X…X` in symbol order, then `Q Q` in symbol order, never interleaved
-    per symbol.
+- **MD keys (S2):**
+  - **CLEAR:** (`'X'` before `'Q'`, sym). That gives `X…X` in symbol order, then `Q Q` in symbol order, never
+    interleaved per symbol.
   - **Snapshot:** sym, so the N engines' `'Q'`s form **one** datagram of NSYM `'Q'`s in symbol order.
-- **`last` (S2):** the arbiter clears `last` on every merged word except the final one, for CLEAR (OE and MD) and for
-  the snapshot. An engine's run ends at its epoch beat (CLEAR) or at its word with `last` (snapshot).
+- **`last` (S2):** the arbiter clears `last` on every merged MD word except the final one, for CLEAR and for the
+  snapshot. An engine's run ends at its epoch beat (CLEAR) or at its word with `last` (snapshot).
 - **Epoch barrier (S2).** Exactly **one** OE epoch beat and **one** MD epoch beat go on, only when every engine
   presents its own; the other engines' beats are dropped.
-  - Each engine's CLEAR-done state record (0x20 code 1) is held until then.
-  - Only one record goes on, with the summed cancel count, because simcheck checks that the L3 book is empty at that
-    record.
+  - Each engine's CLEAR-done state record (0x20 code 1) is held until both epoch beats have gone.
+  - Exactly one CLEAR-done record goes on per CLEAR, with the summed cancel count. simcheck counts it as the epoch
+    change and checks that the L3 book is empty at it.
+- **Verified with live traffic on the real engines** (tb_clr + clr_compare.py; run_clr.sh): the same input
+  stream through NENG = 1 and NENG = 2 gives
+  - snapshot datagrams byte-identical;
+  - the CLEAR's MD datagrams byte-identical (refs mapped by token, ts masked);
+  - OE `'C' 'K'` identical per (session, symbol);
+  - per-symbol MD equal up to a ref / match-id bijection;
+  - one CLEAR-done record and one epoch beat per stream.
+
+  Mutants FAIL: MUT_EARB_NOMERGE (2 / 2 / 2), MUT_EARB_NOLASTCLR (snapshot split 3 + 1), MUT_EARB_OEMERGE
+  (deadlock).
+- **Deadlock freedom relies on the engine's output register slices (review-am S1).** ex_earb holds an engine's
+  CLEAR-done log record (written before its epoch beats) until both epoch beats have gone, and its OE epoch beat
+  until every engine presents its own (the engine writes its MD epoch beat after it). Both only work because the
+  AXI-Stream outputs have register_mode=both, now explicit on the pragmas (match_engine.cpp, comment in me_types.h;
+  the repackaged IP HDL is byte-identical: it was the default). An engine without an output skid would deadlock
+  here; tb_earb's 0-deep stub writer shows it.
 - **Engine state.** Each engine resets its own match id, free list and high-water mark. The session table stays in
   ex_merge, as today.
 - **Book full (nit).** EV_BOOK_FULL and its `full_logged` latch are per engine. Each engine logs its own first `'F'`

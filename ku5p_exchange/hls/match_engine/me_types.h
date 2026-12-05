@@ -78,3 +78,11 @@ inline void setf(msg_t& m, ap_uint<8 * N> v) { m.range(8 * OFF + 8 * N - 1, 8 * 
 void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
                   hls::stream<md_word>& md_out, hls::stream<log_word>& log_out,
                   ap_uint<64> now_ns);
+
+// ---- (at the end of the file, so no line number above moves: HLS names signals by source line) ----
+// The three outputs are AXI-Stream with register_mode=both (the HLS default, stated explicitly on the pragmas in
+// match_engine.cpp; doc/symeng.md "CLEAR"). With per-symbol engines ex_earb holds an engine's CLEAR-done log record
+// until both epoch beats have gone, and its OE epoch beat until every engine presents its own. That is deadlock-free
+// only because these output register slices absorb the engine's next writes (the epoch beats after the log record,
+// the MD epoch beat after the OE one): without them (register_mode off, or an RTL engine with no output skid) the
+// barrier would wait on the engine and the engine on the barrier (tb_earb's 0-deep stub case shows it).
