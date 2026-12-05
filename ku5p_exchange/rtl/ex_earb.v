@@ -8,9 +8,11 @@
 // Each engine's own order is kept; the tap closes datagrams on session changes / idle cycles as before.
 // MD: an engine is switched only at `last` (an MD event stays contiguous with its 'Q' last).
 // CLEAR (engine words tagged: oe [278], md [259]) and snapshot (md [257]), kept exactly as protocol.md:
-//   - a tagged head waits until every engine's head is tagged (CLEAR word, or its epoch beat);
+//   - OE: only the epoch beats are held (one goes when every engine presents its own). The 'C' 'K' words pass like
+//     any other OE word (different symbols may interleave, user rule); a key merge on OE as well as MD deadlocked
+//     (an engine's HLS writes OE and MD alternately in CLEAR: tb_clr);
+//   - MD: a tagged head waits until every engine's head is tagged (CLEAR word, or its epoch beat);
 //   - then the smallest key goes:
-//       OE 'C' 'K' = symbol;
 //       MD = ('X' before 'Q', symbol);
 //       snapshot = symbol;
 //     each engine's tagged words are already in key order, so this is a merge of sorted streams;
@@ -63,7 +65,15 @@ module ex_earb #(
     always @* begin
         oall = MRG;  oallep = 1'b1;
         for (e = 0; e < NENG; e = e + 1) begin
-            otag[e]  = MRG & o_v[e] & (o_d[280*e + 278] | o_d[280*e + 261]);   // (NENG 1: nothing merged)
+            // OE: only the epoch beats are held (the barrier). The CLEAR's 'C' 'K' words (tagged [278]) pass like any
+            // other word: OE for different symbols may interleave (user rule), each engine keeps its own book order,
+            // and a key merge here deadlocked against the MD merge (doc/symeng.md "CLEAR": an engine blocked
+            // writing OE while the other engine's MD 'Q' waited for its MD 'X's; tb_clr). MUT_EARB_OEMERGE restores it.
+`ifdef MUT_EARB_OEMERGE
+            otag[e]  = MRG & o_v[e] & (o_d[280*e + 278] | o_d[280*e + 261]);
+`else
+            otag[e]  = MRG & o_v[e] & o_d[280*e + 261];                        // (NENG 1: nothing held)
+`endif
             ocand[e] = o_v[e] & ~otag[e];
             oall   = oall & otag[e];
             oallep = oallep & o_v[e] & o_d[280*e + 261];
@@ -73,15 +83,13 @@ module ex_earb #(
             if (oallep) begin                                  // one epoch beat (engine 0's), all popped
                 eo_v = 1'b1;  eo_d = o_d[279:0];
                 o_r = {NENG{eo_r}};
-            end else begin
+            end else begin                                     // (MUT_EARB_OEMERGE only: the old key merge)
                 for (e = 0; e < NENG; e = e + 1)
                     if (!o_d[280*e + 261] && (!ofound || o_d[280*e + 32 +: 16] < okey)) begin
                         ofound = 1'b1;  osel = e;  okey = o_d[280*e + 32 +: 16];
                     end
                 eo_v = 1'b1;  eo_d = o_d[280*osel +: 280];
-`ifndef MUT_EARB_NOLASTCLR
-                eo_d[260] = 1'b0;                              // merged: not the final word (the epoch beat is)
-`endif
+                eo_d[260] = 1'b0;
                 o_r[osel] = eo_r;
             end
         end else begin
