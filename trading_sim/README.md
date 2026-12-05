@@ -137,8 +137,8 @@ per destination, each trader / client log's OE-in):
   after its 'A'; nothing after its final until the token is reused; 'E' leaves fall. A token first seen through an
   'E' / 'C' is taken as opened before the log started (an 'A' for it later is flagged).
 - "OE symbol order": per symbol, first-response tokens increase; on the exchange stream 'E' match ids do not decrease
-  (a self-cross sends both 'E's of one match to the session, with two different tokens; the same token twice is
-  flagged; reset at a CLEAR). Only a 'J' 'T' is exempt (its symbol
+  (a self-cross sends both 'E's of one match to the session, with two different tokens, resting ('A') before
+  aggressor ('R'); the same token twice, or the pair in the other order, is flagged; reset at a CLEAR). Only a 'J' 'T' is exempt (its symbol
   field means nothing). A token restart starts the symbol order afresh, with a "note:" line: a drop of more than 1024
   to a token < 1024 (the K7 after a shell reset) or by more than 2^24 (a restarted oec's new clock-based base). A
   late response more than 1024 tokens behind is still flagged (mutant late_1024).

@@ -1,6 +1,6 @@
 #!/bin/bash
 # test_simcheck.sh SIMCHECK LOG_DIR [TRADER_PORT]: simcheck must pass the clean logs and catch each corruption with the
-# right check (one planted corruption per check, all 24 checks, 8 OE-order mutants). TRADER_PORT is the trader's source port in the logs (29200 for run.sh logs). Also runs test_layout.py.
+# right check (one planted corruption per check, all 24 checks, 9 OE-order mutants). TRADER_PORT is the trader's source port in the logs (29200 for run.sh logs). Also runs test_layout.py.
 set -u
 SC=$1 LOGS=$2 TP=${3:-29200} HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d /tmp/simcheck_test.XXXXXX)
@@ -43,6 +43,7 @@ oe_leaves OE token order
 oe_sym_swap OE symbol order
 oe_match_swap OE symbol order
 oe_match_dup OE symbol order
+oe_selfcross_swap OE symbol order
 jr_swap OE symbol order
 late_1024 OE symbol order
 LIST
