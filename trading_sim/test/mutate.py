@@ -94,5 +94,42 @@ elif mut in ('stall', 'stall_lost', 'stall_slow', 'timeout_real'):
     if mut == 'stall': err(at + 500000, 4)
     if mut == 'stall_slow': err(at + 30000000, 4)
     for f, recs in logs.items(): save(f, recs)
+elif mut in ('oe_e_before_a', 'oe_after_final', 'oe_leaves', 'oe_sym_swap', 'oe_match_swap', 'oe_cross_sym_swap'):
+    # OE response order (simcheck "OE token order" / "OE symbol order"). tok/sym/leaves/match: message offsets 8/4/28/24.
+    u32 = lambda r, o: struct.unpack_from('<I', r, 32 + o)[0]
+    u16 = lambda r, o: struct.unpack_from('<H', r, 32 + o)[0]
+    peer = lambda r: struct.unpack_from('<H', r, 24)[0]
+    if mut == 'oe_e_before_a':      # trader side: a fill received before its own 'A' (swap the two records' payloads)
+        t = load('trsim.log')
+        j = first(t, lambda r: kind(r) == 0x01 and mtype(r) == 'E')
+        i = max(k for k in range(j) if kind(t[k]) == 0x01 and mtype(t[k]) == 'A' and u32(t[k], 8) == u32(t[j], 8))
+        t[i][32:], t[j][32:] = bytes(t[j][32:]), bytes(t[i][32:]); save('trsim.log', t)
+    elif mut == 'oe_after_final':   # trader side: the final 'E' (leaves 0) received twice: a response after the final
+        t = load('trsim.log'); i = first(t, lambda r: kind(r) == 0x01 and mtype(r) == 'E' and u32(r, 28) == 0)
+        t.insert(i + 1, bytearray(t[i])); save('trsim.log', t)
+    elif mut == 'oe_leaves':        # exchange side: a partial fill's next 'E' with leaves not below the previous
+        e = load('exsim.log'); last = {}
+        for k, r in enumerate(e):
+            if kind(r) == 0x02 and mtype(r) == 'E':
+                key = (peer(r), u32(r, 8))
+                if key in last and u32(e[last[key]], 28) > 0:
+                    struct.pack_into('<I', e[k], 32 + 28, u32(e[last[key]], 28)); break
+                last[key] = k
+        else: raise SystemExit('mutation target not found')
+        save('exsim.log', e)
+    else:                           # exchange side, to the trader: two consecutive first responses ('A') swapped
+        e = load('exsim.log')
+        tr = [k for k, r in enumerate(e) if kind(r) == 0x02 and peer(r) == TRADER]
+        if mut == 'oe_match_swap':  # two 'E' to the trader on one symbol: match ids swapped (only the match ids)
+            es = [k for k in tr if mtype(e[k]) == 'E']
+            a, b = next((x, y) for x, y in zip(es, es[1:]) if u16(e[x], 4) == u16(e[y], 4))
+            ma, mb = u32(e[a], 24), u32(e[b], 24)
+            struct.pack_into('<I', e[a], 32 + 24, mb); struct.pack_into('<I', e[b], 32 + 24, ma)
+        else:
+            same = mut == 'oe_sym_swap'   # the later trader 'A' moved in front of the earlier one (its own E/C stay after it)
+            As = [k for k in tr if mtype(e[k]) == 'A']
+            a, b = next((x, y) for x, y in zip(As, As[1:]) if (u16(e[x], 4) == u16(e[y], 4)) == same)
+            e.insert(a, e.pop(b))
+        save('exsim.log', e)
 else:
     raise SystemExit('unknown mutation ' + mut)
