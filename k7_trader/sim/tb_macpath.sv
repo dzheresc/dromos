@@ -1,6 +1,7 @@
 // MAC-side latency of the k7_trader port (trader_port.v): eth_mac_10g TX (AXIS first beat accepted -> XGMII
 // start word), eth_mac_10g RX (XGMII start word -> AXIS first beat) and the rx_clk -> tx_clk axis_async_fifo
-// (MAC RX AXIS first beat -> rb_valid first beat), as trader_port instantiates them. The RX clock runs
+// (MAC RX AXIS first beat -> rb_valid first beat), as trader_port instantiates them (both crossings: the
+// axis_async_fifo 512 of 0x0011000C and before, and tr_rxcdc). The RX clock runs
 // PPM off the TX clock so the CDC sees all phases. No gated clocks (the PCS's 1-in-33 skip is ignored here).
 // Every stamp is the edge that samples the stage's output.
 //   defines: NFR (frames, default 200), PPM (default 37)
@@ -43,6 +44,10 @@ module tb_macpath;
         .s_status_depth(), .s_status_depth_commit(), .s_status_overflow(), .s_status_bad_frame(),
         .s_status_good_frame(), .m_status_depth(), .m_status_depth_commit(), .m_status_overflow(),
         .m_status_bad_frame(), .m_status_good_frame());
+    // tr_rxcdc, trader_port's crossing since 0x0011000D (RXCDC = 1), on the same MAC RX stream
+    wire nbv, nbl;
+    tr_rxcdc u_rxq (.wr_clk(rclk), .wr_rst(rrst), .s_valid(mrv), .s_last(mrl), .s_user(mru), .s_data(mrd), .s_keep(mrk),
+        .rd_clk(tclk), .rd_rst(trst), .m_valid(nbv), .m_data(), .m_keep(), .m_last(nbl), .m_user());
 
     // ---- TX: 8-beat frames, a random idle gap between them ----
     real q0 [$], q1 [$];
@@ -79,6 +84,8 @@ module tb_macpath;
     reg mfirst = 1, rfirst = 1;
     always @(posedge rclk) if (mrv) begin if (mfirst) q3.push_back($realtime); mfirst <= mrl; end
     always @(posedge tclk) if (rbv) begin if (rfirst) q4.push_back($realtime); rfirst <= rbl; end
+    real q5 [$];  reg nfirst = 1;
+    always @(posedge tclk) if (nbv) begin if (nfirst) q5.push_back($realtime); nfirst <= nbl; end
 
     task automatic rep(input string what, ref real a [$], ref real c [$]);
         real d, mn = 1e12, mx = -1e12, sm = 0; int n = (a.size() < c.size()) ? a.size() : c.size();
@@ -92,6 +99,7 @@ module tb_macpath;
         rep("TX  AXIS first beat -> XGMII start  ", q0, q1);
         rep("RX  XGMII start -> AXIS first beat  ", q2, q3);
         rep("CDC MAC RX beat -> rb_valid (tx_clk)", q3, q4);
+        rep("CDC tr_rxcdc MAC RX beat -> rb_valid", q3, q5);
         $display("MAC TX starts in lane 4: %0d of %0d", lane4, q1.size());
         $display("DONE tb_macpath");
         $finish;

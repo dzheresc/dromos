@@ -1,6 +1,6 @@
 // SFP A of k7_trader: verilog-ethernet 10G MAC without its frame FIFOs, so that market data
 // reaches the trader cut-through (tr_shell holds a datagram only until its FCS is checked).
-//   RX: MAC on rx_clk -> 64-beat async FIFO (not a frame FIFO) -> tx_clk beat stream, which goes
+//   RX: MAC on rx_clk -> low-latency async FIFO (tr_rxcdc.v; not a frame FIFO, whole frames) -> tx_clk beat stream, which goes
 //       to both the trader (tr_shell) and, through a frame FIFO that drops bad frames, to the
 //       k7_link responder (ARP / ping / UDP 7) with the 1/s ARP heartbeat, as in link_port.
 //   TX: orders from tr_shell go first; responder frames go through a TX frame FIFO, and a frame
@@ -13,7 +13,8 @@ module trader_port #(
     parameter [31:0] LOCAL_IP  = {8'd10, 8'd20, 8'd0, 8'd1},
     parameter integer SNAP_BITS = 16,
     parameter integer HB_PERIOD = 0,
-    parameter [31:0]  HB_TPA    = 32'd0
+    parameter [31:0]  HB_TPA    = 32'd0,
+    parameter integer RXCDC     = 1
 ) (
     input  wire        tx_clk, tx_rst, rx_clk, rx_rst,
     output wire [63:0] xgmii_txd,
@@ -54,6 +55,16 @@ module trader_port #(
     );
 
     // ---------------- RX: rx_clk -> tx_clk, cut-through ----------------
+    // RXCDC 1 (default): tr_rxcdc, the low-latency LUTRAM crossing (2 core cycles less to the first beat);
+    // 0: the axis_async_fifo 512 of 0x0011000C and before (kept for A/B sims).
+    generate if (RXCDC != 0) begin : g_rxq
+        tr_rxcdc u_rxq (
+            .wr_clk(rx_clk), .wr_rst(rx_rst),
+            .s_valid(mrv), .s_last(mrl), .s_user(mru), .s_data(mrd), .s_keep(mrk),
+            .rd_clk(tx_clk), .rd_rst(tx_rst),
+            .m_valid(rb_valid), .m_data(rb_data), .m_keep(rb_keep), .m_last(rb_last), .m_user(rb_user)
+        );
+    end else begin : g_rxa
     axis_async_fifo #(.DEPTH(512), .DATA_WIDTH(64), .KEEP_ENABLE(1), .KEEP_WIDTH(8), .LAST_ENABLE(1),
         .USER_ENABLE(1), .USER_WIDTH(1), .FRAME_FIFO(0)) u_rxcdc (
         .s_clk(rx_clk), .s_rst(rx_rst),
@@ -67,6 +78,7 @@ module trader_port #(
         .s_status_good_frame(), .m_status_depth(), .m_status_depth_commit(), .m_status_overflow(),
         .m_status_bad_frame(), .m_status_good_frame()
     );
+    end endgenerate
 
     // ---------------- responder path ----------------
     wire [63:0] fd;  wire [7:0] fk;  wire fv, fr, fl, fu, f_ovf;

@@ -36,6 +36,8 @@ puts "TRADER_PORT $tp"
 synth_design -top top -include_dirs $d/rtl -generic TRADER_PORT=\"$tp\" -generic STRAT_CORE=$sc
 # verilog-ethernet CDCs: bus-skew bounds on the async FIFO pointers, ASYNC_REG (shared file, see header)
 source $d/eth_cdc.tcl
+# tr_rxcdc (trader_port's RX crossing): pointer bus skews, LUTRAM data max delay (see header)
+source $d/rxcdc_cdc.tcl
 write_checkpoint -force build/synth.dcp
 # Implementation directives: place ExtraTimingOpt, route AggressiveExplore by default (the userclk and
 # txclk paths are tight: WNS +0.098 with them vs +0.035 without, c9d3e40, 2026-11-30).
