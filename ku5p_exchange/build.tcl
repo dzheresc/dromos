@@ -66,9 +66,9 @@ report_cdc -details -file build/cdc.rpt
 report_exceptions -ignored -file build/exceptions_ignored.rpt
 set bs [report_bus_skew -return_string]
 set nviol [regexp -all {VIOLATED} $bs]
-set cdcs [report_cdc -return_string]
-set ncrit [regexp -all -line {^\S.*\s+Critical\s} $cdcs]
-puts "CDC CHECK: bus skew violations $nviol, report_cdc Critical lines $ncrit (build/bus_skew.rpt, build/cdc.rpt)"
+source $d/cdc_gate.tcl
+puts "CDC CHECK: bus skew violations $nviol, report_cdc Critical pairs $cdc_npairs, unexpected $cdc_nunexp (build/bus_skew.rpt, build/cdc.rpt)"
+if {$cdc_nunexp > 0} { error "GATE FAIL: CDC CHECK: $cdc_nunexp unexpected report_cdc Critical clock pairs (build/cdc.rpt)" }
 if {$nviol > 0} { error "CDC CHECK: $nviol bus skew violations (build/bus_skew.rpt)" }
 if {[regexp {No bus skew paths found} $bs]} { error "CDC CHECK: a set_bus_skew constraint has no paths (build/bus_skew.rpt)" }
 # RXCDC DATA gate (review-am, #22; template: k7_trader build.tcl f6333e5): ex_rxcdc's LUTRAM is written in the lane RX
