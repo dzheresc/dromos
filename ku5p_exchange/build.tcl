@@ -97,7 +97,9 @@ set rxcap 200000
 set rxng 0
 foreach rxs [lsort [get_cells -quiet -hier -regexp {.*u_cdc/rxq_wpg_s1_reg\[0\]}]] {
   set rxpf [regsub {rxq_wpg_s1_reg\[0\]$} [get_property NAME $rxs] ""]
-  set rxm [get_cells -quiet -hier -regexp -filter {IS_PRIMITIVE && (PRIMITIVE_GROUP == DMEM || PRIMITIVE_SUBGROUP == LUTRAM)} "[ethcdc_re $rxpf]mem_reg.*"]
+  # (the LUTRAM macros may sit at the top level after implementation, without the "u_ex/" prefix: ku5p-symeng 236bf7a)
+  set rxpl [regsub {^u_ex/} $rxpf ""]
+  set rxm [get_cells -quiet -hier -regexp -filter {IS_PRIMITIVE && (PRIMITIVE_GROUP == DMEM || PRIMITIVE_SUBGROUP == LUTRAM)} "(u_ex/)?[ethcdc_re $rxpl]mem_reg.*"]
   if {![llength $rxm]} { error "GATE FAIL: RXCDC DATA: ${rxpf}: no LUTRAM cells" }
   set rxper [get_property -min PERIOD [get_clocks -of_objects [get_pins -of_objects $rxs -filter {IS_CLOCK}]]]
   set rxp [get_timing_paths -quiet -from $rxm -max_paths $rxcap -nworst 4]
