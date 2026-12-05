@@ -1,7 +1,8 @@
 // tb_clr: CLEAR and the 1 ms snapshot with live traffic on the REAL engines (doc/symeng.md, the lead's request).
 // ex_core with real MACs as tb_ex. The client (lane 2) and the trader (lane 1) send day orders on all four symbols
 // (both engines with NENG = 2), crossing and resting; a CLEAR is written in the middle of the traffic (datagrams
-// keep arriving around it); snapshots every 1 ms (3 in the run). Every frame our MACs send is dumped to
+// keep arriving around it); snapshots every 1 ms (3 in the run). Scenarios (+SCEN=): 0 CLEAR mid-traffic, 1 engine 1's
+// book empty at the CLEAR, 2 CLEAR just before a snapshot; HALT writes around the CLEAR give engine log records. Every frame our MACs send is dumped to
 // $CLR_DUMP (lane, then the frame bytes in hex), and sim/clr_compare.py compares an NENG = 2 dump with an NENG = 1
 // dump: the CLEAR's MD (X..X Q Q) and OE 'C' 'K' datagrams and every snapshot datagram byte-identical (refs mapped by
 // token, ts masked), MD seq / epochs consistent. The TB itself checks one CLEAR-done record and one OE / MD epoch
@@ -104,11 +105,37 @@ module tb_clr;
 
     // ---------------- CLEAR-done records and epoch beats at the tap ----------------
     integer n_clrdone = 0, n_ep_oe = 0, n_ep_md = 0, err = 0;
+    // B2 (review-am): the CLEAR-done record's aux = the CLEAR's 'X' count, and it comes after every 'C' 'K' / 'X' copy
+    // in the tap's record stream (log order). The scenario has no user cancels, so every MD 'X' is the CLEAR's.
+    integer n_x = 0, n_ck = 0, clr_aux = -1, late = 0;
     always @(posedge core_clk) begin
-        if (dut.u_tap.rec_valid && dut.u_tap.rec_data[79:72] == 8'h20 && dut.u_tap.rec_data[111:96] == 16'd1) n_clrdone = n_clrdone + 1;
+        if (dut.u_tap.rec_valid && dut.u_tap.rec_data[79:72] == 8'h20 && dut.u_tap.rec_data[111:96] == 16'd1) begin
+            n_clrdone = n_clrdone + 1;  clr_aux = dut.u_tap.rec_data[255:224];
+            $display("CLEAR-done record: aux %0d; before it in the log: %0d MD 'X' and %0d OE 'C' 'K' copies", clr_aux, n_x, n_ck);
+`ifdef EX_MULTI
+            // per-symbol engines: ex_earb releases the record after both epoch beats, so every 'C' 'K' / 'X' copy is
+            // logged before it. (NENG 1 does not guarantee this: the engine writes the record just after its last
+            // 'C' / 'Q' and before the epoch beats, and the tap logs a copy only when ex_tx takes the word, so under
+            // back-pressure the record can overtake the last copies; seen in scenario 1.)
+            if (clr_aux != n_x) begin $display("FAIL clr: CLEAR-done aux %0d, %0d 'X' copies before it", clr_aux, n_x); err = err + 1; end
+            if (n_ck != n_x) begin $display("FAIL clr: %0d 'C' 'K', %0d 'X' before the CLEAR-done record", n_ck, n_x); err = err + 1; end
+`endif
+        end
+        if (dut.u_tap.rec_valid && dut.u_tap.rec_data[79:72] == 8'h03 && dut.u_tap.rec_data[263:256] == "X") begin
+            n_x = n_x + 1;  if (n_clrdone) late = late + 1;
+        end
+        if (dut.u_tap.rec_valid && dut.u_tap.rec_data[79:72] == 8'h02 && dut.u_tap.rec_data[271:256] == 16'h4B43) begin  // 'C' 'K'
+            n_ck = n_ck + 1;  if (n_clrdone) late = late + 1;
+        end
+`ifndef EX_MULTI
+        late = 0;
+`endif
         if (dut.eo_v && dut.eo_r && dut.eo_d[261]) n_ep_oe = n_ep_oe + 1;
         if (dut.em_v && dut.em_r && dut.em_d[258]) n_ep_md = n_ep_md + 1;
     end
+    // the 1 ms snapshot CTRLs as they enter the engines (to place a CLEAR just before one: SCEN 2)
+    realtime t_snap [$];
+    always @(posedge core_clk) if (dut.ei_v && dut.ei_r && dut.ei_d[257:256] == 2'd1 && dut.ei_d[7:0] == "S") t_snap.push_back($realtime);
 
     // ---------------- frame builder (peer TX), up to 4 messages ----------------
     reg [7:0] fb [0:1599];  integer fl;
@@ -150,12 +177,16 @@ module tb_clr;
     function automatic int unsigned rnd(int unsigned n); rnd = $urandom(seed) % n; seed = seed * 1103515245 + 12345; endfunction
     integer tok = 1, ndg = 0;
     // one datagram of 1..4 day orders, random symbols / sides around 10100 (both engines), from the client or the trader
+    // SCEN (plusarg): 0 = CLEAR in the middle of the traffic; 1 = engine 1's book empty at the CLEAR (symbols 0 / 2
+    // only before it); 2 = the CLEAR just before a snapshot (both inside live traffic). Engine log records around the
+    // CLEAR in every scenario: HALT writes (resume, state records 0x20 code 3) to all four symbols just before and after.
+    integer scen = 0;  bit only_e0 = 0;
     task burst(input integer count, input integer gap_ns);
         integer d, k, n, lane;
         for (d = 0; d < count; d = d + 1) begin
             lane = rnd(2) ? 1 : 2;  n = 1 + rnd(4);
             for (k = 0; k < n; k = k + 1) begin
-                mm[k] = msg_o(rnd(2) ? "B" : "S", rnd(5) == 0, rnd(4), lane == 1 ? 16'd100 : 16'd1, tok,
+                mm[k] = msg_o(rnd(2) ? "B" : "S", rnd(5) == 0, only_e0 ? 2 * rnd(2) : rnd(4), lane == 1 ? 16'd100 : 16'd1, tok,
                               32'd10095 + rnd(11), 32'd1 + rnd(6));
                 tok = tok + 1;
             end
@@ -171,18 +202,35 @@ module tb_clr;
         #100; lrst = 0; #100; urst = 0;
         wait (dut.locked); repeat (200) @(posedge core_clk);
         repeat (50) @(posedge uclk);
+        if (!$value$plusargs("SCEN=%d", scen)) scen = 0;
+        only_e0 = scen == 1;
         // SNAP_MS = 1 (reset): snapshots at ~1, 2, 3 ms
-        burst(120, 2000);                        // ~0.3 .. 0.6 ms: books build up on all four symbols
-        #300000;
+        burst(120, 2000);                        // ~0.3 .. 0.6 ms: books build up (scenario 1: symbols 0 / 2 only)
+        if (scen == 2) begin                     // to ~40 us before the snapshot after the first one
+            wait (t_snap.size() >= 1);
+            if ($realtime < t_snap[0] + 1000000 - 40000) #(t_snap[0] + 1000000 - 40000 - $realtime);
+        end else #300000;
+        only_e0 = scen == 1;                     // scenario 1: engine 1's book stays empty up to the CLEAR
         fork
-            burst(40, 300);                      // live traffic around the CLEAR
-            begin #4000; wr(12'hE10, 32'h434C5221); end
+            burst(scen == 2 ? 120 : 40, 300);    // live traffic (IOCs too) around the CLEAR (and the snapshot)
+            begin
+                #4000;
+                for (q = 0; q < 4; q = q + 1) wr(12'hE44 + 12'h10 * q, 32'd0);      // log records just before the CLEAR
+                if (scen == 2) #(t_snap[0] + 1000000 - 2000 - $realtime);          // ~2 us before the snapshot tick
+                wr(12'hE10, 32'h434C5221);
+                only_e0 = 0;
+                for (q = 0; q < 4; q = q + 1) wr(12'hE44 + 12'h10 * q, 32'd0);      // and just after
+            end
         join
         #200000;
         burst(120, 2000);
         if ($realtime < 3400000) #(3400000 - $realtime);   // past the 3rd snapshot (~3 ms)
-        $display("CLEAR-done records %0d, OE epoch beats %0d, MD epoch beats %0d (want 1 / 1 / 1); %0d datagrams in, last token %0d",
-                 n_clrdone, n_ep_oe, n_ep_md, ndg, tok - 1);
+        $display("scenario %0d: CLEAR-done records %0d, OE epoch beats %0d, MD epoch beats %0d (want 1 / 1 / 1); %0d datagrams in, last token %0d; snapshots at %0s",
+                 scen, n_clrdone, n_ep_oe, n_ep_md, ndg, tok - 1, $sformatf("%p", t_snap));
+        if (late) begin $display("FAIL clr: %0d 'C' 'K' / 'X' copies after the CLEAR-done record", late); err = err + 1; end
+        // both NENG: the record's aux = the CLEAR's 'X' count = its 'C' 'K' count (the scenario has no user cancels)
+        if (n_clrdone == 1 && (clr_aux != n_x || n_ck != n_x)) begin
+            $display("FAIL clr: CLEAR-done aux %0d, %0d 'X', %0d 'C' 'K' in total", clr_aux, n_x, n_ck); err = err + 1; end
         if (n_clrdone != 1 || n_ep_oe != 1 || n_ep_md != 1) begin $display("FAIL clr: CLEAR-done / epoch beat count"); err = err + 1; end
         $fclose(fd);
         if (err == 0) $display("PASS clr (dump written; compare with clr_compare.py)"); else $display("FAIL clr (TEST FAILED)");

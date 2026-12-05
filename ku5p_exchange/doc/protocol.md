@@ -295,8 +295,9 @@ cumulative executed qty reaches its qty. `'X'` is for cancels; in v1 there is no
     5, …; engine 1: 2, 4, 6, … for N = 2): unique exchange-wide per epoch and increasing per symbol,
     but not consecutive and not in time order across engines.
   - **MD:** events of different symbols interleave at event granularity (each event contiguous, its
-    `'Q'` last). MD seq stays gap-free per lane and each symbol's updates stay in order. CLEAR and the
-    snapshot are unchanged on the wire (below).
+    `'Q'` last). MD seq stays gap-free per lane and each symbol's updates stay in order. The CLEAR's MD and
+    the snapshot are unchanged on the wire (below); the CLEAR's OE `'C'` `'K'` keep their order per
+    (session, symbol) only (below).
 
 ### Sessions
 - A session is keyed by **(lane, source IPv4, source UDP port)**. Clients must use a **fixed source
@@ -315,7 +316,9 @@ cumulative executed qty reaches its qty. `'X'` is for cancels; in v1 there is no
 In order: every resting order is canceled (symbol ascending, bids then asks, best price first,
 oldest first): OE `'C'` reason `'K'` to its session and MD `'X'`, numbered in the **old** epoch;
 then, after **all** the cancels of **every** symbol, one `'Q'` per symbol that had orders, in symbol
-order (old epoch), so the MD of a CLEAR is `X X … X Q Q …`, never interleaved per symbol. Then: epoch +1, MD seq, match id, the free
+order (old epoch), so the MD of a CLEAR is `X X … X Q Q …`, never interleaved per symbol. With per-symbol
+engines the MD is exactly this; the OE `'C'` `'K'` come in this order per (session, symbol), and those of
+different engines may interleave (each engine cancels its own books in the order above). Then: epoch +1, MD seq, match id, the free
 list and high-water mark, the session table (it lives in the RTL front end, which `CLEAR` resets too)
 and per-session OE seq all restart. Slot generations, timestamps and log sequence numbers do **not**
 restart, and the band bases and halt states are left unchanged.
@@ -340,7 +343,10 @@ restart, and the band bases and halt states are left unchanged.
   cycle the first beat of the datagram is handed to the MAC (TX). All messages produced by one
   input message carry the same `ts`: the engine's clock latched when it **starts** processing that
   input message (the C++ model takes it as a call argument; HLS-vs-model comparisons mask `ts` and
-  check instead that all outputs of one input share one value).
+  check instead that all outputs of one input share one value). With per-symbol engines, a CLEAR or a
+  snapshot reaches every engine, and each engine's messages carry its own start `ts`: inside one CLEAR
+  MD datagram or snapshot datagram (merged in symbol order) `ts` can differ between symbols and need not
+  increase.
 - Log `aux` latency (counted cycles of the component's core clock; `order_client` and the software
   tools `exsim` / `trsim`, which have no cycle clock, use **ns**): from the RX first beat of the
   datagram that carried the input message to the TX first beat of the datagram that carries the
