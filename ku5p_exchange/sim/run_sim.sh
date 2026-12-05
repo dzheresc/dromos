@@ -95,8 +95,8 @@ for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_fro
       for d in $HD; do cp $d/*.dat . 2>/dev/null || true; done
       mkdir -p model_run
       g++ -std=c++17 -O2 -o model_run/model_gen model_gen.cpp ../model/match_engine.cpp || exit 1
-      model_run/model_gen ${SEED:-1} ${N:-300} model_run
-      [ "${NENG:-1}" -gt 1 ] && DEFS="$DEFS -d MD_PER_SYM"   # N engines: MD interleaves across symbols
+      NENG=$NENG model_run/model_gen ${SEED:-1} ${N:-300} model_run   # the model as the same N engines
+      [ "$NENG" -gt 1 ] && DEFS="$DEFS -d MD_PER_SYM"   # N engines: MD interleaves across symbols
       SRC="tb_model.sv $R/ex_core.v $R/ex_rxcdc.v $R/ex_txgate.v $R/ex_rx.v $R/ex_merge.v $R/ex_tap.v $R/ex_tx.v $R/ex_log.v $R/ex_regs.v $R/ex_lfifo.v
            $R/link_port.v $R/echo_core.v $E/eth_mac_10g_fifo.v $E/eth_mac_10g.v $E/axis_xgmii_rx_64.v $E/axis_xgmii_tx_64.v
            $E/lfsr.v $E/axis_fifo.v $E/axis_async_fifo.v $E/axis_async_fifo_adapter.v $E/axis_adapter.v $E/ptp_clock_cdc.v
