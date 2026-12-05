@@ -95,8 +95,25 @@ every copy). ARP/ping/UDP-echo port 7 keep working on all ports as in ku5p_10g /
   `'E'` to the aggressor (`'R'`); then the aggressor's `'C'` `'I'` if any. `'A'`, `'E'` and `'C'` `'I'`/`'K'`
   go to the session that entered that order; a `'C'` `'U'` and every `'J'` go to the session that
   sent the message being answered (for a cancel from another session of the same user, the original
-  session gets nothing). Order is guaranteed **per session**; there is no ordering between
-  different sessions, or between OE and MD.
+  session gets nothing). Order is guaranteed **per symbol and per token** on a session: responses
+  for one symbol leave in the order the exchange processed that symbol's inputs, and a token's own
+  responses keep the order above (`'A'`/`'J'` first, then its `'E'`s, then its final `'C'`). Responses
+  for **different symbols may interleave in any order** on one session (user decision 2026-12-05:
+  per-symbol match engines may answer them independently). The session's datagram `seq`
+  is still contiguous: it is assigned at send. There is no ordering between different sessions, or
+  between OE and MD. MD stays in MD `seq` order per lane, with each symbol's book updates in order.
+  simcheck checks this per (session, symbol, token) ("OE token order", "OE symbol order"); tb_model
+  compares per port and symbol.
+- **Tokens must be unique per session** (OUCH style): every `'O'` and `'X'` a session sends carries a
+  token it has not used before (`oec` and the K7 count up; the K7 restarts at 1 after a shell reset,
+  so a reused token only follows that token's final response). The per-token guarantee holds for
+  well-formed traffic. Every response is in its **own symbol field's** order: a `'J'` `'S'` (bad
+  symbol, answered by engine 0, which owns no invalid symbol) and a `'J'` `'R'` (from the engine of the
+  `'X'`'s own symbol, also when the ref belongs to another engine's order) stay in order for the
+  symbol they carry; a `'J'` `'R'` can only be out of order relative to the ORDER's symbol / engine,
+  when the `'X'` carried a different symbol. **Exception:** a `'J'` `'T'` (unknown message type: its
+  symbol field means nothing) may cross any symbol's responses on the session, including those of a
+  reused token.
 
 ### `'A'` Accepted
 | off | size | field |
@@ -265,6 +282,21 @@ cumulative executed qty reaches its qty. `'X'` is for cancels; in v1 there is no
   `CLEAR`, so refs stay unique across epochs. Bit-exact model comparisons start from the power-up state. **order ref = generation << 14 | slot**
   (never 0). Refs are opaque to clients.
 - Match id: +1 per fill, starting at 1 in each epoch.
+- **Per-symbol match engines (from the symeng image, ku5p-symeng; N = 1 is exactly the rules above).**
+  With N engines, symbol s goes to engine e = s mod N; anything without a valid symbol goes to engine 0
+  (which answers the `'J'`). Each engine keeps its own 16384 / N slots, LIFO free list, high-water mark
+  and 18-bit generations, under the rules above. Engine-local slot l is global slot l × N + e, and
+  **order ref = generation << 14 | (l × N + e)**: the engine is the slot's low bits.
+  - `'F'` (book full) is per engine: capacity **16384 / N per symbol group** (s mod N), no longer
+    shared by all symbols.
+  - `'X'` goes to the engine of its own symbol; `'R'` also covers a ref whose slot mod N ≠ e (another
+    engine's order, so its symbol differs).
+  - **Match id:** the k-th fill of engine e in the epoch gets **N × (k − 1) + 1 + e** (engine 0: 1, 3,
+    5, …; engine 1: 2, 4, 6, … for N = 2): unique exchange-wide per epoch and increasing per symbol,
+    but not consecutive and not in time order across engines.
+  - **MD:** events of different symbols interleave at event granularity (each event contiguous, its
+    `'Q'` last). MD seq stays gap-free per lane and each symbol's updates stay in order. CLEAR and the
+    snapshot are unchanged on the wire (below).
 
 ### Sessions
 - A session is keyed by **(lane, source IPv4, source UDP port)**. Clients must use a **fixed source

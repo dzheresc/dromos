@@ -2,7 +2,7 @@
 // sessions on lanes 1 and 2, orders, cancels, rejects, band / halt writes) and what the model answers;
 // this TB sends it through ex_core (HLS engine RTL, real MACs, peer MACs as in tb_ex) one input at a
 // time and compares, message by message with the ts fields masked:
-//   - the OE responses per destination port, in order (and their datagram seqs: contiguous from 1)
+//   - the OE responses per destination port and symbol, in order (and their datagram seqs: contiguous from 1)
 //   - the sequenced MD messages on lane 1, in order (datagram seqs contiguous from 1; snapshots skipped)
 //   - the IPv4 header checksum of EVERY frame on every lane (OE, both MD copies, snapshots; frames go
 //     out back to back), so a checksum computed for a stale IP id would fail
@@ -174,28 +174,77 @@ module tb_model;
         fd = $fopen("model_run/exp_md.txt", "r");
         while (!$feof(fd)) begin rc = $fscanf(fd, "%h", m0); if (rc == 1) begin exp_md[nem] = m0; nem = nem + 1; end end
         $fclose(fd);
-        // OE: per destination port, in order
+        // OE: per destination port and symbol, in order (protocol.md: responses for different symbols may interleave on
+        // one session; per symbol and per token the order holds). CMP_PORT_ONLY: the old per-port order (negative control).
+`ifdef MUT_SWAP_SAME
+        begin : mut_same   // negative test: two consecutive responses to one port, same symbol, swapped -> must FAIL
+            integer a; reg [255:0] t;
+            for (a = 0; a + 1 < ngo; a = a + 1)
+                if (got_oe_port[a] == got_oe_port[a + 1] && got_oe[a][47:32] == got_oe[a + 1][47:32] && got_oe[a] !== got_oe[a + 1]) begin
+                    t = got_oe[a]; got_oe[a] = got_oe[a + 1]; got_oe[a + 1] = t;
+                    $display("MUT_SWAP_SAME: swapped received OE #%0d/#%0d (port %0d sym %0d)", a, a + 1, got_oe_port[a], got_oe[a][47:32]); a = ngo; end
+        end
+`endif
+`ifdef MUT_SWAP_CROSS
+        begin : mut_cross  // positive test: two consecutive responses to one port, different symbols, swapped -> must PASS
+            integer a; reg [255:0] t;
+            for (a = 0; a + 1 < ngo; a = a + 1)
+                if (got_oe_port[a] == got_oe_port[a + 1] && got_oe[a][47:32] != got_oe[a + 1][47:32]) begin
+                    t = got_oe[a]; got_oe[a] = got_oe[a + 1]; got_oe[a + 1] = t;
+                    $display("MUT_SWAP_CROSS: swapped received OE #%0d/#%0d (port %0d, syms %0d / %0d)", a, a + 1, got_oe_port[a], got_oe[a + 1][47:32], got_oe[a][47:32]); a = ngo; end
+        end
+`endif
         if (ngo != neo) begin $display("FAIL OE count: got %0d want %0d", ngo, neo); err = err + 1; end
         begin : oecmp
-            integer gi [0:2]; integer pp, e, k;
-            gi[0] = 0; gi[1] = 0; gi[2] = 0;
+            integer gi [int];  integer pp, e, k, key, sm;
             for (e = 0; e < neo && err < 10; e = e + 1) begin
                 pp = exp_oe_port[e];
-                // the next received message for this port after the last one matched
-                k = (pp == 9001) ? gi[0] : (pp == 9002) ? gi[1] : gi[2];
-                while (k < ngo && got_oe_port[k] != pp) k = k + 1;
+`ifdef CMP_PORT_ONLY
+                sm = -1;
+`else
+                sm = exp_oe[e][47:32];
+`endif
+                key = pp * 65536 + (sm < 0 ? 65535 : sm);
+                // the next received message for this port (and symbol) after the last one matched for it
+                k = gi.exists(key) ? gi[key] : 0;
+                while (k < ngo && !(got_oe_port[k] == pp && (sm < 0 || got_oe[k][47:32] == sm))) k = k + 1;
                 if (k >= ngo) begin $display("FAIL OE #%0d to %0d missing", e, pp); err = err + 1; end
                 else if (got_oe[k][191:0] !== exp_oe[e][191:0] ||
                          (exp_oe[e][7:0] == 8'h45 && got_oe[k][255:192] !== exp_oe[e][255:192])) begin   // 'E' has no ts
                     $display("FAIL OE #%0d to %0d:\n  got  %h\n  want %h", e, pp, got_oe[k], exp_oe[e]); err = err + 1; end
-                if (pp == 9001) gi[0] = k + 1; else if (pp == 9002) gi[1] = k + 1; else gi[2] = k + 1;
+                gi[key] = k + 1;
             end
         end
-        // MD in order
+        // MD in order (MD_PER_SYM: per symbol in order, for N > 1 match engines whose events interleave across
+        // symbols; MD seq contiguity is still checked on every datagram above)
         if (ngm != nem) begin $display("FAIL MD count: got %0d want %0d", ngm, nem); err = err + 1; end
+`ifdef MUT_MD_SWAP_SAME
+        begin : mut_md     // negative control for MD_PER_SYM: two consecutive same-symbol MD messages swapped -> must FAIL
+            integer a; reg [255:0] t;
+            for (a = 0; a + 1 < ngm; a = a + 1)
+                if (got_md[a][47:32] == got_md[a + 1][47:32] && got_md[a][191:0] !== got_md[a + 1][191:0]) begin
+                    t = got_md[a]; got_md[a] = got_md[a + 1]; got_md[a + 1] = t;
+                    $display("MUT_MD_SWAP_SAME: swapped received MD #%0d/#%0d (sym %0d)", a, a + 1, got_md[a][47:32]); a = ngm; end
+        end
+`endif
+`ifdef MD_PER_SYM
+        begin : mdcmp
+            integer gm [int];  integer e, k, sm;
+            for (e = 0; e < nem && err < 20; e = e + 1) begin
+                sm = exp_md[e][47:32];
+                k = gm.exists(sm) ? gm[sm] : 0;
+                while (k < ngm && got_md[k][47:32] != sm) k = k + 1;
+                if (k >= ngm) begin $display("FAIL MD #%0d sym %0d missing", e, sm); err = err + 1; end
+                else if (got_md[k][191:0] !== exp_md[e][191:0]) begin
+                    $display("FAIL MD #%0d (sym %0d):\n  got  %h\n  want %h", e, sm, got_md[k], exp_md[e]); err = err + 1; end
+                gm[sm] = k + 1;
+            end
+        end
+`else
         for (i = 0; i < nem && i < ngm && err < 20; i = i + 1)
             if (got_md[i][191:0] !== exp_md[i][191:0]) begin        // bytes 24..31 = ts
                 $display("FAIL MD #%0d:\n  got  %h\n  want %h", i, got_md[i], exp_md[i]); err = err + 1; end
+`endif
         if (err == 0) $display("PASS model: %0d inputs, %0d OE responses and %0d MD messages equal to the model, %0d IP checksums OK", ni, neo, nem, nck);
         else $display("FAIL model: %0d errors", err);
         $finish;
