@@ -71,14 +71,14 @@ if {[regexp {VIOLATED} $bskew]} { error "bus skew VIOLATED: see build/bus_skew.r
 if {[regexp {No bus skew paths found} $bskew]} { error "a set_bus_skew constraint has no paths: see build/bus_skew.rpt" }
 # RXCDC DATA gate (review-am S1, #23): tr_rxcdc's LUTRAM is written in the RX clock and read asynchronously into the
 # core clock, in async clock groups (a set_max_delay there is ignored; a data-vs-pointer bus skew over its ~4200
-# endpoints risked stalling the route). Every path from the LUTRAM cells must have a data path delay below one core
+# endpoints risked stalling the route). Every path from the LUTRAM cells (up to 4 per endpoint) must have a data path delay below one core
 # period: a beat is first used two core edges after its write pointer is captured in rxq_wpg_s1.
 set rxm [get_cells -quiet -hier -regexp -filter {IS_PRIMITIVE && PRIMITIVE_GROUP == DMEM} {.*u_rxq/mem_reg.*}]
 if {![llength $rxm]} { error "GATE FAIL: RXCDC DATA: no tr_rxcdc LUTRAM cells (u_rxq/mem_reg*)" }
 set rxs [get_cells -quiet -hier -regexp {.*u_rxq/rxq_wpg_s1_reg\[0\]}]
 if {[llength $rxs] != 1} { error "GATE FAIL: RXCDC DATA: [llength $rxs] u_rxq/rxq_wpg_s1_reg[0]" }
 set rxper [get_property -min PERIOD [get_clocks -of_objects [get_pins -of_objects $rxs -filter {IS_CLOCK}]]]
-set rxp [get_timing_paths -quiet -from $rxm -max_paths 100000 -nworst 1]
+set rxp [get_timing_paths -quiet -from $rxm -max_paths 100000 -nworst 4]
 if {![llength $rxp]} { error "GATE FAIL: RXCDC DATA: no timing paths from the tr_rxcdc LUTRAM" }
 if {[llength $rxp] >= 100000} { error "GATE FAIL: RXCDC DATA: 100000 paths (the cap): some may be unchecked" }
 set rxw 0.0;  set rxwp {}
