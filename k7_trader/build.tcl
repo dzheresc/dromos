@@ -41,7 +41,7 @@ puts "RXCDC_RDREG $rr"
 synth_design -top top -include_dirs $d/rtl -generic TRADER_PORT=\"$tp\" -generic STRAT_CORE=$sc -generic RXCDC_RDREG=$rr
 # verilog-ethernet CDCs: bus-skew bounds on the async FIFO pointers, ASYNC_REG (shared file, see header)
 source $d/eth_cdc.tcl
-# tr_rxcdc (trader_port's RX crossing): pointer bus skews, LUTRAM data max delay (see header)
+# tr_rxcdc (trader_port's RX crossing): pointer bus skews (see header); its LUTRAM data: RXCDC DATA gate after route
 source $d/rxcdc_cdc.tcl
 write_checkpoint -force build/synth.dcp
 # Implementation directives: place ExtraTimingOpt, route AggressiveExplore by default (the userclk and
@@ -69,6 +69,27 @@ set f [open build/bus_skew.rpt w]; puts $f $bskew; close $f
 report_exceptions -ignored -file build/exceptions_ignored.rpt
 if {[regexp {VIOLATED} $bskew]} { error "bus skew VIOLATED: see build/bus_skew.rpt" }
 if {[regexp {No bus skew paths found} $bskew]} { error "a set_bus_skew constraint has no paths: see build/bus_skew.rpt" }
+# RXCDC DATA gate (review-am S1, #23): tr_rxcdc's LUTRAM is written in the RX clock and read asynchronously into the
+# core clock, in async clock groups (a set_max_delay there is ignored; a data-vs-pointer bus skew over its ~4200
+# endpoints risked stalling the route). Every path from the LUTRAM cells must have a data path delay below one core
+# period: a beat is first used two core edges after its write pointer is captured in rxq_wpg_s1.
+set rxm [get_cells -quiet -hier -regexp -filter {IS_PRIMITIVE && PRIMITIVE_GROUP == DMEM} {.*u_rxq/mem_reg.*}]
+if {![llength $rxm]} { error "GATE FAIL: RXCDC DATA: no tr_rxcdc LUTRAM cells (u_rxq/mem_reg*)" }
+set rxs [get_cells -quiet -hier -regexp {.*u_rxq/rxq_wpg_s1_reg\[0\]}]
+if {[llength $rxs] != 1} { error "GATE FAIL: RXCDC DATA: [llength $rxs] u_rxq/rxq_wpg_s1_reg[0]" }
+set rxper [get_property -min PERIOD [get_clocks -of_objects [get_pins -of_objects $rxs -filter {IS_CLOCK}]]]
+set rxp [get_timing_paths -quiet -from $rxm -max_paths 100000 -nworst 1]
+if {![llength $rxp]} { error "GATE FAIL: RXCDC DATA: no timing paths from the tr_rxcdc LUTRAM" }
+if {[llength $rxp] >= 100000} { error "GATE FAIL: RXCDC DATA: 100000 paths (the cap): some may be unchecked" }
+set rxw 0.0;  set rxwp {}
+foreach p $rxp {
+  set dd [get_property DATAPATH_DELAY $p]
+  if {![string is double -strict $dd]} { error "GATE FAIL: RXCDC DATA: no DATAPATH_DELAY on $p" }
+  if {$dd > $rxw} { set rxw $dd;  set rxwp $p }
+}
+set f [open build/rxcdc_data.rpt w]; puts $f [report_timing -of_objects $rxwp -return_string]; close $f
+puts "RXCDC DATA: [llength $rxp] paths from [llength $rxm] LUTRAM cells, worst data path delay $rxw ns (limit $rxper): [get_property ENDPOINT_PIN $rxwp]"
+if {$rxw >= $rxper} { error "GATE FAIL: RXCDC DATA: data path delay $rxw >= core period $rxper (build/rxcdc_data.rpt)" }
 # Timing gate: no bitstream unless every timing constraint is met (setup, hold, recovery/removal,
 # pulse width: report_timing_summary's own verdict) and WNS/WHS are numbers, unless
 # ALLOW_TIMING_FAIL=1 (exactly "1"; bring-up only: the run then says so, also on BUILD DONE).

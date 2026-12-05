@@ -279,7 +279,7 @@ Design:
   - A beat without its frame's first beat is dropped (headless).
   - A cut frame is closed with one extra beat, last = 1 and user = 1 (a bad frame), when:
     - a new first beat arrives while the output is in a frame (that cycle's read waits);
-    - the RX reset is seen. It is asserted asynchronously into the core clock, so this works with the RX clock
+    - the RX reset is seen. Its level is synchronized into the core clock (2 flops), so this works with the RX clock
       stopped in a GT reset or a data_valid restart;
     - the FIFO stays empty for 8 core cycles inside a frame.
   - So a cut frame gets its bad verdict within a few cycles, which FCS speculation needs to kill an order fired on it.
@@ -288,11 +288,13 @@ Design:
 - `RXCDC = 0` (trader_port parameter) restores the axis_async_fifo, for A/B sims.
 - `RXCDC_RDREG = 1` (top / trader_port parameter) registers tr_rxcdc's output as a timing fallback. It costs 1 core
   cycle (tb_rxcdc: 23.1..24.5 ns).
-- Constraints (`rxcdc_cdc.tcl`, sourced after eth_cdc.tcl):
-  - a bus skew on each pointer;
-  - a bus skew of the LUTRAM data against its write pointer: from {LUTRAM, wpg} to {every core endpoint the data
-    reaches, wpg_s1}, one core period. A set_max_delay -datapath_only would be ignored under the async clock groups;
-  - a false path to the RX-reset synchronizer presets.
+- Constraints and checks:
+  - `rxcdc_cdc.tcl` (sourced after eth_cdc.tcl): a bus skew on each Gray pointer.
+  - build.tcl's RXCDC DATA gate, after route: every path from the LUTRAM cells must have a data path delay below one
+    core period (a beat is first used two core edges after its write pointer is captured in rxq_wpg_s1). The build
+    log prints the worst one; build/rxcdc_data.rpt has its path.
+    - A set_max_delay would be ignored under the async clock groups.
+    - A data-vs-pointer bus skew over the data's ~4200 endpoints risked stalling the route, as it stalled the KU5P's.
 
 The empty timeout (8 core cycles). Inside a frame, eth_mac_10g writes a beat on every RX PCS clock edge, and that
 clock loses one edge in 33 (gearbox_rx valid). The core clock also loses one edge in 33, but a missing core edge

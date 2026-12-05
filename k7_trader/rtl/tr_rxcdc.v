@@ -18,8 +18,8 @@
 //      reset or the gate, or of one whose head went out during the trader reset hold below);
 //    - a cut frame is closed with one extra beat, last = 1 and user = 1 (bad frame, as the axis_async_fifo's own
 //      reset termination; its data / keep are don't-care): when a first beat comes while the output is in a frame
-//      (the read waits that cycle), when wr_rst is seen (asserted asynchronously, released through 2 tx_clk flops:
-//      the RX clock can stop in a GT reset), and when the FIFO stays empty for TMO core cycles inside a frame (the MAC
+//      (the read waits that cycle), when wr_rst is seen (a level, through 2 tx_clk flops: it works with the RX
+//      clock stopped in a GT reset), and when the FIFO stays empty for TMO core cycles inside a frame (the MAC
 //      sends a frame's beats back to back; only the 1-in-33 clock gaps and the crossing phase leave the output empty
 //      for 1-2 cycles). So a frame cut midway gets its (bad) verdict promptly, as before (FCS speculation waits on it);
 //    - rd_rst, and HOLD cycles after it: no output, the output frame state is cleared, and beats read are dropped
@@ -32,7 +32,7 @@ module tr_rxcdc #(
     parameter integer HOLD   = 2,             // core cycles after rd_rst without output
     parameter integer RD_REG = 0              // timing fallback: 1 registers the output (+1 core cycle, 6.2 ns)
 ) (
-    input  wire         wr_clk, wr_rst,       // MAC RX clock and reset (wr_rst asserts asynchronously)
+    input  wire         wr_clk, wr_rst,       // MAC RX clock and reset (a register: rst_sync, asynchronous assert)
     input  wire         s_valid, s_last, s_user,
     input  wire [63:0]  s_data,
     input  wire [7:0]   s_keep,
@@ -79,10 +79,11 @@ module tr_rxcdc #(
 
     // ---------------- read side (tx_clk) ----------------
     (* ASYNC_REG = "TRUE" *) reg [AW:0] rxq_wpg_s1 = 0, rxq_wpg_s2 = 0;
+    // wr_rst into the core clock: a plain synchronous 2-flop sync (review-am B1, #23: an asynchronous preset here drove
+    // term / take -> rp combinationally, and a wr_rst edge inside rp's setup window could corrupt the reset-less read
+    // pointer for good). wr_rst is a register output (rst_sync) and stays high while the RX clock is stopped.
     (* ASYNC_REG = "TRUE" *) reg rxq_wrst_s1 = 1'b1, rxq_wrst_s2 = 1'b1;
-    always @(posedge rd_clk or posedge wr_rst)
-        if (wr_rst) begin rxq_wrst_s1 <= 1'b1;  rxq_wrst_s2 <= 1'b1; end
-        else        begin rxq_wrst_s1 <= 1'b0;  rxq_wrst_s2 <= rxq_wrst_s1; end
+    always @(posedge rd_clk) begin rxq_wrst_s1 <= wr_rst;  rxq_wrst_s2 <= rxq_wrst_s1; end
     // not empty: the read pointer against the write pointer after its 2 sync flops (no logic between the stages)
     wire        ne = rpg != rxq_wpg_s2;
     wire [W-1:0] qa = mem[rp[AW-1:0]];
