@@ -10,7 +10,7 @@
 //
 // Frames, because tr_rx (and the responder's frame FIFO) find a frame's start as the first beat after a last, and so
 // must never see a frame without its last beat or a beat without its head:
-//  write side: first = the first beat after a last (or after wr_rst). The whole-frame gate decides once per frame, at
+//  write side: first = the first beat after a last (or after wr_rst, synchronized into wr_clk). The whole-frame gate decides once per frame, at
 //    its first beat: a frame that starts while the FIFO is not writable (wr_rst, full) is not written at all; one that
 //    meets such a state midway is not written from there on (it lacks its last beat).
 //  read side (the output is a frame stream again):
@@ -56,10 +56,17 @@ module tr_rxcdc #(
 `else
     wire        wfull = wpg == {~rxq_rpg_s2[AW:AW-1], rxq_rpg_s2[AW-2:0]};
 `endif
+    // wr_rst into the write clock: 2 synchronous flops (review-am, #23). wr_rst is asserted asynchronously (eth10g
+    // rst_sync), so it must not reach the reset-less write pointer's next state (blocked -> wen -> wp) directly.
+    // While the synchronized reset is high (it lasts >= 1 edge after the RX clock restarts: rst_sync holds wr_rst for
+    // its stages) and no beat comes, the frame state clears; beats in that window belong to the MAC's new session
+    // (the MAC itself is reset by wr_rst) and are tracked as frames but not written (blocked).
+    (* ASYNC_REG = "TRUE" *) reg rxq_wrstw_s1 = 1'b1, rxq_wrstw_s2 = 1'b1;
+    wire        wrst = rxq_wrstw_s2;
     reg         inw = 1'b0;                   // the MAC output is inside a frame
     wire        wfirst = ~inw;
     reg         skip = 1'b0;                  // the current frame is not written (from here on)
-    wire        blocked = wr_rst | wfull;
+    wire        blocked = wrst | wfull;
 `ifdef MUT_RXQ_NOGATE
     wire        skip_now = blocked;                                 // mutant: per-beat only, no whole-frame decision
 `else
@@ -68,9 +75,12 @@ module tr_rxcdc #(
     wire        wen = s_valid & ~skip_now;
     always @(posedge wr_clk) begin
         rxq_rpg_s1 <= rpg;  rxq_rpg_s2 <= rxq_rpg_s1;
+        rxq_wrstw_s1 <= wr_rst;  rxq_wrstw_s2 <= rxq_wrstw_s1;
         if (s_valid) begin inw <= ~s_last;  skip <= s_last ? 1'b0 : skip_now; end
-        else if (blocked) skip <= 1'b1;
-        if (wr_rst) inw <= 1'b0;
+        else begin
+            if (blocked) skip <= 1'b1;
+            if (wrst) inw <= 1'b0;
+        end
         if (wen) begin
             mem[wp[AW-1:0]] <= {wfirst, s_user, s_last, s_keep, s_data};
             wp <= wp + 1'b1;  wpg <= b2g(wp + 1'b1);

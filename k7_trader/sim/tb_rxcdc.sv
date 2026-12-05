@@ -3,8 +3,9 @@
 // Source: MAC-like frames (back to back, 1..24 beats, some bad on the last beat); beat data = {id, beat index, tag}.
 // Phase 1 (quiet): no resets. Every frame must come out whole, in order, with its verdict; latency first beat
 //   written -> first beat out, against the axis_async_fifo 512 that trader_port had before (same stream).
-// Phase 2 (chaos): wr_rst asserted asynchronously at random points (mid-frame too), sometimes with rx_clk stopped
-//   for a while (GT reset), released at an rx_clk edge; rd_rst pulses (the consumer, as tr_shell, is reset one cycle
+// Phase 2 (chaos): wr_rst asserted asynchronously at random points, half of them mid-frame by construction (at
+//   least 10 per run), sometimes with rx_clk stopped for a while (GT reset), released at an rx_clk edge >= 3 edges
+//   after it runs again (as rst_sync); rd_rst pulses (the consumer, as tr_shell, is reset one cycle
 //   longer); tx_clk stalls of 70..150 cycles without reset (the FIFO fills: the whole-frame gate), half of them with
 //   the source then idle for ~100 cycles (a frame cut by the full FIFO is the last one: the empty timeout closes it).
 // Consumer checks on the output (what tr_rx / the responder's frame FIFO need):
@@ -59,6 +60,7 @@ module tb_rxcdc;
     int nbeats [int]; bit fbad [int]; bit fcomplete [int]; real t_first [int];
     int id = 0, bi = 0, nb = 0, gap = 0, phase = 0, nsent = 0;
     bit infr = 0, pause_src = 0;
+    int nwr_mid = 0;
     function automatic [63:0] word(int i, int b); word = {i[31:0], b[15:0], 16'hA5C3 ^ i[15:0]}; endfunction
     always @(posedge rclk or posedge wrst) begin
         if (wrst) begin
@@ -137,6 +139,7 @@ module tb_rxcdc;
 
     initial begin
         automatic int nwr = 0, nrd = 0, nst = 0;
+        nwr_mid = 0;
         #200_000; @(posedge rclk) wrst <= 0; @(posedge tclk) rrst <= 0;
         repeat (50) @(posedge tclk);
         phase = 1;
@@ -158,9 +161,17 @@ module tb_rxcdc;
                     repeat (200 + rnd(3000)) @(posedge tclk);
                     case (rnd(3))
                         0: begin                                   // wr_rst, asserted asynchronously
-                            #(rnd(6000)); wrst = 1; nwr++;
+                            // half of them exactly mid-frame: at a random beat of the frame being sent
+                            if (rnd(2)) begin
+                                automatic int k = 1 + rnd(6);
+                                wait (infr && bi >= 1);
+                                repeat (k) @(posedge rclk);
+                                #(rnd(6000));
+                            end else #(rnd(6000));
+                            if (infr) nwr_mid++;
+                            wrst = 1; nwr++;
                             if (rnd(2)) begin rstop = 1; #(rnd(400_000)); rstop = 0; end
-                            repeat (2 + rnd(20)) @(posedge rclk); wrst <= 0;
+                            repeat (3 + rnd(20)) @(posedge rclk); wrst <= 0;   // rst_sync: >= 3 edges after release
                         end
                         1: begin @(posedge tclk) rrst <= 1; repeat (1 + rnd(6)) @(posedge tclk); rrst <= 0; nrd++; end
                         2: begin                                   // tx_clk stall: the FIFO fills
@@ -175,8 +186,9 @@ module tb_rxcdc;
             end
         join
         repeat (300) @(posedge tclk);
-        $display("seed %0d ppm %0d: sent %0d frames (%0d complete), out %0d frames (%0d good, %0d bad), wr_rst %0d, rd_rst %0d, tx stalls %0d, errors %0d",
-                 SEED, PPM, id, nsent, nout, ngood, nbad, nwr, nrd, nst, err);
+        $display("seed %0d ppm %0d: sent %0d frames (%0d complete), out %0d frames (%0d good, %0d bad), wr_rst %0d (mid-frame %0d), rd_rst %0d, tx stalls %0d, errors %0d",
+                 SEED, PPM, id, nsent, nout, ngood, nbad, nwr, nwr_mid, nrd, nst, err);
+        if (nwr_mid < 10) fail($sformatf("only %0d mid-frame wr_rst", nwr_mid));
         if (err == 0) $display("PASS rxcdc (TEST PASSED)"); else $display("FAIL rxcdc (TEST FAILED)");
         $finish;
     end
