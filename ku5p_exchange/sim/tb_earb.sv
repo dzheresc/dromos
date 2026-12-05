@@ -264,8 +264,8 @@ module tb_earb;
             if (cyc > TMAX) begin fail("time out"); break; end
         end
         if (dl) begin
-            $display("deadlock: no transfer for 3000 cycles; engine 0 / 1 next items: stream %0d / %0d, %0d / %0d CLEAR-done pending, DEPTH %0d",
-                     scr[0].size() ? scr[0][0].s : -1, scr[1].size() ? scr[1][0].s : -1, lg_x[0].size(), lg_x[1].size(), DEPTH);
+            $display("deadlock: no transfer for 3000 cycles; engine 0 / 1 next script items: stream %0d / %0d (0 OE, 1 MD, 2 log), DEPTH %0d",
+                     scr[0].size() ? scr[0][0].s : -1, scr[1].size() ? scr[1][0].s : -1, DEPTH);
             for (int e = 0; e < 2; e++) begin
                 if (buf_q[e][2].size()) $display("  engine %0d: log word held: kind %h code %0d%s", e, buf_q[e][2][0][79:72], buf_q[e][2][0][111:96],
                                                  buf_q[e][2][0][79:72] == 8'h20 && buf_q[e][2][0][111:96] == 1 ? " (CLEAR-done)" : "");
@@ -274,7 +274,9 @@ module tb_earb;
                 // the expected cause: an engine blocked on its CLEAR-done record, which ex_earb holds for the epoch beats
                 if (buf_q[e][2].size() && buf_q[e][2][0][79:72] == 8'h20 && buf_q[e][2][0][111:96] == 1) dl_clr = 1;
             end
-            if (EXPECT_DEADLOCK && !dl_clr) fail("deadlock, but not on a CLEAR-done record");
+            // (review-am nit) the deadlock must be the CLEAR-done hold: some engine holds its CLEAR-done record unsent (the
+            // other engine may be stuck behind it, e.g. on a held MD 'Q' that waits for the first engine's MD)
+            if (EXPECT_DEADLOCK && !dl_clr) fail("deadlock, but no engine holds a CLEAR-done record");
             if (!EXPECT_DEADLOCK) fail("deadlock");
         end else if (EXPECT_DEADLOCK) fail($sformatf("no deadlock with DEPTH %0d (expected: the CLEAR-done hold needs the output slices)", DEPTH));
         if (!dl) begin
