@@ -131,5 +131,35 @@ elif mut in ('oe_e_before_a', 'oe_after_final', 'oe_leaves', 'oe_sym_swap', 'oe_
             a, b = next((x, y) for x, y in zip(As, As[1:]) if (u16(e[x], 4) == u16(e[y], 4)) == same)
             e.insert(a, e.pop(b))
         save('exsim.log', e)
+elif mut in ('jr_swap', 'late_1024'):
+    # review-am (PR #25), on the exchange's OE-out to the flow client (peer port TRADER - 198 = 29002 in run.sh logs):
+    # jr_swap: a same-symbol 'C' 'U' moved ahead of an earlier first response and turned into a 'J' 'R' (a 'J' 'R'
+    # stays in its symbol's order: must be flagged); late_1024: a client 'A' moved after > 1024 later tokens (a long
+    # delay, not a token restart: must be flagged)
+    P = TRADER - 198
+    e = load('exsim.log')
+    u32 = lambda r, o: struct.unpack_from('<I', r, 32 + o)[0]; u16 = lambda r, o: struct.unpack_from('<H', r, 32 + o)[0]
+    peer = lambda r: struct.unpack_from('<H', r, 24)[0]
+    def firstresp(r): t = mtype(r); return t == 'A' or t == 'J' or (t == 'C' and chr(r[33]) == 'U')
+    oe = [k for k, r in enumerate(e) if kind(r) == 0x02 and peer(r) == P]
+    done = False
+    if mut == 'jr_swap':
+        for idx in range(len(oe) - 1, 0, -1):
+            k = oe[idx]
+            if mtype(e[k]) == 'C' and chr(e[k][33]) == 'U':
+                s_, t_ = u16(e[k], 4), u32(e[k], 8)
+                prev = [j for j in oe[:idx] if u16(e[j], 4) == s_ and firstresp(e[j]) and u32(e[j], 8) < t_]
+                if prev:
+                    e[k][32] = ord('J'); e[k][33] = ord('R'); e.insert(prev[-1], e.pop(k)); done = True; break
+    else:
+        fr = [k for k in oe if firstresp(e[k])]
+        for idx, k in enumerate(fr):
+            if mtype(e[k]) != 'A': continue
+            t_ = u32(e[k], 8)
+            if [q for q in oe if q != k and u32(e[q], 8) == t_]: continue   # an 'A' with no other response of its token
+            later = [j for j in fr[idx + 1:] if u32(e[j], 8) > t_ + 1100]
+            if later: rec = e.pop(k); e.insert(later[0], rec); done = True; break
+    if not done: raise SystemExit('mutation target not found')
+    save('exsim.log', e)
 else:
     raise SystemExit('unknown mutation ' + mut)

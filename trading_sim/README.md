@@ -136,8 +136,11 @@ per destination, each trader / client log's OE-in):
 - "OE token order": a token's first response is 'A' / 'J' (or 'C' 'U' / 'J' to a cancel); its 'E' and 'C' 'I'/'K' come
   after its 'A'; nothing after its final until the token is reused; 'E' leaves fall. A token first seen through an
   'E' / 'C' is taken as opened before the log started (an 'A' for it later is flagged).
-- "OE symbol order": per symbol, first-response tokens increase (a drop of more than 1024 = a token restart, e.g. the
-  K7 after a shell reset); on the exchange stream 'E' match ids increase (reset at a CLEAR).
+- "OE symbol order": per symbol, first-response tokens increase; on the exchange stream 'E' match ids do not decrease
+  (a self-cross sends both 'E's of one match to the session; reset at a CLEAR). Only a 'J' 'T' is exempt (its symbol
+  field means nothing). A token restart starts the symbol order afresh, with a "note:" line: a drop of more than 1024
+  to a token < 1024 (the K7 after a shell reset) or by more than 2^24 (a restarted oec's new clock-based base). A
+  late response more than 1024 tokens behind is still flagged (mutant late_1024).
 - Not visible in the logs: a resting-order 'E' caused by another session's input overtaking the session's own later
   'A' on the same symbol; tb_model checks the full per-symbol order against the golden model.
 - The exchange summary's "OE in -> first response" pairs an input with the next output datagram to that peer, so with
@@ -233,7 +236,8 @@ flagged. The clean logs must exit 0. The corruptions:
 - a dropped log record, and an exchange record spliced into the trader log;
 - OE response order (one mutant per rule): a trader 'E' before its 'A', a response after the final one, an 'E' whose
   leaves don't fall (OE token order); a same-symbol 'A' moved ahead of the earlier one, two same-symbol match ids
-  swapped (OE symbol order). A trader 'A' moved ahead of an earlier one on ANOTHER symbol must pass (allowed reorder).
+  swapped, a same-symbol 'C' 'U' moved ahead and turned into 'J' 'R' (jr_swap), a client 'A' moved after > 1024 later
+  tokens (late_1024) (OE symbol order). A trader 'A' moved ahead of an earlier one on ANOTHER symbol must pass.
 
 `test/test_layout.py` builds logs by hand in the FPGA/spec record layouts:
 - trader 0x10 fired: `peer_ip` = fv, `peer_port` = side << 8 | symbol;

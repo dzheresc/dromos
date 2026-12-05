@@ -515,7 +515,8 @@ header; needs the packaged HLS IP for tb_ex and tb_model):
   (ts masked), datagram seqs contiguous. XDEFS mutants: `-d MUT_SWAP_SAME` (two same-symbol responses to one
   port swapped) FAILs; `-d MUT_SWAP_CROSS` (different symbols) PASSes, and FAILs with `-d CMP_PORT_ONLY` (the old
   per-port compare). `-d MD_PER_SYM`: MD compared per symbol in order (N > 1 match engines interleave events across
-  symbols; datagram seq contiguity still checked). PASS: 292 OE inputs + 8 register writes,
+  symbols; datagram seq contiguity still checked); `-d MD_PER_SYM -d MUT_MD_SWAP_SAME` (two same-symbol MD messages
+  swapped) FAILs. PASS: 292 OE inputs + 8 register writes,
   604 OE responses and 415 MD messages equal to the model. It found an ex_tx bug (both MD buffers full:
   the second destination's copy taken from the newer buffer, losing and duplicating datagrams), fixed.
 
