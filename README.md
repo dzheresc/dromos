@@ -22,6 +22,8 @@ New here? Start with **[docs/exchange-guide.md](docs/exchange-guide.md)**. It co
 | `k7_trader/` | K7: fair-value arbitrage trader with an HLS strategy core, kill switch, rate limit and log DMA. Host tools `trlog`, `trctl`. |
 | `order_client/` | `oec`: single orders, liquidity flow, market-data listener, log decode. Bench runbook in `BENCH.md`. |
 | `trading_sim/` | The whole system in software (exsim, trsim, oec) and `simcheck`, the log checker for software and card runs. |
+| `web_client/` | Order-entry web app (v0.4, planning): gateway + React UI, reached through `ssh -L` on zlab. Plan in `web_client/PLAN.md`. |
+| `refdata/` | Reference data: instruments (name, tick, band), the source for the web app's reference-data channel. |
 | `tools/fpgaflash/` | Flash tool for both cards over PCIe. |
 | `docs/` | Newcomer guide; lab wiring map `10g-lab-map.html` (open it in a browser). |
 | `archive/` | The earlier Dromos prototype: C++ reference engine, `book_core` RTL in Verilator, design plan. Kept for reference; to be archived. |

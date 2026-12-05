@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "as_of": "2026-12-05",
+  "note": "Reference data for the dromos exchange (web_client/PLAN.md section 5). band_base must match the exchange's band (exctl band); band_width and qty_max are fixed by the exchange (protocol.md).",
+  "instruments": [
+    { "id": 0, "name": "SYM0", "description": "Symbol 0", "tick": "0.01", "band_base": 10000, "band_width": 4096, "qty_max": 1048575, "status": "active" },
+    { "id": 1, "name": "SYM1", "description": "Symbol 1", "tick": "0.01", "band_base": 10000, "band_width": 4096, "qty_max": 1048575, "status": "active" },
+    { "id": 2, "name": "SYM2", "description": "Symbol 2", "tick": "0.01", "band_base": 10000, "band_width": 4096, "qty_max": 1048575, "status": "active" },
+    { "id": 3, "name": "SYM3", "description": "Symbol 3", "tick": "0.01", "band_base": 10000, "band_width": 4096, "qty_max": 1048575, "status": "active" }
+  ]
+}
