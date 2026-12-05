@@ -125,8 +125,9 @@ elif mut in ('oe_e_before_a', 'oe_after_final', 'oe_leaves', 'oe_sym_swap', 'oe_
             k = next(k for k, r in enumerate(e) if kind(r) == 0x02 and mtype(r) == 'E' and u32(r, 28) > 0)
             d = bytearray(e[k]); struct.pack_into('<I', d, 32 + 28, u32(e[k], 28) - 1)
             e.insert(k + 1, d); save('exsim.log', e); raise SystemExit(0)
-        if mut == 'oe_selfcross_swap':  # review-am nit: a self-cross pair in the wrong order: an aggressor 'E' (another
-            # token, liquidity 'R') with the same match id put just BEFORE a resting 'E' (liquidity 'A') on its session
+        if mut == 'oe_selfcross_swap':  # review-am nit: an aggressor-before-resting pair on one session: an EXTRA aggressor
+            # 'E' (another token, liquidity 'R', same match id) inserted just BEFORE a resting 'E' (liquidity 'A'); not a swap
+            # of an existing pair (the logs have no self-cross), so fill consistency also flags it ("2 aggressor E")
             k = next(k for k, r in enumerate(e) if kind(r) == 0x02 and mtype(r) == 'E' and r[34] == ord('A'))
             d = bytearray(e[k]); d[34] = ord('R'); struct.pack_into('<I', d, 32 + 8, 0x7FFFFFF0)
             e.insert(k, d); save('exsim.log', e); raise SystemExit(0)
