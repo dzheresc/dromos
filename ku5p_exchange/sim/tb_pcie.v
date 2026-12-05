@@ -1,6 +1,6 @@
 // ku5p_exchange gate 2 (architecture.md): ku5p_pcie's sim/tb.v run against the exchange's BAR0
 // decode: pcie_cq_pio + spi_regs (byte-identical copies) with ex_regs ORed onto the read data as
-// in ku5p_exchange/rtl/top.v (and ex_logdma's 0x100..0x17F block), VERSION 0x00100011 and ku5p_10g's
+// in ku5p_exchange/rtl/top.v (and ex_logdma's 0x100..0x17F block), VERSION 0x00100012 and ku5p_10g's
 // FEAT. Every ku5p_pcie check is kept (ID, CTRL, SCRATCH, multi-DW UR, SPI JEDEC and a 4-byte read
 // through the flash model), plus: VERSION, FEAT, the REBOOT signature, MAGIC at 0xE28, a reserved
 // trading offset reads 0, LDMA_ID at 0x17C, an LDMA register write / read back, 0x180 reads 0.
@@ -60,7 +60,7 @@ module tb;
     .c_rest_inc(1'b0), .c_rest_dec(1'b0), .c_rej_i(4'd0), .c_in_drop(1'b0),
     .c_lane_rx(4'd0), .c_lane_tx(4'd0), .c_lane_drop(4'd0), .c_dg_in(1'b0), .c_dg_out(1'b0),
     .sessions(5'd0), .md_seq(32'd0), .epoch(8'd1));
-  spi_regs #(.ID(32'h4B555043), .VERSION(32'h00100011), .FEAT(32'hA), .HALF_RESET(8'd8)) regs(
+  spi_regs #(.ID(32'h4B555043), .VERSION(32'h00100012), .FEAT(32'hA), .HALF_RESET(8'd8)) regs(
     .clk(clk), .rst(rst), .req(req), .we(we), .addr(addr), .wdata(wdata), .ack(ack), .rdata(spi_rdata),
     .link_status(32'h0000B21A), .spi_sck(sck), .spi_cs_n(cs_n), .spi_mosi(mosi), .spi_miso(miso),
     .spi_sel(sel), .busy_o(busy), .dbg0(32'd0), .dbg1(32'd0), .dbg2(32'd0));
@@ -120,7 +120,7 @@ module tb;
     repeat (300) @(posedge clk); rst = 0;
     repeat (600) @(posedge clk);   // init dummy clocks
     mrd(32'h000, v); chk(v, 32'h4B555043, "ID");
-    mrd(32'h004, v); chk(v, 32'h00100011, "VERSION");
+    mrd(32'h004, v); chk(v, 32'h00100012, "VERSION");
     mrd(32'h00C, v); chk(v, 32'h00000008, "CTRL reset");
     mrd(32'h020, v); chk(v, 32'h0000000A, "FEAT");
     mrd(32'h0FC, v); chk(v, 32'h52425431, "REBOOT signature");

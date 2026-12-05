@@ -15,7 +15,7 @@
 // frame whose first beat is written (with s_first), and ex_rx rolls the cut one back then.
 `default_nettype none
 module ex_rxcdc #(
-    parameter integer RD_REG = 1              // 1 (0x00100011): the LUTRAM read is registered (+1 core cycle, 6.4 ns); 0: async read into ex_rx
+    parameter integer RD_REG = 0              // 0: async read into ex_rx (0x00100012; the route gate RXCDC DATA bounds it); 1: registered (+6.4 ns)
 ) (
     input  wire         wr_clk, wr_rst,       // lane RX clock and reset
     input  wire         r_beat, r_tlast, r_tuser, r_tfirst,
@@ -52,8 +52,15 @@ module ex_rxcdc #(
     reg  [AW:0] rp = 0, rpg = 0;
     (* ASYNC_REG = "TRUE" *) reg [AW:0] rxq_wpg_s1 = 0, rxq_wpg_s2 = 0;
 
+    // wr_rst (lane_rxrst) is asserted asynchronously (qsfp10g rst_sync's preset): it must not reach the reset-less
+    // pointers' next state combinationally, or an edge inside wp's setup window could leave wp / wpg inconsistent
+    // for good (review-am B1 on #22, as tr_rxcdc f6333e5). A plain 2-flop synchronizer in wr_clk; it holds while the
+    // lane clock is stopped (wr_rst stays high then). The 2 cycles it adds are harmless: the MAC, reset by the same
+    // signal, sends nothing, and a frame already running is cut 2 beats later instead (tb_rr / tb_rrraw).
+    (* ASYNC_REG = "TRUE" *) reg [1:0] rxq_wrst_s = 2'b11;
+    always @(posedge wr_clk) rxq_wrst_s <= {rxq_wrst_s[0], wr_rst};
     reg  skip = 1'b0;                          // the current frame is not written
-    wire blocked = wr_rst | wfull;             // full: a mid-frame beat would be lost (the core clock stalled)
+    wire blocked = rxq_wrst_s[1] | wfull;      // full: a mid-frame beat would be lost (the core clock stalled)
 `ifdef MUT_RXQ_NOGATE
     wire skip_now = blocked;                                        // mutant: per-beat only, no whole-frame decision
 `else
