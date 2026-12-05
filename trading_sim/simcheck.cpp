@@ -184,9 +184,9 @@ int main(int argc, char** argv) {
   //    ('J', 'C', 'E' with leaves 0) until a new first response (a token reused, e.g. the K7 after a shell reset);
   //    'E' leaves strictly decreasing.
   //  "OE symbol order": per symbol, the tokens of first responses ('A' / 'J' / 'C' 'U') increase (the session's
-  //    inputs are answered in input order per symbol; a drop of more than 1024 below the stream's previous first
-  //    response = a token restart, e.g. the K7 after a shell reset, starts afresh), and on
-  //    the exchange stream the 'E' match ids increase (reset at a CLEAR).
+  //    inputs are answered in input order per symbol; a token restart starts afresh, printed as a note: a drop of more
+  //    than 1024 to a token < 1024 (the K7 after a shell reset) or by more than 2^24 (a restarted oec's new base)), and on
+  //    the exchange stream the 'E' match ids do not decrease (equal: a self-cross; reset at a CLEAR).
   // Not checkable from logs: a resting-order 'E' (liquidity 'A', caused by another session's input) overtaking the
   // same session's own later 'A' on that symbol; tb_model covers it against the golden model.
   {
@@ -204,10 +204,17 @@ int main(int argc, char** argv) {
         k.no_a = false;
         k.st = t == tp::kAccepted ? 1 : 2;
         if (t == tp::kAccepted) k.leaves = m.accepted.qty;
-        // a 'J' to malformed traffic (bad symbol 'S', bad type 'T', unknown / other-engine ref 'R') comes from another
-        // engine and may cross this symbol's responses (protocol.md): no symbol-order check for it
-        if (t == tp::kRejected && (m.rejected.reason == 'S' || m.rejected.reason == 'T' || m.rejected.reason == 'R')) return;
-        if (uint64_t(token) + 1024 < S.last_any) S.last_first.clear();  // tokens restarted (K7 shell reset): new life
+        // a 'J' 'T' (unknown message type: its symbol field means nothing) may come from another engine than its
+        // symbol field's and cross that symbol's responses (protocol.md): no symbol-order check for it. 'S' and 'R'
+        // are answered by the engine of their own symbol field, in that symbol's order: checked.
+        if (t == tp::kRejected && m.rejected.reason == 'T') return;
+        // a token restart: a drop of more than 1024 to either a small token (< 1024: the K7 restarts at 1 after a shell
+        // reset) or by more than 2^24 (a restarted oec's new clock-based base, when it wraps). Anything else going back
+        // is an order error.
+        if (uint64_t(token) + 1024 < S.last_any && (token < 1024 || uint64_t(token) + (1u << 24) < S.last_any)) {
+          std::printf("  note: %s: token restart assumed (token %u after %u): symbol order starts afresh\n", where, token, S.last_any);
+          S.last_first.clear();
+        }
         S.last_any = token;
         auto it = S.last_first.find(sym);
         if (it != S.last_first.end() && token <= it->second)
@@ -223,7 +230,7 @@ int main(int argc, char** argv) {
           if (e.leaves == 0) k.st = 2;
           if (exch) {
             auto it = S.last_match.find(sym);
-            if (it != S.last_match.end() && e.match_id <= it->second)
+            if (it != S.last_match.end() && e.match_id < it->second)  // equal: a self-cross, both E of one match to this session
               V.add("OE symbol order", "%s: sym %u: 'E' match %u after match %u", where, sym, e.match_id, it->second);
             S.last_match[sym] = e.match_id;
           }

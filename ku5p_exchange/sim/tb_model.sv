@@ -218,6 +218,15 @@ module tb_model;
         // MD in order (MD_PER_SYM: per symbol in order, for N > 1 match engines whose events interleave across
         // symbols; MD seq contiguity is still checked on every datagram above)
         if (ngm != nem) begin $display("FAIL MD count: got %0d want %0d", ngm, nem); err = err + 1; end
+`ifdef MUT_MD_SWAP_SAME
+        begin : mut_md     // negative control for MD_PER_SYM: two consecutive same-symbol MD messages swapped -> must FAIL
+            integer a; reg [255:0] t;
+            for (a = 0; a + 1 < ngm; a = a + 1)
+                if (got_md[a][47:32] == got_md[a + 1][47:32] && got_md[a][191:0] !== got_md[a + 1][191:0]) begin
+                    t = got_md[a]; got_md[a] = got_md[a + 1]; got_md[a + 1] = t;
+                    $display("MUT_MD_SWAP_SAME: swapped received MD #%0d/#%0d (sym %0d)", a, a + 1, got_md[a][47:32]); a = ngm; end
+        end
+`endif
 `ifdef MD_PER_SYM
         begin : mdcmp
             integer gm [int];  integer e, k, sm;

@@ -99,7 +99,7 @@ every copy). ARP/ping/UDP-echo port 7 keep working on all ports as in ku5p_10g /
   for one symbol leave in the order the exchange processed that symbol's inputs, and a token's own
   responses keep the order above (`'A'`/`'J'` first, then its `'E'`s, then its final `'C'`). Responses
   for **different symbols may interleave in any order** on one session (user decision 2026-12-05:
-  per-symbol match engines / per-lane TX may answer them independently). The session's datagram `seq`
+  per-symbol match engines may answer them independently). The session's datagram `seq`
   is still contiguous: it is assigned at send. There is no ordering between different sessions, or
   between OE and MD. MD stays in MD `seq` order per lane, with each symbol's book updates in order.
   simcheck checks this per (session, symbol, token) ("OE token order", "OE symbol order"); tb_model
@@ -107,10 +107,13 @@ every copy). ARP/ping/UDP-echo port 7 keep working on all ports as in ku5p_10g /
 - **Tokens must be unique per session** (OUCH style): every `'O'` and `'X'` a session sends carries a
   token it has not used before (`oec` and the K7 count up; the K7 restarts at 1 after a shell reset,
   so a reused token only follows that token's final response). The per-token guarantee holds for
-  well-formed traffic. **Exception:** a `'J'` to malformed traffic (`'S'` bad symbol, `'T'` bad type,
-  `'R'` for an `'X'` whose symbol doesn't match its order, i.e. a ref of another engine) can come from
-  a different engine than the session's other messages for that token or symbol, and may cross other
-  symbols' responses on the session, including those of a reused token.
+  well-formed traffic. Every response is in its **own symbol field's** order: a `'J'` `'S'` (bad
+  symbol, answered by engine 0, which owns no invalid symbol) and a `'J'` `'R'` (from the engine of the
+  `'X'`'s own symbol, also when the ref belongs to another engine's order) stay in order for the
+  symbol they carry; a `'J'` `'R'` can only be out of order relative to the ORDER's symbol / engine,
+  when the `'X'` carried a different symbol. **Exception:** a `'J'` `'T'` (unknown message type: its
+  symbol field means nothing) may cross any symbol's responses on the session, including those of a
+  reused token.
 
 ### `'A'` Accepted
 | off | size | field |
