@@ -64,10 +64,14 @@ class Engine {
   unsigned dgram_ = 0;
 
   void oe(msg_t m, int sess, bool epoch = false) {
-    oe_word w = 0; w(255, 0) = m; w(259, 256) = sess; w[261] = epoch; w(277, 262) = dgram_; oe_.push_back(w);
+    oe_word w = 0; w(255, 0) = m; w(259, 256) = sess; w[261] = epoch; w(277, 262) = dgram_;
+    if (NENG > 1) w[278] = clr_ && !epoch;
+    oe_.push_back(w);
   }
   void md(msg_t m, bool snap = false, bool epoch = false) {
-    md_word w = 0; w(255, 0) = m; w[257] = snap; w[258] = epoch; md_.push_back(w);
+    md_word w = 0; w(255, 0) = m; w[257] = snap; w[258] = epoch;
+    if (NENG > 1) w[259] = clr_ && !epoch;
+    md_.push_back(w);
   }
   void log(Out& o, uint64_t ts, unsigned kind, int lane, unsigned code, uint32_t w0, uint32_t w1,
            uint32_t aux, msg_t m) {
@@ -77,7 +81,11 @@ class Engine {
     o.log.push_back(r);
   }
   static int book(int sym, int side) { return sym * 2 + side; }
-  static uint32_t ref_of(uint32_t gen, int slot) { return (gen << 14) | (uint32_t)slot; }
+  // per-symbol engines (me_types.h NENG / ENG): slot = local slot, the ref carries slot * NENG + ENG
+  static uint32_t ref_of(uint32_t gen, int slot) { return (gen << 14) | (uint32_t)(slot * NENG + ENG); }
+  static bool owns(unsigned sym) { return sym < (unsigned)NSYM && sym % NENG == (unsigned)ENG; }
+  uint32_t mid_now() const { return (match_id - 1) * NENG + 1 + ENG; }
+  bool clr_ = false;  // CLEAR outputs (tagged for ex_earb when NENG > 1)
   static unsigned side_c(int side) { return side ? 'S' : 'B'; }
 
   msg_t top_msg(int sym, uint64_t ts) {
@@ -105,7 +113,9 @@ class Engine {
     if (type == CTL_CLEAR) {
       bool had[NSYM] = {};
       uint32_t n = 0;
+      clr_ = true;
       for (int b = 0; b < NBOOK; b++) {
+        if (!owns(b >> 1)) continue;
         int side = b & 1;
         while (!lv[b].empty()) {
           auto it = side == 0 ? std::prev(lv[b].end()) : lv[b].begin();
@@ -130,13 +140,14 @@ class Engine {
         if (had[s]) md(top_msg(s, ts));
       oe(0, 0, true);
       md(0, false, true);
+      clr_ = false;
       for (auto& r : ord) r.valid = false;
       fstack.clear(); hwm = 0; match_id = 0; full_logged = false;
       log(o, ts, LOG_STATE, lane, EV_CLEAR_DONE, 1, 0, n, m);
     } else if (type == CTL_BAND) {
       unsigned sym = fld<4, 2>(m);
       uint32_t b = fld<12, 4>(m);
-      if (sym < NSYM && lv[book(sym, 0)].empty() && lv[book(sym, 1)].empty() &&
+      if (owns(sym) && lv[book(sym, 0)].empty() && lv[book(sym, 1)].empty() &&
           b <= 0xFFFFFFFFu - (NLVL - 1)) {
         base[sym] = b;
         log(o, ts, LOG_STATE, lane, EV_BAND_SET, b, sym, 0, m);
@@ -149,7 +160,7 @@ class Engine {
       if (sym < NSYM) { halted[sym] = h; log(o, ts, LOG_STATE, lane, EV_HALT, h, sym, 0, m); }
       else log(o, ts, LOG_ERROR, lane, EV_BAD_CTRL, type, sym, 0, m);
     } else if (type == CTL_SNAP) {
-      for (int s = 0; s < NSYM; s++) md(top_msg(s, ts), true);
+      for (int s = 0; s < NSYM; s++) if (owns(s)) md(top_msg(s, ts), true);
     } else {
       log(o, ts, LOG_ERROR, lane, EV_BAD_CTRL, type, (unsigned)fld<4, 2>(m), 0, m);
     }
@@ -162,21 +173,22 @@ class Engine {
     if (type == 'O') {
       unsigned sc = fld<1, 1>(m), tif = fld<2, 1>(m);
       uint32_t price = fld<12, 4>(m), qty = fld<16, 4>(m);
-      bool full = fstack.empty() && hwm == NSLOT;
-      if (sym16 >= (unsigned)NSYM) rej = 'S';
+      bool full = fstack.empty() && hwm == NLSLOT;
+      if (!owns(sym16)) rej = 'S';
       else if ((sc != 'B' && sc != 'S') || tif > 1) rej = 'D';
       else if (qty == 0 || qty > MAXQTY) rej = 'Q';
       else if (halted[sym16]) rej = 'H';
       else if (price < base[sym16] || price - base[sym16] >= (uint32_t)NLVL) rej = 'P';
       else if (full) rej = 'F';
-      if (rej == 'F' && !full_logged) { log(o, ts, LOG_STATE, lane, EV_BOOK_FULL, 0, sym16, NSLOT, m); full_logged = true; }
+      if (rej == 'F' && !full_logged) { log(o, ts, LOG_STATE, lane, EV_BOOK_FULL, 0, sym16, NLSLOT, m); full_logged = true; }
       if (!rej) enter(m, sym16, user, token, sc, tif, price, qty, sess, ts);
     } else if (type == 'X') {
       uint32_t ref = fld<16, 4>(m);
-      int s = ref & (NSLOT - 1);
+      int gs = ref & (NSLOT - 1);
+      int s = gs / NENG;
       Ord& r = ord[s];
-      if (sym16 >= (unsigned)NSYM) rej = 'S';
-      else if (!r.valid || r.gen != (ref >> 14) || r.sym != (int)sym16) rej = 'R';
+      if (!owns(sym16)) rej = 'S';
+      else if (gs % NENG != ENG || !r.valid || r.gen != (ref >> 14) || r.sym != (int)sym16) rej = 'R';
       else if (r.user != user) rej = 'W';
       if (!rej) {
         msg_t before = top_msg(sym16, ts);
@@ -240,16 +252,16 @@ class Engine {
       msg_t er = 0;
       setf<0, 1>(er, 'E'); setf<1, 1>(er, side_c(r.side)); setf<2, 1>(er, 'A'); setf<4, 2>(er, sym);
       setf<6, 2>(er, r.user); setf<8, 4>(er, r.token); setf<12, 4>(er, px); setf<16, 4>(er, q);
-      setf<20, 4>(er, rref); setf<24, 4>(er, match_id); setf<28, 4>(er, r.leaves);
+      setf<20, 4>(er, rref); setf<24, 4>(er, mid_now()); setf<28, 4>(er, r.leaves);
       oe(er, r.sess);
       msg_t ea = 0;
       setf<0, 1>(ea, 'E'); setf<1, 1>(ea, sc); setf<2, 1>(ea, 'R'); setf<4, 2>(ea, sym);
       setf<6, 2>(ea, user); setf<8, 4>(ea, token); setf<12, 4>(ea, px); setf<16, 4>(ea, q);
-      setf<20, 4>(ea, ref); setf<24, 4>(ea, match_id); setf<28, 4>(ea, leaves);
+      setf<20, 4>(ea, ref); setf<24, 4>(ea, mid_now()); setf<28, 4>(ea, leaves);
       oe(ea, sess);
       msg_t me = 0;
       setf<0, 1>(me, 'E'); setf<1, 1>(me, side_c(r.side)); setf<4, 2>(me, sym); setf<8, 4>(me, rref);
-      setf<12, 4>(me, px); setf<16, 4>(me, q); setf<20, 4>(me, match_id); setf<24, 8>(me, ts);
+      setf<12, 4>(me, px); setf<16, 4>(me, q); setf<20, 4>(me, mid_now()); setf<24, 8>(me, ts);
       md(me);
       if (r.leaves == 0) {
         remove_from_level(ob, bp, h, q);

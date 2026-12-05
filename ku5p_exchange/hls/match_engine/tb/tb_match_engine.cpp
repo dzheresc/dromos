@@ -90,7 +90,7 @@ struct Gen {
     if (x < 0.92 && !refs.empty()) {  // cancel a (maybe stale) resting order
       size_t i = r(refs.size());
       uint32_t ref = refs[i];
-      int rs = ref & (NSLOT - 1);
+      int rs = (ref & (NSLOT - 1)) / NENG;      // refs come from this engine's MD 'A's: local slot
       const ref_lite::Ord& o = REF.ord[rs];
       msg_t m = 0;
       int csym = o.sym, csess = o.sess, user = o.user;
@@ -98,6 +98,7 @@ struct Gen {
       if (p(0.02)) user = user + 1;               // not the owner -> 'W'
       if (p(0.01)) ref ^= 1u << (14 + r(18));     // wrong generation -> 'R'
       if (p(0.005)) csym = NSYM + r(10);          // bad symbol -> 'S'
+      if (NENG > 1 && p(0.02)) ref ^= 1u + r(NENG - 1);  // another engine's slot (same symbol) -> 'R'
       if (p(0.03)) csess = r(16);                  // same user, other session: C-U goes to the sender
       setf<0, 1>(m, 'X'); setf<4, 2>(m, csym); setf<6, 2>(m, user); setf<8, 4>(m, token++);
       setf<16, 4>(m, ref);
@@ -116,6 +117,23 @@ struct Gen {
     return word(m, SRC_OE, sess, lane_of[sess]);
   }
 };
+
+// Per-symbol engines (doc/symeng.md): ex_disp's routing. With NENG > 1 the TB generates the whole exchange's
+// input stream and feeds this engine (ENG) only what ex_disp would send it: 'O' / 'X' / band / halt by symbol
+// (s % NENG), anything without a valid symbol to engine 0, CLEAR and snapshot to every engine.
+static bool for_me(const in_word& w) {
+  if (NENG == 1) return true;
+  msg_t m = w(255, 0);
+  unsigned type = fld<0, 1>(m), sym = fld<4, 2>(m);
+  int e;
+  if ((unsigned)w(257, 256) == SRC_CTRL) {
+    if (type == CTL_CLEAR || type == CTL_SNAP) return true;
+    e = (type == CTL_BAND || type == CTL_HALT) && sym < (unsigned)NSYM ? (int)(sym % NENG) : 0;
+  } else {
+    e = (type == 'O' || type == 'X') && sym < (unsigned)NSYM ? (int)(sym % NENG) : 0;
+  }
+  return e == ENG;
+}
 
 // rev 3: every output of one input carries the same ts (the engine's clock latched at the start).
 // This check does not rely on any reference; ts stays masked when comparing with verif's model.
@@ -175,11 +193,12 @@ int main() {
   N += genwrap;
   bool filling = false;
   int max_rest = 0;
+  long skipped = 0;  // inputs ex_disp would send to another engine (NENG > 1)
 
   for (long n = 0; n < N; n++) {
     in_word w;
     if (n < genwrap) {
-      w = g.enter(0, 'B', 1, DEFAULT_BASE, 1, 0);  // IOC buy at the band floor: nothing to hit
+      w = g.enter(ENG, 'B', 1, DEFAULT_BASE, 1, 0);  // IOC buy at the band floor: nothing to hit (own symbol)
       goto run;
     }
     if (n - genwrap == fill_from) filling = true;
@@ -213,6 +232,7 @@ int main() {
     }
   run:
     now += 64;
+    if (!for_me(w)) { skipped++; continue; }
 
     in.write(w);
     match_engine(in, oe, md, lg, now);
@@ -258,7 +278,8 @@ int main() {
     for (auto& x : ro.log) st["log " + std::to_string((unsigned)x(79, 72)) + "/" + std::to_string((unsigned)x(111, 96))]++;
     if (REF.resting() > max_rest) max_rest = REF.resting();
   }
-  printf("%ld inputs, seed %llu, max resting %d\n", N, (unsigned long long)seed, max_rest);
+  printf("%ld inputs (%ld to other engines), seed %llu, engine %d of %d, max resting %d\n", N - skipped, skipped,
+         (unsigned long long)seed, ENG, NENG, max_rest);
   for (auto& kv : st) printf("  %-12s %ld\n", kv.first.c_str(), kv.second);
   printf("references: ref_lite%s\n", golden.available() ? " + golden model (ku5p_exchange/model)" : " only (built without -DME_GOLDEN)");
   printf("TEST PASSED\n");

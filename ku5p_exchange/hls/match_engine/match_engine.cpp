@@ -52,20 +52,21 @@ static ap_uint<106> ord_pack(const Ord& o) {
 }
 
 // ---- state ----------------------------------------------------------------------------------
-static ap_uint<62> lvl_mem[NBOOK * NLVL];   // valid only where the bitmap bit is set
-static ap_uint<106> ord_mem[NSLOT];
-static slot_t nxt_mem[NSLOT];
-static slot_t prv_mem[NSLOT];
-static slot_t free_stack[NSLOT];
-static ap_uint<64> bm_mem[NBOOK * 64];      // level non-empty bits
-static ap_uint<64> summ[NBOOK];             // bit w: bm word w != 0
-static poff_t best[NBOOK];
-static bool best_ok[NBOOK];
+// (this engine's books and slots only: NLBOOK / NLSLOT, see me_types.h; slot_t holds a LOCAL slot)
+static ap_uint<62> lvl_mem[NLBOOK * NLVL];  // valid only where the bitmap bit is set
+static ap_uint<106> ord_mem[NLSLOT];
+static slot_t nxt_mem[NLSLOT];
+static slot_t prv_mem[NLSLOT];
+static slot_t free_stack[NLSLOT];
+static ap_uint<64> bm_mem[NLBOOK * 64];     // level non-empty bits
+static ap_uint<64> summ[NLBOOK];            // bit w: bm word w != 0
+static poff_t best[NLBOOK];
+static bool best_ok[NLBOOK];
 static ap_uint<32> band_base[NSYM] = {DEFAULT_BASE, DEFAULT_BASE, DEFAULT_BASE, DEFAULT_BASE};
 static bool halted[NSYM];
 static ap_uint<15> sp;          // free stack depth
 static ap_uint<15> hwm;         // next never-used slot
-static ap_uint<32> match_id;    // last match id used in this epoch
+static ap_uint<32> match_id;    // fills of this engine in this epoch (k); the id on the wire is mid(match_id)
 static bool full_logged;
 #if ME_FAST
 // the slot the next allocation will take (top of the free stack, else hwm) and its
@@ -102,6 +103,12 @@ static ap_uint<6> lo_bit(ap_uint<64> x) {
 }
 
 static ap_uint<15> lidx(ap_uint<3> b, poff_t p) { return (ap_uint<15>(b) << 12) | p; }
+// local book index of (global symbol, side)
+static ap_uint<3> bk(ap_uint<2> sym, ap_uint<1> side) { return (ap_uint<3>(sym / NENG) << 1) | side; }
+// does this engine own the (valid) symbol
+static bool owns(ap_uint<16> sym16) { return sym16 < NSYM && (NENG == 1 || sym16 % NENG == ENG); }
+// match id on the wire for this engine's k-th fill
+static ap_uint<32> mid(ap_uint<32> k) { return (k - 1) * NENG + 1 + ENG; }
 
 static void bm_set(ap_uint<3> b, poff_t p) {
   XINL
@@ -143,7 +150,7 @@ static ap_uint<32> sat32(lqty_t q) { return q > lqty_t(0xFFFFFFFFu) ? ap_uint<32
 static Top get_top(ap_uint<2> sym) {
   XINL
   Top t; t.flags = 0; t.bpx = 0; t.bqty = 0; t.apx = 0; t.aqty = 0;
-  ap_uint<3> bb = ap_uint<3>(sym) << 1, ab = bb | 1;
+  ap_uint<3> bb = bk(sym, 0), ab = bb | 1;
   if (best_ok[bb]) {
     t.flags[0] = 1; t.bpx = band_base[sym] + best[bb];
     t.bqty = sat32(lvl_unpack(lvl_mem[lidx(bb, best[bb])]).qty);
@@ -165,13 +172,17 @@ static msg_t q_msg(ap_uint<2> sym, const Top& t, ap_uint<64> ts) {
   return m;
 }
 
-static ap_uint<32> make_ref(ap_uint<18> gen, slot_t s) { return (ap_uint<32>(gen) << 14) | s; }
+// s = local slot; the ref carries the global slot s * NENG + ENG
+static ap_uint<32> make_ref(ap_uint<18> gen, slot_t s) {
+  return (ap_uint<32>(gen) << 14) | (ap_uint<14>(s * NENG) | ap_uint<14>(ENG));
+}
 static ap_uint<8> side_char(ap_uint<1> side) { return side == 0 ? 'B' : 'S'; }
 
 // Output with a one-deep hold, so the last word of an input message gets last = 1.
 struct Out {
   ap_uint<16> dgram;  // input's dgram_id, copied onto every OE output
   bool oe_have, md_have;
+  bool clr;           // CLEAR outputs: tagged for ex_earb (NENG > 1)
   oe_word oe_pend;
   md_word md_pend;
 };
@@ -180,6 +191,7 @@ static void oe_put(hls::stream<oe_word>& s, Out& o, msg_t m, ap_uint<4> sess, bo
   if (o.oe_have) s.write(o.oe_pend);
   oe_word w = 0;
   w(255, 0) = m; w(259, 256) = sess; w[261] = epoch; w(277, 262) = o.dgram;
+  if (NENG > 1) w[278] = o.clr && !epoch;
   o.oe_pend = w; o.oe_have = true;
 }
 static void md_put(hls::stream<md_word>& s, Out& o, msg_t m, bool snap, bool epoch) {
@@ -187,6 +199,7 @@ static void md_put(hls::stream<md_word>& s, Out& o, msg_t m, bool snap, bool epo
   if (o.md_have) s.write(o.md_pend);
   md_word w = 0;
   w(255, 0) = m; w[257] = snap; w[258] = epoch;
+  if (NENG > 1) w[259] = o.clr && !epoch;
   o.md_pend = w; o.md_have = true;
 }
 static void out_flush(hls::stream<oe_word>& oe, hls::stream<md_word>& md, Out& o) {
@@ -214,7 +227,7 @@ static void slot_free(slot_t s) {
 // Remove a resting order from its level (any position).
 static void unlink(slot_t s, const Ord& o) {
   XINL
-  ap_uint<3> b = (ap_uint<3>(o.sym) << 1) | o.side;
+  ap_uint<3> b = bk(o.sym, o.side);
   ap_uint<15> li = lidx(b, o.poff);
   Lvl l = lvl_unpack(lvl_mem[li]);
   bool is_h = l.head == s, is_t = l.tail == s;
@@ -264,14 +277,16 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
   ap_uint<4> lane = iw(265, 262);
   ap_uint<64> ts = now_ns;  // latched once: every output of this input carries this ts
   ap_uint<8> type = fld<0, 1>(m);
-  Out out; out.dgram = iw(281, 266); out.oe_have = false; out.md_have = false; out.oe_pend = 0; out.md_pend = 0;
+  Out out; out.dgram = iw(281, 266); out.oe_have = false; out.md_have = false; out.clr = false; out.oe_pend = 0; out.md_pend = 0;
 
   if (src == SRC_CTRL) {
     if (type == CTL_CLEAR) {
-      bool had[NSYM] = {false, false, false, false};
+      bool had[NLSYM];
+      for (int s = 0; s < NLSYM; s++) had[s] = false;
       ap_uint<15> n = 0;
+      out.clr = true;
     clear_books:
-      for (int b = 0; b < NBOOK; b++) {
+      for (int b = 0; b < NLBOOK; b++) {
       clear_level:
         while (best_ok[b]) {
           ap_uint<15> li = lidx(b, best[b]);
@@ -301,8 +316,8 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
         }
       }
     clear_q:
-      for (int s = 0; s < NSYM; s++) {
-        if (had[s]) md_put(md_out, out, q_msg(s, get_top(s), ts), false, false);
+      for (int s = 0; s < NLSYM; s++) {
+        if (had[s]) md_put(md_out, out, q_msg(s * NENG + ENG, get_top(s * NENG + ENG), ts), false, false);
       }
       oe_put(oe_out, out, 0, 0, true);
       md_put(md_out, out, 0, false, true);
@@ -315,7 +330,7 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
       ap_uint<16> sym = fld<4, 2>(m);
       ap_uint<32> base = fld<12, 4>(m);
       // applied only while both books are empty and the band fits in u32 (base + 4095 <= 2^32-1)
-      if (sym < NSYM && !best_ok[sym * 2] && !best_ok[sym * 2 + 1] &&
+      if (owns(sym) && !best_ok[bk(sym, 0)] && !best_ok[bk(sym, 1)] &&
           base <= ap_uint<32>(0xFFFFFFFFu - (NLVL - 1))) {
         band_base[sym] = base;
         log_put(log_out, ts, LOG_STATE, lane, EV_BAND_SET, base, sym, 0, m);
@@ -333,7 +348,7 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
       }
     } else if (type == CTL_SNAP) {
     snap_q:
-      for (int s = 0; s < NSYM; s++) md_put(md_out, out, q_msg(s, get_top(s), ts), true, false);
+      for (int s = 0; s < NLSYM; s++) md_put(md_out, out, q_msg(s * NENG + ENG, get_top(s * NENG + ENG), ts), true, false);
     } else {
       log_put(log_out, ts, LOG_ERROR, lane, EV_BAD_CTRL, type, fld<4, 2>(m), 0, m);
     }
@@ -352,8 +367,8 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
     ap_uint<8> side_c = fld<1, 1>(m), tif = fld<2, 1>(m);
     ap_uint<32> price = fld<12, 4>(m), qty = fld<16, 4>(m);
     ap_uint<32> d = price - band_base[sym];
-    bool full = sp == 0 && hwm == NSLOT;
-    if (sym16 >= NSYM) rej = 'S';
+    bool full = sp == 0 && hwm == NLSLOT;
+    if (!owns(sym16)) rej = 'S';
     else if ((side_c != 'B' && side_c != 'S') || tif > 1) rej = 'D';
     else if (qty == 0 || qty > MAXQTY) rej = 'Q';
     else if (halted[sym]) rej = 'H';
@@ -361,7 +376,7 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
     else if (full) rej = 'F';
 
     if (rej == 'F' && !full_logged) {
-      log_put(log_out, ts, LOG_STATE, lane, EV_BOOK_FULL, 0, sym16, NSLOT, m);
+      log_put(log_out, ts, LOG_STATE, lane, EV_BOOK_FULL, 0, sym16, NLSLOT, m);
       full_logged = true;
     }
     if (rej == 0) {
@@ -395,7 +410,7 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
       setf<6, 2>(a, user); setf<8, 4>(a, token); setf<12, 4>(a, price); setf<16, 4>(a, qty);
       setf<20, 4>(a, ref); setf<24, 8>(a, ts);
       ap_uint<20> leaves = qty(19, 0);
-      ap_uint<3> opp = (ap_uint<3>(sym) << 1) | (side ^ 1);
+      ap_uint<3> opp = bk(sym, side ^ 1);
 #if ME_FAST
       {
         bool cross = best_ok[opp] && (side == 0 ? best[opp] <= poff : best[opp] >= poff);
@@ -430,16 +445,16 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
         msg_t er = 0;
         setf<0, 1>(er, 'E'); setf<1, 1>(er, side_char(o.side)); setf<2, 1>(er, 'A'); setf<4, 2>(er, sym16);
         setf<6, 2>(er, o.user); setf<8, 4>(er, o.token); setf<12, 4>(er, px); setf<16, 4>(er, q);
-        setf<20, 4>(er, rref); setf<24, 4>(er, match_id); setf<28, 4>(er, o.leaves);
+        setf<20, 4>(er, rref); setf<24, 4>(er, mid(match_id)); setf<28, 4>(er, o.leaves);
         oe_put(oe_out, out, er, o.sess, false);
         msg_t ea = 0;
         setf<0, 1>(ea, 'E'); setf<1, 1>(ea, side_c); setf<2, 1>(ea, 'R'); setf<4, 2>(ea, sym16);
         setf<6, 2>(ea, user); setf<8, 4>(ea, token); setf<12, 4>(ea, px); setf<16, 4>(ea, q);
-        setf<20, 4>(ea, ref); setf<24, 4>(ea, match_id); setf<28, 4>(ea, leaves);
+        setf<20, 4>(ea, ref); setf<24, 4>(ea, mid(match_id)); setf<28, 4>(ea, leaves);
         oe_put(oe_out, out, ea, sess, false);
         msg_t me = 0;
         setf<0, 1>(me, 'E'); setf<1, 1>(me, side_char(o.side)); setf<4, 2>(me, sym16);
-        setf<8, 4>(me, rref); setf<12, 4>(me, px); setf<16, 4>(me, q); setf<20, 4>(me, match_id);
+        setf<8, 4>(me, rref); setf<12, 4>(me, px); setf<16, 4>(me, q); setf<20, 4>(me, mid(match_id));
         setf<24, 8>(me, ts);
         md_put(md_out, out, me, false, false);
 
@@ -473,7 +488,7 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
         slot_free(s);
       } else if (leaves != 0) {
         // rest at the tail of its level
-        ap_uint<3> own = (ap_uint<3>(sym) << 1) | side;
+        ap_uint<3> own = bk(sym, side);
         ap_uint<15> li = lidx(own, poff);
         ap_uint<9> wi = (ap_uint<9>(own) << 6) | poff(11, 6);
         bool nonempty = bm_mem[wi][poff(5, 0)];
@@ -504,10 +519,12 @@ void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
     }
   } else if (type == 'X') {
     ap_uint<32> ref = fld<16, 4>(m);
-    slot_t s = ref(13, 0);
+    ap_uint<14> gs = ref(13, 0);             // global slot: local * NENG + engine
+    slot_t s = gs / NENG;
+    bool foreign = NENG > 1 && gs % NENG != ENG;
     Ord o = ord_unpack(ord_mem[s]);
-    if (sym16 >= NSYM) rej = 'S';
-    else if (!o.valid || o.gen != ref(31, 14) || o.sym != sym) rej = 'R';
+    if (!owns(sym16)) rej = 'S';
+    else if (foreign || !o.valid || o.gen != ref(31, 14) || o.sym != sym) rej = 'R';
     else if (o.user != user) rej = 'W';
     if (rej == 0) {
       Top before = get_top(sym);
