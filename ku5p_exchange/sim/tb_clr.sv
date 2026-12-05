@@ -249,6 +249,9 @@ module tb_clr;
             for (q = 0; q < 4; q = q + 1) wr(12'hE44 + 12'h10 * q, 32'd0);
             wait (n_ep_oe == 1 && n_ep_md == 1 && n_clrdone == 1);
             wait_idle;
+            // resume on the snapshot tick, not on the drain time (which depends on the ex_tx variant): the traffic
+            // after the CLEAR then lines up with the snapshots the same way in every build
+            while (dut.u_regs.tick != 18'd2000) @(posedge core_clk);
             burst(scen == 2 ? 60 : 20, 300);
         end else
         fork
