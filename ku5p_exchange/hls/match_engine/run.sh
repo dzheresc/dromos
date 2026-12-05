@@ -17,7 +17,10 @@ if [ "${ME_NENG:-1}" != 1 ]; then
   for f in hls_config.cfg hls_config_cosim.cfg; do
     if grep -q '^syn.cflags=' $f; then S="s/^syn.cflags=\\(.*\\)/syn.cflags=\\1 $D/"; else S="/^syn.file=/a syn.cflags=$D"; fi
     # written only when it changes, and atomically: parallel runs of one variant must not see a half-written file
-    sed -e "s/^tb.cflags=\\(.*\\)/tb.cflags=\\1 $D/" -e "$S" $f > ${f%.cfg}_$T.cfg.$$
+    # each engine's RTL gets its own module prefix and IP name, so two engines can sit in one design / sim
+    sed -e "s/^tb.cflags=\\(.*\\)/tb.cflags=\\1 $D/" -e "$S" \
+        -e "/^syn.top=/a syn.rtl.module_prefix=e${ME_ENG:-0}_" -e "/^package.output.format=/a package.ip.name=match_engine_e${ME_ENG:-0}" \
+        $f > ${f%.cfg}_$T.cfg.$$
     if cmp -s ${f%.cfg}_$T.cfg.$$ ${f%.cfg}_$T.cfg; then rm -f ${f%.cfg}_$T.cfg.$$; else mv -f ${f%.cfg}_$T.cfg.$$ ${f%.cfg}_$T.cfg; fi
   done
   C="--config hls_config_$T.cfg --work_dir work_$T"; CC_CFG=hls_config_cosim_$T.cfg; CC_WD=work_cosim_$T

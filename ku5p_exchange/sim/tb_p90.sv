@@ -166,6 +166,19 @@ module tb_p90;
         if (dut.em_v && dut.em_r) $display("  %4.0f  engine MD '%s'", ($realtime - t0) / 6.4, dut.em_d[7:0]);
         if (dut.u_tx.st == 2'd1 && dut.u_tx.f_b == 8'd0 && !dut.u_tx.busy_out) $display("  %4.0f  ex_tx frame %s lane %0d", ($realtime - t0) / 6.4, dut.u_tx.f_md ? "MD" : "OE", dut.u_tx.f_lane);
     end
+    // ---------------- per-symbol engines (doc/symeng.md, review-am B1) ----------------
+    // In the double sweep the trader session's OE words at the tap, in order (the session of the first 'A' after the
+    // trader's order is sent; the client's resting orders come before). With
+    // EX_NENG = 2 its second word must be A2 (engine 1), ahead of order 1's 'E' (engine 0): the overtake.
+`ifndef EX_NENG
+`define EX_NENG 2
+`endif
+    reg dbl = 0;  integer tsess = -1, ntw = 0;  reg [7:0] tw [0:7];
+    always @(posedge core_clk) if (armed && dbl && dut.eo_v && dut.eo_r && !dut.eo_d[261]) begin
+        if (tsess < 0 && ord_sent && dut.eo_d[7:0] == "A") tsess = dut.eo_d[259:256];   // the trader's first 'A'
+        if (dut.eo_d[259:256] == tsess && ntw < 8) begin tw[ntw] = dut.eo_d[7:0]; ntw = ntw + 1; end
+    end
+
     // ---------------- output datagram ids (review of 2636a16) ----------------
     // Every OE output header record (ex_tx 0x05 code 2, port != 9100) has a dgram id that no earlier
     // header used, and that the tap's 0x02 message copies carried first.
@@ -204,6 +217,7 @@ module tb_p90;
         end
         else for (r = rmin; r <= rmax; r = r + rstep) begin
             aux_a = -1;  aux_e = -1;  t_md1 = 0;  t_ord = 0;  t_resp = 0;  ord_sent = 0;  nta = 0;  armed = 1;
+            dbl = two == 1;  tsess = -1;  ntw = 0;
             if (two == 2) build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 2, msg_o("B", 0, 0, 16'd1, tok, 32'd10100, 32'd4),
                            msg_o("B", 0, 0, 16'd1, tok + 1, 32'd10099, 32'd4));
             else if (two) build(ADDR2[79:32], CMAC, ADDR2[31:0], CIP, 16'd9001, 2, 2, msg_o("B", 0, 0, 16'd1, tok, 32'd10100, 32'd4),
@@ -224,9 +238,17 @@ module tb_p90;
             if (two == 2) begin
                 $display("2-fill R %4d: %0d trader outputs, first 'A' aux %0d", r, nta, ta[0]);
             end else if (two) begin
-                $display("double R %4d: trader outputs aux (cyc) A1 %0d E1 %0d A2 %0d E2 %0d", r, ta[0], ta[1], ta[2], ta[3]);
+                $display("double R %4d: trader outputs aux (cyc), in send order: %0d %0d %0d %0d (one engine: A1 E1 A2 E2; per-symbol engines: A1 A2 E1 E2)", r, ta[0], ta[1], ta[2], ta[3]);
                 if (nta != 4) begin $display("FAIL double R %0d: %0d trader outputs, want 4", r, nta); err = err + 1; end
-                else if (ta[2] > worst2) worst2 = ta[2];
+                else if (`EX_NENG == 1 && ta[2] > worst2) worst2 = ta[2];
+                // per-symbol engines: A2 is the trader's 2nd output (it overtakes E1), at most 55 cycles (B1)
+                else if (`EX_NENG > 1) begin
+                    if (ntw < 2 || tw[1] != "A") begin
+                        $display("FAIL double R %0d: the trader's 2nd OE word at the tap is '%s', want A2 ahead of E1 (B1)", r, ntw > 1 ? tw[1] : 8'h3F);
+                        err = err + 1;
+                    end
+                    if (ta[1] > worst2) worst2 = ta[1];
+                end
             end else begin
                 $display("single R %4d: trader 'A' aux %0d, 'E' aux %0d cycles; order -> first response %0.1f ns", r, aux_a, aux_e, t_resp - t_ord);
                 if (aux_a < 0) begin $display("FAIL single R %0d: no 'A'", r); err = err + 1; end
@@ -252,7 +274,11 @@ module tb_p90;
         if (!$test$plusargs("ONE")) sweep(1);
         if (!$test$plusargs("ONE") && !$test$plusargs("TWO")) begin sweep(2); sweep(3); end
         if (!$test$plusargs("TWO") && worst1 > 55) begin $display("FAIL single 'A' aux %0d > 55", worst1); err = err + 1; end
-        if (!$test$plusargs("ONE") && worst2 > 90) begin $display("FAIL double second 'A' aux %0d > 90", worst2); err = err + 1; end
+        if (!$test$plusargs("ONE") && worst2 > (`EX_NENG > 1 ? 55 : 90)) begin
+            $display("FAIL double second 'A' aux %0d > %0d", worst2, `EX_NENG > 1 ? 55 : 90); err = err + 1; end
+        // per-symbol engines (doc/symeng.md S3): the single 'A' must not get slower than main (243.2 ns, aux 32)
+        if (`EX_NENG > 1 && !$test$plusargs("TWO") && worst1 > 32) begin
+            $display("FAIL single 'A' aux %0d > 32 (main)", worst1); err = err + 1; end
         if (nhdr == 0) begin $display("FAIL no OE output headers seen"); err = err + 1; end
         err = err + id_err;
         if (err == 0) $display("PASS p90: single 'A' <= %0d, double second 'A' <= %0d cycles, %0d OE output dgram ids unique and matching their copies", worst1, worst2, nhdr);

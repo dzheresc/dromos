@@ -3,6 +3,7 @@
 #   vivado -mode batch -source build.tcl [-tclargs [dual] [noleds]]
 #   dual:   also drive the second flash of a dual QSPI pair (SPI_BUSWIDTH 8; not on this board)
 #   noleds: leave the six user LEDs undriven
+# env NENG=1|2 (default 2): the single match engine or the per-symbol engines (doc/symeng.md).
 # Outputs: build/top.bit, build/top.ltx, and the flash image(s) build/top*.bin
 # (write_cfgmem; with dual, build/top_primary.bin and build/top_secondary.bin).
 # env: ALLOW_TIMING_FAIL=1 writes the bitstream even if timing fails (bring-up only; BUILD DONE then
@@ -18,13 +19,29 @@ create_project -in_memory -part xcku5p-ffvb676-1-e
 read_ip [list $d/ip/pcie_ku/pcie_ku.xci $d/ip/jtag_axi_m/jtag_axi_m.xci $d/ip/gty10g_full/gty10g_full.xci $d/ip/gty10g_ch/gty10g_ch.xci $d/ip/gty10g_ll_ch/gty10g_ll_ch.xci]
 set part [get_property PART [lindex [get_ips pcie_ku] 0]]
 if {$part ne "" && $part ne [get_property PART [current_project]]} { set_property PART $part [current_project] }
-# the HLS matching engine from its IP catalog package
-set hls_ip $d/hls/match_engine/work/hls/impl/ip
-if {![file exists $hls_ip/component.xml]} { error "HLS IP not packaged: $hls_ip" }
-set_property ip_repo_paths $hls_ip [current_project]
-update_ip_catalog
+# the HLS matching engine(s) from their IP catalog packages. env NENG (default 2, doc/symeng.md): 2 = per-symbol
+# engines match_engine_e0 / _e1 (packaged by ME_NENG=2 ME_ENG=0|1 ./run.sh csynth / package); 1 = the single engine
+set neng [expr {[info exists env(NENG)] ? $env(NENG) : 2}]
+if {$neng ni {1 2}} { error "NENG must be 1 or 2" }
+puts "NENG $neng"
 file mkdir $d/ip
-create_ip -vlnv xilinx.com:hls:match_engine:1.0 -module_name match_engine_0 -dir $d/ip -force
+if {$neng == 1} {
+  set hls_ip $d/hls/match_engine/work/hls/impl/ip
+  if {![file exists $hls_ip/component.xml]} { error "HLS IP not packaged: $hls_ip" }
+  set_property ip_repo_paths $hls_ip [current_project]
+  update_ip_catalog
+  create_ip -vlnv xilinx.com:hls:match_engine:1.0 -module_name match_engine_0 -dir $d/ip -force
+} else {
+  set repos {}
+  foreach e {0 1} {
+    set r $d/hls/match_engine/work_n2e$e/hls/impl/ip
+    if {![file exists $r/component.xml]} { error "HLS IP not packaged: $r (ME_NENG=2 ME_ENG=$e ./run.sh package)" }
+    lappend repos $r
+  }
+  set_property ip_repo_paths $repos [current_project]
+  update_ip_catalog
+  foreach e {0 1} { create_ip -vlnv xilinx.com:hls:match_engine_e$e:1.0 -module_name match_engine_e$e -dir $d/ip -force }
+}
 set_property generate_synth_checkpoint false [get_files *.xci]
 generate_target all [get_ips]
 read_verilog [concat [glob $d/rtl/*.v] [glob $d/rtl/verilog-ethernet/*.v]]
@@ -32,7 +49,7 @@ read_verilog -sv [glob $d/rtl/*.vh]
 set_property file_type {Verilog Header} [get_files $d/rtl/*.vh]   ;# only ours: IP headers are read-only
 read_xdc $d/top.xdc
 if {$dual} { read_xdc $d/dual_qspi.xdc }
-set defs {EX_HLS_IP}
+set defs [list EX_HLS_IP EX_NENG=$neng]
 if {$dual} { lappend defs DUAL_QSPI }
 if {$leds} { lappend defs BOARD_LEDS }
 set sargs [list -top top -generic LANES=8 -generic DATA_W=256 -include_dirs $d/rtl]
