@@ -101,6 +101,15 @@ foreach rxs [lsort [get_cells -quiet -hier -regexp {.*u_cdc/rxq_wpg_s1_reg\[0\]}
   set rxpl [regsub {^u_ex/} $rxpf ""]
   set rxm [get_cells -quiet -hier -regexp -filter {IS_PRIMITIVE && (PRIMITIVE_GROUP == DMEM || PRIMITIVE_SUBGROUP == LUTRAM)} "(u_ex/)?[ethcdc_re $rxpl]mem_reg.*"]
   if {![llength $rxm]} { error "GATE FAIL: RXCDC DATA: ${rxpf}: no LUTRAM cells" }
+  # review-am (e9e1f9c): every LUTRAM cell named rx[N].u_cdc/mem_reg*, under any hierarchy, must be in the set checked
+  # below (the names moved once: ku5p-symeng 236bf7a). A mismatch is a GATE FAIL, not a smaller set checked silently.
+  set rxall [get_cells -quiet -hier -regexp -filter {IS_PRIMITIVE && (PRIMITIVE_GROUP == DMEM || PRIMITIVE_SUBGROUP == LUTRAM)} ".*[ethcdc_re $rxpl]mem_reg.*"]
+  # absolute floor (review-am): ex_rxcdc's 64 x 139 LUTRAM is 180 primitive cells per lane (RAM64M8 + its RAMD64E); a
+  # rename that drops "mem_reg" altogether would otherwise match 0 = 0. Update it with ex_rxcdc's depth / width.
+  if {[llength $rxm] < 180} { error "GATE FAIL: RXCDC DATA: ${rxpf}: [llength $rxm] LUTRAM cells, expected at least 180" }
+  if {[llength $rxall] != [llength $rxm]} {
+    error "GATE FAIL: RXCDC DATA: ${rxpf}: [llength $rxm] LUTRAM cells matched, [llength $rxall] named *[string trimright $rxpl /]/mem_reg* in the design"
+  }
   set rxper [get_property -min PERIOD [get_clocks -of_objects [get_pins -of_objects $rxs -filter {IS_CLOCK}]]]
   set rxp [get_timing_paths -quiet -from $rxm -max_paths $rxcap -nworst 4]
   if {![llength $rxp]} { error "GATE FAIL: RXCDC DATA: ${rxpf}: no timing paths from the LUTRAM" }

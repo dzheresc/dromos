@@ -118,7 +118,24 @@ match_engine e: oe_out / md_out / log_out -> ex_earb -> ex_tap (eo / em / el por
   - one CLEAR-done record and one epoch beat per stream.
 
   Mutants FAIL: MUT_EARB_NOMERGE (2 / 2 / 2), MUT_EARB_NOLASTCLR (snapshot split 3 + 1), MUT_EARB_OEMERGE
-  (deadlock).
+  (deadlock), MUT_EARB_LOGNOEP / MUT_EARB_LSUM0 (the CLEAR-done record before the epoch beats / without the summed
+  count).
+  - Scenarios: CLEAR mid-traffic; engine 1's book empty at the CLEAR; CLEAR ~2 µs before a snapshot. All have IOCs
+    in flight and engine log records (HALT writes) right before and after the CLEAR.
+  - tb_clr also checks that the CLEAR-done aux equals the 'X' and 'C' 'K' counts. With NENG = 2 it also checks that
+    every 'C' 'K' / 'X' copy is logged before the record. NENG = 1 does not guarantee that order: the engine writes
+    the record before its epoch beats, and under ex_tx back-pressure the tap can log it before the last copies.
+  - clr_compare checks two-way ref / match-id bijections and the OE per-session seq (gap-free, new epoch from 1,
+    every 'C' 'K' in the old epoch).
+  - The MD `last` clear of a CLEAR merge is exercised by tb_earb only: on the real engines a CLEAR's 'X' / 'Q' never
+    carry `last` (MUT_EARB_NOLASTCLR fails tb_clr on the snapshot half).
+- **tb_earb** (stub engines): one sequential writer per engine across OE / MD / log, in the HLS write order (the
+  CLEAR tail: last 'C', last 'Q', CLEAR-done record, OE epoch, MD epoch), with OE runs up to 15 words and bursty
+  back-pressure.
+  - Output buffer DEPTH 2 (register_mode=both) and 1 PASS, with the round-robin hold ≤ 1 transfer.
+  - **DEPTH 0 deadlocks on the CLEAR-done record**, as expected (EXPECT_DEADLOCK run): engine 1 is blocked writing
+    it, and engine 0's MD 'X' / 'Q' waits for engine 1's MD. That is review-am's S1.
+  - Mutants FAIL: STICKY (hold 12), LAST (B1 idle), NOLASTCLR, MDWORD, NOMERGE, OEMERGE.
 - **Deadlock freedom relies on the engine's output register slices (review-am S1).** ex_earb holds an engine's
   CLEAR-done log record (written before its epoch beats) until both epoch beats have gone, and its OE epoch beat
   until every engine presents its own (the engine writes its MD epoch beat after it). Both only work because the

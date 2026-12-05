@@ -108,6 +108,8 @@ module ex_earb #(
         if (eo_v & eo_r & ~(NENG > 1 && oall)) begin
 `ifdef MUT_EARB_STICKY
             ocur <= (eo_d[260] && NENG > 1) ? osel + 1'b1 : osel;   // mutant: sticky until `last` (the first RTL)
+`elsif MUT_EARB_LAST
+            ocur <= (eo_d[260] && NENG > 1) ? osel + 1'b1 : osel;   // mutant (with the orun lock): switch only at `last`
 `else
             // per-word round-robin: after each word the other engine goes first if it has one (review-am's bound:
             // a sticky hold let engine 0's 13-word sweep run, under ex_tx back-pressure, hold A2 for 11 transfers,
@@ -220,8 +222,15 @@ module ex_earb #(
             lsum = lsum + l_d[512*e + 224 +: 32];
         end
         l_r = 0;  el_v = 1'b0;  el_d = l_d[511:0];  lsel = 0;  lfound = 1'b0;
+`ifdef MUT_EARB_LOGNOEP
+        if (NENG > 1 && lall) begin                            // mutant: CLEAR-done without waiting for the epoch beats
+`else
         if (NENG > 1 && lall && ep_oe != 0 && ep_md != 0) begin
-            el_v = 1'b1;  el_d = l_d[511:0];  el_d[255:224] = lsum;
+`endif
+            el_v = 1'b1;  el_d = l_d[511:0];
+`ifndef MUT_EARB_LSUM0
+            el_d[255:224] = lsum;                              // (mutant MUT_EARB_LSUM0: engine 0's count only)
+`endif
             l_r = {NENG{el_r}};
         end else begin
             if (lcand[lcur]) begin lsel = lcur; lfound = 1'b1; end
@@ -231,7 +240,11 @@ module ex_earb #(
             l_r[lsel] = lfound & el_r;
         end
     end
+`ifdef MUT_EARB_LOGNOEP
+    wire lg_clr_go = NENG > 1 && lall && el_r;
+`else
     wire lg_clr_go = NENG > 1 && lall && ep_oe != 0 && ep_md != 0 && el_r;
+`endif
     always @(posedge clk) begin
         if (el_v & el_r & ~lg_clr_go) lcur <= lsel + 1'b1;
         ep_oe <= ep_oe + oe_ep_go - lg_clr_go;
