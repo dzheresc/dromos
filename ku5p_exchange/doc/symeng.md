@@ -122,8 +122,13 @@ Basis:
 - **Cycles:** 6.4 ns core cycles from order 1's lane-1 MAC RX first beat, as in breakdown_report §8's tb_p90 +TWO
   +TRACE (sim): orders 14 cycles apart, A1 frame 32..46.
 - **A2 aux:** frame start + 7 − 14 cycles, §8's definition.
-- **RTT:** the bd scale of §11 (HW, GOAL run). Pair-class RTT = 813 (p99 today) − 6.4 ns × (70 − A2 aux). All-orders
-  p99 = max(pair class, single class ~608).
+- **RTT:** the bd scale of §11 (HW, GOAL run on 0x00100012). Pair-class RTT = 813 (p99 today) − 6.4 ns × (63 − A2 aux).
+  63 is A2's aux on current main in tb_p90 (NENG = 1). §8's 70 was measured on older images; the first version of
+  this table used it and was 45 ns too optimistic. All-orders p99 = max(pair class, single class ~608).
+- **Measured (49a4fe9, tb_p90, NENG = 2, today's 1-beat ex_tx):** A2 aux **48**; A1 32, E1 78, E2 107 in send order;
+  single 'A' unchanged at 243.2 ns / aux 32.
+- The table rows below are the §8 cycle reasoning (A1 frame 32..46). The measured A2 frame starts at 55 on the 1-beat
+  ex_tx, not 62: the client's 'E' frame went ahead of A2's on lane 2 earlier.
 
 | step | base (main) | E0/E1 + today's 1-beat ex_tx | E0/E1 + rtl-trp's 2-beat ex_tx | E0/E1 + per-lane ex_tx (not chosen) |
 |---|---|---|---|---|
@@ -131,9 +136,9 @@ Basis:
 | A2 leaves its engine (ME_FAST +3) | 61 | 43 | 43 | 43 |
 | A2 word passes the tap | 61 (after E1 at 51) | 43 (**before** the trader's E1 at 51, B1) | 43 | 43 |
 | A2 frame start, lane 1 | 77 (behind E1's frame) | 62 (shared serializer: client 'E' 47..61) | **~50..51** (A1 32..40, client 'E' 41..49) | ~47 (lane 1 free after A1) |
-| A2 aux (cycles) | 70 | ~55 | **~43..44** | ~40 |
-| pair-class RTT p99 (ns, bd) | 813 | ~717 | **~640..646** | ~621 |
-| all-orders p99 (ns, bd) | 800 | ~717 | **~640..646** | ~621 |
+| A2 aux (cycles) | 70 (§8) / **63 measured on main** | ~55 / **48 measured** | ~41..42 (≈ 1-beat − 7) | ~40 |
+| pair-class RTT p99 (ns, bd; 813 − 6.4 × (63 − aux)) | 813 | **~717** (measured aux) | **~670..677** | ~662 |
+| all-orders p99 (ns, bd) | 800 | ~717 | **~670..677** | ~662 |
 
 - The trader's E1 (E0, 51) then follows A2 on lane 1, which the user rule allows.
 - **p50:** unchanged, because ex_disp and ex_earb add 0 cycles on the single path (S3). It is gated in tb_p90:
@@ -151,7 +156,8 @@ Basis:
 - If a per-lane ex_tx wants per-lane streams out of the tap, the split goes after the tap, on rtl-trp's side. The
   arbiter needs nothing from ex_tx except bo_ready / bm_ready back-pressure.
 - Agreed with rtl-trp (07:40): ex_tx keeps the tap's bo_* / bm_* input unchanged and becomes a 2-beat/cycle emitter
-  (section below). The A2 frame then starts at ~50-51 instead of ~47 (per-lane), so p99 ≈ 640-646 (table above).
+  (section below). The A2 frame then starts at ~50-51 instead of ~47 (per-lane), so p99 ≈ 670-677 (table above,
+  basis corrected to main's measured A2 aux 63).
 - Branches: rtl-trp's ex_tx RTL goes on ku5p-symtx, stacked on ku5p-symeng.
 
 ## Verification plan
