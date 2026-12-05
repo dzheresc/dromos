@@ -11,6 +11,7 @@
 #             reset across a frame: ex_rx resumes only at an s_first
 #   tb_rr     ex_rxcdc under 3000 random lane RX resets at +200 ppm (review-dromos): no headless/glued beat
 #   tb_rrfull tb_rr with the core clock stopping at random (FIFO full): no hole in a frame
+#   tb_rrraw  tb_rr with a source that ignores the lane reset (frames cut mid-way, tails after the release)
 #   tb_cttx0..5 cut-through TX: writer -> lane FIFO -> ex_txgate -> MAC -> peer at 6 lane clocks (same, +-200 ppm,
 #             gated 161.13 MHz, gated at +-200 ppm): frames exact, no aborts; a writer stall / core reset mid-frame -> /E/
 #   tb_rxfull ex_rx with the buffer full (reader stopped, 129 count-0 then a count-1): nothing committed is touched
@@ -42,12 +43,13 @@ judge() {  # judge <xsim log> <xsim exit code> <pass regex> <fail regex> <name>
 }
 R=../rtl; E=../rtl/verilog-ethernet; H=../hls/match_engine/work/hls/impl/ip/hdl/verilog
 f=0
-for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_front tb_rxfull tb_exsbs0 tb_exsbs1 tb_cut tb_rxrst tb_rr tb_rrfull tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_cttx4 tb_cttx5 tb_ex tb_model}; do
+for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_front tb_rxfull tb_exsbs0 tb_exsbs1 tb_cut tb_rxrst tb_rr tb_rrfull tb_rrraw tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_cttx4 tb_cttx5 tb_ex tb_model}; do
   echo "== $tb"
   DEFS="${XDEFS:-}"; XA=""; XE=""; src=$tb   # XDEFS: extra defines for every bench (mutants)
   case $tb in
     tb_cttx[0-5]) XA="-testplusarg MODE=${tb#tb_cttx}"; src=tb_cttx ;;
     tb_rrfull) XA="-testplusarg STALL -testplusarg NRST=1000"; src=tb_rr ;;
+    tb_rrraw) XA="-testplusarg RAW"; src=tb_rr ;;
     tb_exsbs[01]) XE="-generic_top MODE=${tb#tb_exsbs}"; src=tb_exsbs ;;
   esac
   case $src in

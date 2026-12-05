@@ -8,14 +8,17 @@
 // pulse (released for 2..3 lane cycles, then asserted again: what the low-latency GT lanes did at 34107f5 when
 // the wizard's buffer-bypass done stayed 1 across a reset); and the lane RX clock stopping while the reset is
 // high (the low-latency lanes' BUFG_GT is cleared through a PMA reset), restarting with the reset still high.
+// +RAW (review-am, #22): a non-MAC-like source that ignores the lane reset and keeps sending its frames' beats
+// through it and after it, so frames are cut mid-way and their tails arrive after the release: only the
+// whole-frame gate's decision keeps those tails out (MUT_RXQ_NOGATE must FAIL this).
 module tb_rr;
-    int PPM = 200, SEED = 1, NRST = 3000, MAXLEN = 40, STALL = 0, PLAIN = 0;
-    int ndbl = 0, nstop = 0;
+    int PPM = 200, SEED = 1, NRST = 3000, MAXLEN = 40, STALL = 0, PLAIN = 0, RAW = 0;
+    int ndbl = 0, nstop = 0;  string rtag;
     real hp_c = 3200.0, hp_r = 3200.0;
     reg clk_r = 0, rclk_r = 0, cen = 1, ren = 1;
     initial begin
         void'($value$plusargs("PPM=%d", PPM));  void'($value$plusargs("NRST=%d", NRST));
-        void'($value$plusargs("SEED=%d", SEED));  STALL = $test$plusargs("STALL");  PLAIN = $test$plusargs("PLAIN");
+        void'($value$plusargs("SEED=%d", SEED));  STALL = $test$plusargs("STALL");  PLAIN = $test$plusargs("PLAIN");  RAW = $test$plusargs("RAW");
         hp_r = 3200.0 * (1.0 - PPM * 1.0e-6);
     end
     always #(hp_c) clk_r = ~clk_r;  always #(hp_r) rclk_r = ~rclk_r;
@@ -34,11 +37,11 @@ module tb_rr;
     int fno = 0, bi = 0, flen = 0, gap = 3; bit inf = 0;
     always @(posedge rclk) begin
         beat <= 0; last <= 0; first <= 0;
-        if (wrst) begin inf = 0; gap = $urandom_range(0, 30); end
+        if (wrst && !RAW) begin inf = 0; gap = $urandom_range(0, 30); end
         else if (!inf) begin
             if (gap > 0) gap--; else begin inf = 1; fno++; bi = 0; flen = $urandom_range(0, 3) == 0 ? $urandom_range(1, 6) : $urandom_range(8, 60); end
         end
-        if (!wrst && inf) begin
+        if ((!wrst || RAW) && inf) begin
             beat <= 1; first <= bi == 0; last <= bi == flen - 1; d <= {32'(fno), 16'(flen), 16'(bi)};
             bi++; if (bi == flen) begin inf = 0; gap = $urandom_range(0, 4) == 0 ? $urandom_range(3, 40) : $urandom_range(1, 3); end
         end
@@ -80,8 +83,9 @@ module tb_rr;
             endcase
         end
         repeat (2000) @(posedge rclk);
-        $display("%s rr: stall %0d ppm %0d seed %0d: %0d resets (%0d double, %0d with the lane clock stopped), %0d frames sent, %0d whole frames out, %0d abandoned at a first, %0d headless/glued, errors %0d",
-                 nerr == 0 ? "PASS" : "FAIL", STALL, PPM, SEED, NRST, ndbl, nstop, fno, nfr, nopen, nhead, nerr);
+        rtag = RAW ? "raw source, " : "";
+        $display("%s rr: %sstall %0d ppm %0d seed %0d: %0d resets (%0d double, %0d with the lane clock stopped), %0d frames sent, %0d whole frames out, %0d abandoned at a first, %0d headless/glued, errors %0d",
+                 nerr == 0 ? "PASS" : "FAIL", rtag, STALL, PPM, SEED, NRST, ndbl, nstop, fno, nfr, nopen, nhead, nerr);
         $finish;
     end
 endmodule

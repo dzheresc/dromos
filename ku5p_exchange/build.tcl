@@ -44,6 +44,8 @@ source $d/clock_groups.tcl
 source $d/eth_cdc.tcl
 # qsfp10g's own Gray crossings (rate_meter), design-owned, in the same style (uses eth_cdc.tcl's ethcdc_skew)
 source $d/rate_cdc.tcl
+# ex_rxcdc's own async FIFO pointers (0x0010000F), same style
+source $d/rxcdc_cdc.tcl
 opt_design
 # low-latency GT lanes: USRCLK / USRCLK2 / fabric /2 BUFG_GTs share one CLR net per direction (else error)
 set d_keep $d
@@ -64,11 +66,38 @@ report_cdc -details -file build/cdc.rpt
 report_exceptions -ignored -file build/exceptions_ignored.rpt
 set bs [report_bus_skew -return_string]
 set nviol [regexp -all {VIOLATED} $bs]
-set cdcs [report_cdc -return_string]
-set ncrit [regexp -all -line {^\S.*\s+Critical\s} $cdcs]
-puts "CDC CHECK: bus skew violations $nviol, report_cdc Critical lines $ncrit (build/bus_skew.rpt, build/cdc.rpt)"
+source $d/cdc_gate.tcl
+puts "CDC CHECK: bus skew violations $nviol, report_cdc Critical pairs $cdc_npairs, unexpected $cdc_nunexp (build/bus_skew.rpt, build/cdc.rpt)"
+if {$cdc_nunexp > 0} { error "GATE FAIL: CDC CHECK: $cdc_nunexp unexpected report_cdc Critical clock pairs (build/cdc.rpt)" }
 if {$nviol > 0} { error "CDC CHECK: $nviol bus skew violations (build/bus_skew.rpt)" }
 if {[regexp {No bus skew paths found} $bs]} { error "CDC CHECK: a set_bus_skew constraint has no paths (build/bus_skew.rpt)" }
+# RXCDC DATA gate (review-am, #22; template: k7_trader build.tcl f6333e5): ex_rxcdc's LUTRAM is written in the lane RX
+# clock and read asynchronously into the core clock, in async clock groups (a set_max_delay there is ignored; a
+# data-vs-pointer bus skew over its endpoints stalled the route). Per lane, every path from the LUTRAM cells must have a
+# data path delay below one core period: a beat is first used two core edges after its write pointer is captured in
+# rxq_wpg_s1. -nworst 4 per endpoint; hitting the path cap, finding no path, or a delay >= the period is a GATE FAIL.
+set rxcap 200000
+set rxng 0
+foreach rxs [lsort [get_cells -quiet -hier -regexp {.*u_cdc/rxq_wpg_s1_reg\[0\]}]] {
+  set rxpf [regsub {rxq_wpg_s1_reg\[0\]$} [get_property NAME $rxs] ""]
+  set rxm [get_cells -quiet -hier -regexp -filter {IS_PRIMITIVE && (PRIMITIVE_GROUP == DMEM || PRIMITIVE_SUBGROUP == LUTRAM)} "[ethcdc_re $rxpf]mem_reg.*"]
+  if {![llength $rxm]} { error "GATE FAIL: RXCDC DATA: ${rxpf}: no LUTRAM cells" }
+  set rxper [get_property -min PERIOD [get_clocks -of_objects [get_pins -of_objects $rxs -filter {IS_CLOCK}]]]
+  set rxp [get_timing_paths -quiet -from $rxm -max_paths $rxcap -nworst 4]
+  if {![llength $rxp]} { error "GATE FAIL: RXCDC DATA: ${rxpf}: no timing paths from the LUTRAM" }
+  if {[llength $rxp] >= $rxcap} { error "GATE FAIL: RXCDC DATA: ${rxpf}: $rxcap paths (the cap): some may be unchecked" }
+  set rxw 0.0;  set rxwp {}
+  foreach p $rxp {
+    set dd [get_property DATAPATH_DELAY $p]
+    if {![string is double -strict $dd]} { error "GATE FAIL: RXCDC DATA: ${rxpf}: no DATAPATH_DELAY on $p" }
+    if {$dd > $rxw} { set rxw $dd;  set rxwp $p }
+  }
+  set f [open build/rxcdc_data_$rxng.rpt w]; puts $f [report_timing -of_objects $rxwp -return_string]; close $f
+  puts "RXCDC DATA: ${rxpf}: [llength $rxp] paths from [llength $rxm] LUTRAM cells, worst data path delay $rxw ns (limit $rxper): [get_property ENDPOINT_PIN $rxwp]"
+  if {$rxw >= $rxper} { error "GATE FAIL: RXCDC DATA: ${rxpf}: data path delay $rxw >= core period $rxper (build/rxcdc_data_$rxng.rpt)" }
+  incr rxng
+}
+if {$rxng != 2} { error "GATE FAIL: RXCDC DATA: $rxng ex_rxcdc instances checked, expected 2" }
 # Timing gate: no bitstream unless every timing constraint is met (setup, hold, recovery/removal,
 # pulse width: report_timing_summary's own verdict) and WNS/WHS are numbers, unless
 # ALLOW_TIMING_FAIL=1 (exactly "1"; bring-up only: the run then says so, also on BUILD DONE).
