@@ -244,4 +244,25 @@ with tempfile.TemporaryDirectory() as d:
            and 'order -> first response (ns): n 0' in r.stdout and 'tick-to-trade (ns): n 0' in r.stdout)
     print('PASS spec: rollback / abort counted, the synthetic C adds no RTT' if sok else 'FAIL spec:\n' + r.stdout + j)
     ok = ok and sok
-sys.exit(0 if ok and rok and wok and eok else 1)
+# self-cross (review-am, PR #25/#26): both 'E's of one match to ONE session, resting ('A') then aggressor ('R'), two
+# different tokens: legal (positive control, the run logs have none); the pair the other way round: "OE symbol order".
+def accepted(side, sym, user, token, px, qty, ref):
+    return struct.pack('<BBBBHHIIIIQ', ord('A'), ord(side), 0, 0, sym, user, token, px, qty, ref, 900)
+def selfcross(d, swap):
+    sess = dict(peer_ip=0x0A1E0002, peer_port=9002)
+    ea = rec(1, 0x02, **sess, msg=execd('S', 'A', 0, 2, 5, 12050, 3, 0x4000, 1, 0))
+    er = rec(1, 0x02, **sess, msg=execd('B', 'R', 0, 2, 6, 12050, 3, 0x8001, 1, 0))
+    write(f'{d}/sx.log', [
+        rec(1, 0x03, msg=md_add('S', 0, 0x4000, 12050, 3)),
+        rec(1, 0x02, **sess, msg=accepted('S', 0, 2, 5, 12050, 3, 0x4000)),   # the session's resting sell, token 5
+        rec(1, 0x02, **sess, msg=accepted('B', 0, 2, 6, 12050, 3, 0x8001)),   # its own IOC buy crossing it, token 6
+        er if swap else ea, ea if swap else er,
+        rec(1, 0x03, msg=md_exec('S', 0, 0x4000, 12050, 3, 1))])
+    r = subprocess.run([sc, '--stall-ms', '0', f'{d}/sx.log'], capture_output=True, text=True)
+    return r.returncode, r.stdout.count('VIOLATION OE symbol order'), r.stdout
+with tempfile.TemporaryDirectory() as d:
+    a, b = selfcross(d, False), selfcross(d, True)
+    xok = a[:2] == (0, 0) and b[0] == 1 and b[1] >= 1
+    print('PASS selfcross: resting then aggressor E of one match on one session passes; the other order is flagged' if xok
+          else f'FAIL selfcross: in order {a[:2]}, swapped {b[:2]}\n' + a[2] + b[2])
+sys.exit(0 if ok and rok and wok and eok and xok else 1)

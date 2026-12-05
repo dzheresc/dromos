@@ -137,8 +137,8 @@ per destination, each trader / client log's OE-in):
   after its 'A'; nothing after its final until the token is reused; 'E' leaves fall. A token first seen through an
   'E' / 'C' is taken as opened before the log started (an 'A' for it later is flagged).
 - "OE symbol order": per symbol, first-response tokens increase; on the exchange stream 'E' match ids do not decrease
-  (a self-cross sends both 'E's of one match to the session, with two different tokens; the same token twice is
-  flagged; reset at a CLEAR). Only a 'J' 'T' is exempt (its symbol
+  (a self-cross sends both 'E's of one match to the session, with two different tokens, resting ('A') before
+  aggressor ('R'); the same token twice, or the pair in the other order, is flagged; reset at a CLEAR). Only a 'J' 'T' is exempt (its symbol
   field means nothing). A token restart starts the symbol order afresh, with a "note:" line: a drop of more than 1024
   to a token < 1024 (the K7 after a shell reset) or by more than 2^24 (a restarted oec's new clock-based base). A
   late response more than 1024 tokens behind is still flagged (mutant late_1024).
@@ -246,6 +246,8 @@ flagged. The clean logs must exit 0. The corruptions:
 - t2t `aux` in K7 cycles.
 
 It checks the decoded position, edge and t2t exactly, and that a wrong position is caught. It also checks:
+- a self-cross (both 'E's of one match to one session, resting then aggressor, tokens 5 / 6) passes, and the same pair
+  the other way round is flagged as OE symbol order (positive and negative control: the run logs have no self-cross);
 - trader rate on K7 records: the killB orders above pass; one more order inside the window, or right after its
   start, fails; one whose `'Q'` came before the boundary passes; R3's sw500 snapshot case passes, and fails
   once its trigger record puts a third order into a full window (the frame-rx bound alone would pass it); a
