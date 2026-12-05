@@ -18,10 +18,25 @@ from collections import defaultdict
 MDPORT = 9100
 
 
+def inputs(path):
+    """the engines' input order from the dump: list of (epoch index 0/1, symbol, token)"""
+    out, ep = [], 0
+    for line in open(path):
+        w = line.split()
+        if w[0] == "K":
+            ep += 1
+        elif w[0] == "I":
+            out.append((ep, int(w[1]), int(w[2])))
+    return out
+
+
 def frames(path):
     out = []
     for line in open(path):
-        lane, h = line.split()
+        w = line.split()
+        if len(w) != 2:
+            continue
+        lane, h = w
         b = bytes.fromhex(h)
         if len(b) < 58 or b[12:14] != b"\x08\x00":
             continue
@@ -66,8 +81,28 @@ def main():
         if err <= 20:
             print("FAIL", s)
 
-    _, t1, md1, oe1 = run(sys.argv[1])
-    _, t2, md2, oe2 = run(sys.argv[2])
+    live = "--live" in sys.argv
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    _, t1, md1, oe1 = run(args[0])
+    _, t2, md2, oe2 = run(args[1])
+    in1, in2 = inputs(args[0]), inputs(args[1])
+    print(f"mode {'live' if live else 'quiesced'}: inputs N1 {len(in1)}, N2 {len(in2)}")
+    # epoch membership per token: identical in both modes (live: the CLEAR's boundary must not move a token)
+    m1 = {t: e for e, s, t in in1}
+    m2 = {t: e for e, s, t in in2}
+    moved = [t for t in m1 if m2.get(t) != m1[t]] + [t for t in m2 if t not in m1]
+    if moved:
+        fail(f"epoch membership: {len(moved)} tokens differ (first {moved[:5]})")
+    # per (epoch, symbol) input order
+    def per_sym_in(inp):
+        d = defaultdict(list)
+        for e, s, t in inp:
+            d[(e, s)].append(t)
+        return d
+    o1, o2 = per_sym_in(in1), per_sym_in(in2)
+    same_order = {k for k in set(o1) | set(o2) if o1.get(k) == o2.get(k)}
+    if not live and in1 != in2:
+        fail("quiesced: the engines' input order differs between the runs (the quiescing did not hold)")
     ref21 = {}
     for tok, r2 in t2.items():
         if tok in t1:
@@ -89,7 +124,11 @@ def main():
     s2 = [f for f in md2 if f["flags"] & 1]
     if len(s1) != len(s2) or not s1:
         fail(f"snapshot datagrams: N1 {len(s1)}, N2 {len(s2)}")
-    for i, (a, b) in enumerate(zip(s1, s2)):
+    for f in s2:          # both modes: one datagram of the 4 symbols' 'Q's in order
+        if f["count"] != 4 or [m[0:1] for m in f["msgs"]] != [b"Q"] * 4 or \
+           [struct.unpack("<H", m[4:6])[0] for m in f["msgs"]] != [0, 1, 2, 3]:
+            fail(f"N2 snapshot seq {f['seq']}: not 4 'Q's for symbols 0..3")
+    for i, (a, b) in enumerate(zip(s1, s2) if not live else []):   # live: contents depend on timing
         ka = (a["count"], a["seq"], a["epoch"], a["flags"], [mask_ts(m) for m in a["msgs"]])
         kb = (b["count"], b["seq"], b["epoch"], b["flags"], [mask_ts(m) for m in b["msgs"]])
         if ka != kb:
@@ -171,9 +210,17 @@ def main():
             return a[:8] == b[:8] and a[12:20] == b[12:20]
         return mask_ts(a) == mask_ts(b)
     nm = 0
+    ndiff = 0
     for key in sorted(set(p1) | set(p2)):
         a, b = p1.get(key, []), p2.get(key, [])
         cur_ep[0] = key[0]
+        ik = (key[0] - min(e for e, _ in p1), key[1])         # MD epoch number -> input epoch index
+        if ik not in same_order:
+            print(f"MD epoch {key[0]} sym {key[1]}: input order differs (timing), not compared ({len(a)} / {len(b)} messages)")
+            ndiff += 1
+            if not live:
+                fail(f"quiesced: input order differs for epoch {key[0]} sym {key[1]}")
+            continue
         nm += len(a)
         if len(a) != len(b):
             fail(f"MD epoch {key[0]} sym {key[1]}: N1 {len(a)} messages, N2 {len(b)}")
@@ -182,7 +229,7 @@ def main():
             if not same(x, y):
                 fail(f"MD epoch {key[0]} sym {key[1]} message {i}: N1 '{chr(x[0])}' N2 '{chr(y[0])}' differ (bijection)")
                 break
-    print(f"per-symbol MD: {nm} messages over {len(p1)} (epoch, symbol) streams, {len(bij_r)} refs / {len(bij_m)} match ids in the bijection")
+    print(f"per-symbol MD: {ndiff} streams skipped (input order differs); {nm} messages over {len(p1)} (epoch, symbol) streams, {len(bij_r)} refs / {len(bij_m)} match ids in the bijection")
 
     # 6. OE per session (review-am B3): seq gap-free per epoch, the new epoch from 1, every 'C' 'K' in the old epoch
     for name, oe in (("N1", oe1), ("N2", oe2)):
