@@ -94,7 +94,7 @@ elif mut in ('stall', 'stall_lost', 'stall_slow', 'timeout_real'):
     if mut == 'stall': err(at + 500000, 4)
     if mut == 'stall_slow': err(at + 30000000, 4)
     for f, recs in logs.items(): save(f, recs)
-elif mut in ('oe_e_before_a', 'oe_after_final', 'oe_leaves', 'oe_sym_swap', 'oe_match_swap', 'oe_cross_sym_swap'):
+elif mut in ('oe_e_before_a', 'oe_after_final', 'oe_leaves', 'oe_sym_swap', 'oe_match_swap', 'oe_match_dup', 'oe_cross_sym_swap'):
     # OE response order (simcheck "OE token order" / "OE symbol order"). tok/sym/leaves/match: message offsets 8/4/28/24.
     u32 = lambda r, o: struct.unpack_from('<I', r, 32 + o)[0]
     u16 = lambda r, o: struct.unpack_from('<H', r, 32 + o)[0]
@@ -120,6 +120,11 @@ elif mut in ('oe_e_before_a', 'oe_after_final', 'oe_leaves', 'oe_sym_swap', 'oe_
     else:                           # exchange side, to the trader: two consecutive first responses ('A') swapped
         e = load('exsim.log')
         tr = [k for k, r in enumerate(e) if kind(r) == 0x02 and peer(r) == TRADER]
+        if mut == 'oe_match_dup':   # review-am nit: one token's partial fill repeated with the same match id and lower
+            # leaves (token order stays valid): equal match ids are a self-cross only with two different tokens
+            k = next(k for k, r in enumerate(e) if kind(r) == 0x02 and mtype(r) == 'E' and u32(r, 28) > 0)
+            d = bytearray(e[k]); struct.pack_into('<I', d, 32 + 28, u32(e[k], 28) - 1)
+            e.insert(k + 1, d); save('exsim.log', e); raise SystemExit(0)
         if mut == 'oe_match_swap':  # two 'E' to the trader on one symbol: match ids swapped (only the match ids)
             es = [k for k in tr if mtype(e[k]) == 'E']
             a, b = next((x, y) for x, y in zip(es, es[1:]) if u16(e[x], 4) == u16(e[y], 4))
