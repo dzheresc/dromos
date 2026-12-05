@@ -229,7 +229,16 @@ def main():
             if not same(x, y):
                 fail(f"MD epoch {key[0]} sym {key[1]} message {i}: N1 '{chr(x[0])}' N2 '{chr(y[0])}' differ (bijection)")
                 break
-    print(f"per-symbol MD: {ndiff} streams skipped (input order differs); {nm} messages over {len(p1)} (epoch, symbol) streams, {len(bij_r)} refs / {len(bij_m)} match ids in the bijection")
+    # (review-am) the skip path must not hide everything: FAIL if every stream, or every stream of one epoch, is skipped
+    eps_all = defaultdict(int); eps_skip = defaultdict(int)
+    for key in set(p1) | set(p2):
+        eps_all[key[0]] += 1
+        if (key[0] - min(e for e, _ in p1), key[1]) not in same_order:
+            eps_skip[key[0]] += 1
+    for e in eps_all:
+        if eps_skip[e] == eps_all[e]:
+            fail(f"live: every symbol stream of MD epoch {e} skipped (input order differs): nothing compared")
+    print(f"per-symbol MD: {ndiff} of {len(set(p1) | set(p2))} streams skipped (input order differs); {nm} messages over {len(p1)} (epoch, symbol) streams, {len(bij_r)} refs / {len(bij_m)} match ids in the bijection")
 
     # 6. OE per session (review-am B3): seq gap-free per epoch, the new epoch from 1, every 'C' 'K' in the old epoch
     for name, oe in (("N1", oe1), ("N2", oe2)):
