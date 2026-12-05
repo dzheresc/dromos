@@ -2,7 +2,9 @@
 # env: TRADER_PORT=A|B (default A); STRAT=rtl|hls|stub, the strategy core (default rtl: tr_strat_rtl; hls needs
 #      hls/strategy/run.sh csynth first); ALLOW_TIMING_FAIL=1 writes a bitstream even if timing fails (bring-up only);
 #      PLACE_DIRECTIVE / ROUTE_DIRECTIVE: Vivado directives for place_design / route_design
-#      (default ExtraTimingOpt / AggressiveExplore; "Default" = Vivado's default)
+#      (default ExtraTimingOpt / AggressiveExplore; "Default" = Vivado's default);
+#      RXCDC_RDREG=1 registers tr_rxcdc's output (top RXCDC_RDREG; +1 core cycle on the RX crossing, the timing /
+#      route-runtime fallback: the LUTRAM data bus skew then ends on ~80 registers instead of ~4200 tr_shell endpoints)
 # ip/*.xci started as copies from k7_cap (2017.4) and were upgraded by upgrade_ip.tcl.
 set d [file normalize [file dirname [info script]]]
 cd $d
@@ -33,9 +35,14 @@ read_xdc $d/top.xdc
 set tp [expr {[info exists env(TRADER_PORT)] ? $env(TRADER_PORT) : "A"}]
 if {$tp ni {A B}} { error "TRADER_PORT must be A or B" }
 puts "TRADER_PORT $tp"
-synth_design -top top -include_dirs $d/rtl -generic TRADER_PORT=\"$tp\" -generic STRAT_CORE=$sc
+set rr [expr {[info exists env(RXCDC_RDREG)] ? $env(RXCDC_RDREG) : 0}]
+if {$rr ni {0 1}} { error "RXCDC_RDREG must be 0 or 1" }
+puts "RXCDC_RDREG $rr"
+synth_design -top top -include_dirs $d/rtl -generic TRADER_PORT=\"$tp\" -generic STRAT_CORE=$sc -generic RXCDC_RDREG=$rr
 # verilog-ethernet CDCs: bus-skew bounds on the async FIFO pointers, ASYNC_REG (shared file, see header)
 source $d/eth_cdc.tcl
+# tr_rxcdc (trader_port's RX crossing): pointer bus skews (see header); its LUTRAM data: RXCDC DATA gate after route
+source $d/rxcdc_cdc.tcl
 write_checkpoint -force build/synth.dcp
 # Implementation directives: place ExtraTimingOpt, route AggressiveExplore by default (the userclk and
 # txclk paths are tight: WNS +0.098 with them vs +0.035 without, c9d3e40, 2026-11-30).
@@ -62,6 +69,27 @@ set f [open build/bus_skew.rpt w]; puts $f $bskew; close $f
 report_exceptions -ignored -file build/exceptions_ignored.rpt
 if {[regexp {VIOLATED} $bskew]} { error "bus skew VIOLATED: see build/bus_skew.rpt" }
 if {[regexp {No bus skew paths found} $bskew]} { error "a set_bus_skew constraint has no paths: see build/bus_skew.rpt" }
+# RXCDC DATA gate (review-am S1, #23): tr_rxcdc's LUTRAM is written in the RX clock and read asynchronously into the
+# core clock, in async clock groups (a set_max_delay there is ignored; a data-vs-pointer bus skew over its ~4200
+# endpoints risked stalling the route). Every path from the LUTRAM cells (up to 4 per endpoint) must have a data path delay below one core
+# period: a beat is first used two core edges after its write pointer is captured in rxq_wpg_s1.
+set rxm [get_cells -quiet -hier -regexp -filter {IS_PRIMITIVE && PRIMITIVE_GROUP == DMEM} {.*u_rxq/mem_reg.*}]
+if {![llength $rxm]} { error "GATE FAIL: RXCDC DATA: no tr_rxcdc LUTRAM cells (u_rxq/mem_reg*)" }
+set rxs [get_cells -quiet -hier -regexp {.*u_rxq/rxq_wpg_s1_reg\[0\]}]
+if {[llength $rxs] != 1} { error "GATE FAIL: RXCDC DATA: [llength $rxs] u_rxq/rxq_wpg_s1_reg[0]" }
+set rxper [get_property -min PERIOD [get_clocks -of_objects [get_pins -of_objects $rxs -filter {IS_CLOCK}]]]
+set rxp [get_timing_paths -quiet -from $rxm -max_paths 100000 -nworst 4]
+if {![llength $rxp]} { error "GATE FAIL: RXCDC DATA: no timing paths from the tr_rxcdc LUTRAM" }
+if {[llength $rxp] >= 100000} { error "GATE FAIL: RXCDC DATA: 100000 paths (the cap): some may be unchecked" }
+set rxw 0.0;  set rxwp {}
+foreach p $rxp {
+  set dd [get_property DATAPATH_DELAY $p]
+  if {![string is double -strict $dd]} { error "GATE FAIL: RXCDC DATA: no DATAPATH_DELAY on $p" }
+  if {$dd > $rxw} { set rxw $dd;  set rxwp $p }
+}
+set f [open build/rxcdc_data.rpt w]; puts $f [report_timing -of_objects $rxwp -return_string]; close $f
+puts "RXCDC DATA: [llength $rxp] paths from [llength $rxm] LUTRAM cells, worst data path delay $rxw ns (limit $rxper): [get_property ENDPOINT_PIN $rxwp]"
+if {$rxw >= $rxper} { error "GATE FAIL: RXCDC DATA: data path delay $rxw >= core period $rxper (build/rxcdc_data.rpt)" }
 # Timing gate: no bitstream unless every timing constraint is met (setup, hold, recovery/removal,
 # pulse width: report_timing_summary's own verdict) and WNS/WHS are numbers, unless
 # ALLOW_TIMING_FAIL=1 (exactly "1"; bring-up only: the run then says so, also on BUILD DONE).

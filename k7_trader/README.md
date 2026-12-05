@@ -28,7 +28,7 @@ HLS strategy core (bit-exact against the model); see its README.
 
 ## Design
 
-Built on `k7_link`, VERSION 0x0011000C (ID "K7PC"; 0x0011000C: 0x0011000B plus the tr_log hold across a shell reset ("Log records across a shell reset") and tr_rx's 2-cycle-shorter release after the FCS verdict ("FCS release"); 0x0011000B: 0x0011000A plus #16's review fixes (host writes wait for the parameter replay); 0x0011000A: 0x00110009 with the strategy core in hand-written RTL (`rtl/tr_strat_core.v`, tr_shell HLS_CORE = 2, build.tcl STRAT=rtl; see "RTL strategy core"); 0x00110009: 0x00110006 plus the strategy parameter replay after a shell reset (see "Parameters after a shell reset"); 0x00110007 / 0x00110008: verif-only SFP A TX bypass experiments E1 / E2 on branch tx-k7-gtll-txexp, never flashed; 0x00110006: SFP A GTX RX buffer bypass on top of the PHY trim (see Design); 0x00110005: TX and RX bypass, bad TX on hardware, never flashed; 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
+Built on `k7_link`, VERSION 0x0011000D (ID "K7PC"; 0x0011000D: 0x0011000C plus the low-latency RX crossing `rtl/tr_rxcdc.v` in trader_port ("RX crossing"); 0x0011000C: 0x0011000B plus the tr_log hold across a shell reset ("Log records across a shell reset") and tr_rx's 2-cycle-shorter release after the FCS verdict ("FCS release"); 0x0011000B: 0x0011000A plus #16's review fixes (host writes wait for the parameter replay); 0x0011000A: 0x00110009 with the strategy core in hand-written RTL (`rtl/tr_strat_core.v`, tr_shell HLS_CORE = 2, build.tcl STRAT=rtl; see "RTL strategy core"); 0x00110009: 0x00110006 plus the strategy parameter replay after a shell reset (see "Parameters after a shell reset"); 0x00110007 / 0x00110008: verif-only SFP A TX bypass experiments E1 / E2 on branch tx-k7-gtll-txexp, never flashed; 0x00110006: SFP A GTX RX buffer bypass on top of the PHY trim (see Design); 0x00110005: TX and RX bypass, bad TX on hardware, never flashed; 0x00110004: PHY pipeline trim, eth_phy_10g TX / RX_SERDES_PIPELINE 0 and no rx_word register in front of gearbox_rx (XGMII to XGMII, rtl-k7ll's tb_gtlat on origin/tx-k7-gtll: 136.3 / 136.8 ns mean per direction against 155.3 / 156.2, -18.6 ns = 3 PCS cycles at the minimum) (vio_bitrev, the debug GT word bit-reverse, removed; its VIO output has no load); 0x00110003 reserved for the GTX buffer bypass; 0x00110002 before the trim; 0x00110001 before FCS speculation, 0x00110000 before the log DMA): PCIe Gen2 x4 (10ee:7022), BAR0 flash
 programmer and REBOOT, JTAG-to-AXI, both 10GBASE-R cages, and the k7_link BAR0 map, all
 unchanged. Port B is the k7_link responder (10.10.0.1). Port A (10.20.0.1, KU5P lane 1) carries the trader
 and keeps k7_link's SFP A MAC, 02:4B:37:00:00:6E: the exchange's reset MD destination for
@@ -260,6 +260,73 @@ Tick-to-trade in simulation (`sim/run_t2t.sh`, cycles, HLS core; stub in bracket
 
 What is left in multi-message datagrams is the wire (4 cycles per message) and the core's time per earlier
 message (HLS backlog), and for a long datagram the 6-beat early gate.
+
+## RX crossing (0x0011000D, `rtl/tr_rxcdc.v`)
+
+trader_port's crossing from the MAC RX clock (the recovered SFP A clock, gated 1 in 33) to the TX PCS clock (the
+trader core, gated 1 in 33) was an axis_async_fifo 512 (RAM_PIPELINE 1). It is now `tr_rxcdc`, after the KU5P's
+ex_rxcdc. The first beat of a frame reaches tr_shell **2 core cycles (12.4 ns) sooner**: in tb_macpath, MAC RX first
+beat -> rb_valid went from 30.8 to 18.0 ns; in tb_rxcdc it went from 29.5 to 16.7..18.1 ns over +-150 ppm.
+
+Design:
+- A 32-entry LUTRAM FIFO of {first, user, last, keep, data}. Gray pointers cross through 2-flop synchronizers, the
+  read is asynchronous (rb_* come straight from the LUTRAM read), and the pointers have no reset.
+- Write side: first = the first beat after a last (or after the RX reset). A whole-frame gate decides once per frame
+  at its first beat: a frame that starts while the RX reset is on or the FIFO is full is not written at all, and a
+  frame that meets either midway is not written from there on.
+- Read side: the output stays a clean frame stream, because tr_rx and the responder's frame FIFO find a frame's start
+  as the first beat after a last.
+  - A beat without its frame's first beat is dropped (headless).
+  - A cut frame is closed with one extra beat, last = 1 and user = 1 (a bad frame), when:
+    - a new first beat arrives while the output is in a frame (that cycle's read waits);
+    - the RX reset is seen. Its level is synchronized into the core clock (2 flops), so this works with the RX clock
+      stopped in a GT reset or a data_valid restart;
+    - the FIFO stays empty for 8 core cycles inside a frame.
+  - So a cut frame gets its bad verdict within a few cycles, which FCS speculation needs to kill an order fired on it.
+  - During the trader reset and 2 cycles after it, nothing goes out and beats read are dropped. top.v releases
+    tr_shell one cycle after trader_port, and a first beat in that cycle would leave tr_shell a headless frame.
+- `RXCDC = 0` (trader_port parameter) restores the axis_async_fifo, for A/B sims.
+- `RXCDC_RDREG = 1` (top / trader_port parameter) registers tr_rxcdc's output as a timing fallback. It costs 1 core
+  cycle (tb_rxcdc: 23.1..24.5 ns).
+- Constraints and checks:
+  - `rxcdc_cdc.tcl` (sourced after eth_cdc.tcl): a bus skew on each Gray pointer.
+  - build.tcl's RXCDC DATA gate, after route: every path from the LUTRAM cells must have a data path delay below one
+    core period (a beat is first used two core edges after its write pointer is captured in rxq_wpg_s1). The build
+    log prints the worst one; build/rxcdc_data.rpt has its path.
+    - A set_max_delay would be ignored under the async clock groups.
+    - A data-vs-pointer bus skew over the data's ~4200 endpoints risked stalling the route, as it stalled the KU5P's.
+
+The empty timeout (8 core cycles). Inside a frame, eth_mac_10g writes a beat on every RX PCS clock edge, and that
+clock loses one edge in 33 (gearbox_rx valid). The core clock also loses one edge in 33, but a missing core edge
+reads nothing, so it counts no empty cycle. So consecutive beats are at most 2 RX periods apart, and +-200 ppm cannot
+make that 3. tb_rxcdc's quiet phase (gated clocks on both sides, +-150 / 0 ppm, 9 runs) sees at most 1 empty core
+cycle inside a frame. Two other events also interrupt a frame, and both end the frame before the timeout matters:
+- A data_valid restart (rx_lock_wd) or a loss of block lock resets the GT RX. That is the RX reset, which closes the
+  frame directly.
+- A PHY error makes the MAC end the frame itself with user = 1.
+The timeout is defensive. It closes a frame cut by a full FIFO when no frame follows. A full FIFO needs the core clock
+to stop without a trader reset, which does not happen in the design.
+
+Behaviour changes against the axis_async_fifo:
+- Trader reset: the old FIFO was reset and emptied. tr_rxcdc keeps reading, but drops all output for the reset plus
+  2 cycles. A frame whose first beat falls into that window is dropped whole.
+- RX reset: the old FIFO discarded everything in it and ended the frame going out as bad. tr_rxcdc does the same in
+  effect. While the synchronized RX reset is high, the frame going out is closed as bad, a frame that starts is
+  closed after its first beat, and the rest of a cut frame is dropped as headless. A frame that was already whole in
+  the FIFO can be lost (closed as bad), never passed as good.
+- A full FIFO: the old FIFO (FRAME_FIFO 0, no MARK_WHEN_FULL) lost the beats that did not fit, so a frame could lose
+  its middle or be glued to the next one. tr_rxcdc writes whole frames, or frames cut and then closed as bad.
+
+Verification:
+- `sim/run_rxcdc.sh` (tb_rxcdc.sv) runs 3 seeds x 3 ppm. Each run has a quiet phase (every frame delivered, latency
+  against the old FIFO), then about 60 RX resets (some with the RX clock stopped), 55 trader resets and 50
+  FIFO-filling core-clock stalls (half with the source then idle).
+  - Consumer checks: no headless or glued frame; a good end only on a whole good frame, in order; a frame open at an RX
+    reset is closed within 3 cycles; an open frame never waits more than 11 empty cycles.
+  - The same runs pass with RDREG = 1.
+  - Mutants, each FAILs: MUT_RXQ_NOFULL, NOGATE, NOTERM, NORSTTERM, NOTMO, NOHEADLESS, NOHOLD.
+- `sim/run_sim.sh` (tb_trader through trader_port), run_t2t, run_rx, run_rxrand, run_rxsbs, run_spec and run_rxdif
+  all pass. tb_macpath reports both crossings.
 
 ## FCS release (0x0011000C, `rtl/tr_rx.v`)
 

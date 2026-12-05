@@ -23,7 +23,7 @@ for mode in ${1:-stub hls rtl}; do
   if [ $mode = rtl ]; then HV="$R/tr_strat_rtl.v $R/tr_strat_core.v"; G=2; fi
   rm -rf xsim.dir
   $V/xvlog -sv -i $R tb_trader.sv $R/trader_port.v $R/tr_shell.v $R/tr_rx.v $R/tr_tx.v $R/tr_log.v \
-    $R/tr_lfifo.v $R/tr_t2t.v $R/tr_spec.v $R/tr_strat_stub.v $R/echo_core.v $E/eth_mac_10g.v $E/axis_xgmii_rx_64.v \
+    $R/tr_lfifo.v $R/tr_t2t.v $R/tr_spec.v $R/tr_strat_stub.v $R/tr_rxcdc.v $R/echo_core.v $E/eth_mac_10g.v $E/axis_xgmii_rx_64.v \
     $E/axis_xgmii_tx_64.v $E/lfsr.v $E/axis_fifo.v $E/axis_async_fifo.v $HV \
     /opt/Xilinx/Vivado/2024.2/data/verilog/src/glbl.v > xvlog.out 2>&1 || { cat xvlog.out; echo "run_sim: FAIL $mode (xvlog)"; f=1; continue; }
   $V/xelab -debug off -L xpm -generic_top "HLS=$G" tb_trader glbl -s tb_trader > xelab.out 2>&1 || { cat xelab.out; echo "run_sim: FAIL $mode (xelab)"; f=1; continue; }
