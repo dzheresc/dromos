@@ -14,7 +14,12 @@
 //   match_engine oe_out / md_out -> ex_tap -> ex_tx -> lane TX FIFOs -> lanes 0..3
 //   ex_tap + ex_rx + ex_merge + ex_tx + ex_regs records -> ex_log -> BAR0 (ex_regs)
 `default_nettype none
-module ex_core (
+`ifndef EX_NENG
+`define EX_NENG 2
+`endif
+module ex_core #(
+    parameter integer NENG = `EX_NENG     // match engines (doc/symeng.md): 1 = the single engine, 2 = per-symbol engines
+) (
     input  wire         freerun,          // 100 MHz, system oscillator (top.v)
     input  wire         por_async,        // reset request (any clock)
     output wire         core_clk,
@@ -147,20 +152,53 @@ module ex_core (
         .c_oe_in(c_oe_in), .c_acc(c_acc), .c_rej(c_rej), .c_fill(c_fill), .c_canc(c_canc), .c_md(c_md),
         .c_rest_inc(c_ri), .c_rest_dec(c_rd), .c_epoch(c_ep), .c_rej_i(c_rej_i), .dgram_id());
 
-    // build: the packaged IP (match_engine_0, build.tcl defines EX_HLS_IP); sim: the HLS RTL
+    // build: the packaged IPs (build.tcl defines EX_HLS_IP: match_engine_0, or match_engine_e0 / _e1 with NENG = 2);
+    // sim: the HLS RTL (match_engine, or e0_match_engine / e1_match_engine: each per-symbol engine has its own prefix)
+    generate if (NENG == 1) begin : one
 `ifdef EX_HLS_IP
-    match_engine_0 u_engine (.ap_clk(clk), .ap_rst_n(~rst),
+        match_engine_0 u_engine (.ap_clk(clk), .ap_rst_n(~rst),
 `else
-    match_engine u_engine (.ap_clk(clk), .ap_rst_n(~rst),
+        match_engine u_engine (.ap_clk(clk), .ap_rst_n(~rst),
 `endif
-        .in_r_TDATA(ei_d), .in_r_TVALID(ei_v), .in_r_TREADY(ei_r),
-        .oe_out_TDATA(eo_d), .oe_out_TVALID(eo_v), .oe_out_TREADY(eo_r),
-        .md_out_TDATA(em_d), .md_out_TVALID(em_v), .md_out_TREADY(em_r),
-        .log_out_TDATA(el_d), .log_out_TVALID(el_v), .log_out_TREADY(el_r),
-        .now_ns(now_ns));
+            .in_r_TDATA(ei_d), .in_r_TVALID(ei_v), .in_r_TREADY(ei_r),
+            .oe_out_TDATA(eo_d), .oe_out_TVALID(eo_v), .oe_out_TREADY(eo_r),
+            .md_out_TDATA(em_d), .md_out_TVALID(em_v), .md_out_TREADY(em_r),
+            .log_out_TDATA(el_d), .log_out_TVALID(el_v), .log_out_TREADY(el_r),
+            .now_ns(now_ns));
+    end else begin : sym
+        // per-symbol engines: ex_disp routes by symbol (CLEAR / snapshot to both), ex_earb merges the outputs
+        wire [1:0] qv, qr;  wire [2*288-1:0] qd;
+        wire [1:0] ov, orr, mvv, mrr, lv, lrr;  wire [2*280-1:0] od;  wire [2*264-1:0] mdd;  wire [2*512-1:0] ld;
+        ex_disp #(.NENG(2)) u_disp (.clk(clk), .rst(rst), .e_valid(ei_v), .e_data(ei_d), .e_ready(ei_r),
+            .q_valid(qv), .q_data(qd), .q_ready(qr));
+`ifdef EX_HLS_IP
+        match_engine_e0 u_e0 (.ap_clk(clk), .ap_rst_n(~rst),
+`else
+        e0_match_engine u_e0 (.ap_clk(clk), .ap_rst_n(~rst),
+`endif
+            .in_r_TDATA(qd[287:0]), .in_r_TVALID(qv[0]), .in_r_TREADY(qr[0]),
+            .oe_out_TDATA(od[279:0]), .oe_out_TVALID(ov[0]), .oe_out_TREADY(orr[0]),
+            .md_out_TDATA(mdd[263:0]), .md_out_TVALID(mvv[0]), .md_out_TREADY(mrr[0]),
+            .log_out_TDATA(ld[511:0]), .log_out_TVALID(lv[0]), .log_out_TREADY(lrr[0]),
+            .now_ns(now_ns));
+`ifdef EX_HLS_IP
+        match_engine_e1 u_e1 (.ap_clk(clk), .ap_rst_n(~rst),
+`else
+        e1_match_engine u_e1 (.ap_clk(clk), .ap_rst_n(~rst),
+`endif
+            .in_r_TDATA(qd[575:288]), .in_r_TVALID(qv[1]), .in_r_TREADY(qr[1]),
+            .oe_out_TDATA(od[559:280]), .oe_out_TVALID(ov[1]), .oe_out_TREADY(orr[1]),
+            .md_out_TDATA(mdd[527:264]), .md_out_TVALID(mvv[1]), .md_out_TREADY(mrr[1]),
+            .log_out_TDATA(ld[1023:512]), .log_out_TVALID(lv[1]), .log_out_TREADY(lrr[1]),
+            .now_ns(now_ns));
+        ex_earb #(.NENG(2)) u_earb (.clk(clk), .rst(rst),
+            .o_v(ov), .o_d(od), .o_r(orr), .eo_v(eo_v), .eo_d(eo_d), .eo_r(eo_r),
+            .m_v(mvv), .m_d(mdd), .m_r(mrr), .em_v(em_v), .em_d(em_d), .em_r(em_r),
+            .l_v(lv), .l_d(ld), .l_r(lrr), .el_v(el_v), .el_d(el_d), .el_r(el_r));
+    end endgenerate
 
     // ---------------- back end ----------------
-    wire [3:0]   txv;  wire [63:0] txd;  wire [7:0] txk;  wire txl;  wire [3:0] txr;
+    wire [3:0]   txv;  wire [127:0] txd;  wire [15:0] txk;  wire txl;  wire [3:0] txr;   // 2 beats per word (ku5p-symtx)
     wire         tx_lgp;  wire [511:0] tx_lgr;
     wire [7:0]   oe_epoch, md_epoch;  wire [31:0] md_seq;  wire [3:0] lane_tx;  wire dg_out;
     wire [4*97-1:0] md_dst;
@@ -173,7 +211,7 @@ module ex_core (
         .lg_push(tx_lgp), .lg_rec(tx_lgr),
         .oe_epoch(oe_epoch), .md_epoch(md_epoch), .md_seq(md_seq), .ev_lane_tx(lane_tx), .ev_dgram_out(dg_out));
 
-    // TX: core -> lane TX clock FIFOs, then a cut-through start gate per lane (ex_txgate.v) into
+    // TX: core -> lane TX clock FIFOs (ex_txw: 128-bit words, since ku5p-symtx), then a cut-through start gate per lane (ex_txgate.v) into
     // link_port's aux port. Nothing on the way stores a whole frame any more (the MAC's TX FIFO is not a
     // frame FIFO since tx-ex-cttx): the gate starts a frame after a short prefill and ends one that runs
     // dry with an error beat (/E/ on the wire, CNT_TX_ABORT). A frame cut short by a core reset leaves the
@@ -181,16 +219,15 @@ module ex_core (
     wire [3:0] tx_abort_t;               // per lane: toggles on each gate abort (lane clock)
     generate for (g = 0; g < 4; g = g + 1) begin : tx
         wire [63:0] fd;  wire [7:0] fk;  wire fv, fr, fl, fu;
-        axis_async_fifo #(.DEPTH(4096), .DATA_WIDTH(64), .KEEP_ENABLE(1), .KEEP_WIDTH(8), .LAST_ENABLE(1),
-                          .ID_ENABLE(0), .DEST_ENABLE(0), .USER_ENABLE(1), .USER_WIDTH(1), .FRAME_FIFO(0), .DROP_WHEN_FULL(0))
-        f (.s_clk(clk), .s_rst(rst),
-           .s_axis_tdata(txd), .s_axis_tkeep(txk), .s_axis_tvalid(txv[g]), .s_axis_tready(txr[g]),
-           .s_axis_tlast(txl), .s_axis_tid(8'd0), .s_axis_tdest(8'd0), .s_axis_tuser(1'b0),
+        // 128-bit words in (2 beats per cycle from ex_tx), 64-bit beats out to the gate (ex_txw: no output register).
+        // ex_tx writes 2 beats per core cycle and the lane sends 1, so complete frames can queue here; a core reset
+        // or a lane TX reset empties the FIFO (both sides) and drops that backlog with the frame in progress (which
+        // goes out bad, /E/). tb_cttx phase 7 resets with >= 2 frames queued: every frame on the wire good and exact
+        // or bad, none headless.
+        ex_txw #(.DEPTH(2048)) w (.s_clk(clk), .s_rst(rst),
+           .s_tdata(txd), .s_tkeep(txk), .s_tvalid(txv[g]), .s_tready(txr[g]), .s_tlast(txl),
            .m_clk(lane_txclk[g]), .m_rst(lane_txrst[g]),
-           .m_axis_tdata(fd), .m_axis_tkeep(fk), .m_axis_tvalid(fv),
-           .m_axis_tready(fr), .m_axis_tlast(fl), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(fu),
-           .s_status_overflow(), .s_status_bad_frame(), .s_status_good_frame(),
-           .m_status_overflow(), .m_status_bad_frame(), .m_status_good_frame());
+           .m_tdata(fd), .m_tkeep(fk), .m_tvalid(fv), .m_tready(fr), .m_tlast(fl), .m_tuser(fu));
         wire ab;
         ex_txgate u_gate (.clk(lane_txclk[g]), .rst(lane_txrst[g]),
             .s_tdata(fd), .s_tkeep(fk), .s_tvalid(fv), .s_tready(fr), .s_tlast(fl), .s_tuser(fu),

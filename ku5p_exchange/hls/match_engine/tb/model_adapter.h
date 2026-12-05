@@ -23,7 +23,7 @@ struct GoldenOut {
 
 class Golden {
  public:
-  Golden() { me_.log_opts = {false, false}; }  // only the engine's state/error events, as log_out
+  Golden() { me_.log_opts = {false, false}; me_.engines(NENG, ENG); }  // log_out: state/error events only
   static constexpr bool available() { return true; }
   const tx::MatchEngine& model() const { return me_; }
   void process(const in_word& w, uint64_t now, GoldenOut& g) {
@@ -44,6 +44,10 @@ class Golden {
       for (int i = 0; i < 32; i++) x(8 * i + 7, 8 * i) = d.raw[i];
       x[257] = out_.snapshot;
       g.md.push_back(x);
+    }
+    if (out_.new_epoch && NENG > 1) {  // CLEAR outputs are tagged for ex_earb (not the epoch beats)
+      for (auto& x : g.oe) x[278] = 1;
+      for (auto& x : g.md) x[259] = 1;
     }
     if (out_.new_epoch) {  // epoch marker beats after CLEAR's last message
       oe_word e = 0; e[261] = 1; e(277, 262) = dg; g.oe.push_back(e);

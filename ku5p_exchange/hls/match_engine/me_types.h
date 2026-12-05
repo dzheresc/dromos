@@ -10,9 +10,11 @@ typedef ap_uint<256> msg_t;
 //              [281:266] dgram_id, [282] first message of its datagram (both for the logger tap).
 typedef ap_uint<288> in_word;
 // OE output:   [255:0] msg, [259:256] session, [260] last, [261] epoch (marker beat, msg = 0),
-//              [277:262] dgram_id of the input message that caused it (latency bookkeeping).
+//              [277:262] dgram_id of the input message that caused it (latency bookkeeping),
+//              [278] CLEAR output (NENG > 1 only: ex_earb merges the engines' CLEAR outputs by symbol).
 typedef ap_uint<280> oe_word;
-// MD output:   [255:0] msg, [256] last, [257] snapshot, [258] epoch (marker beat, msg = 0).
+// MD output:   [255:0] msg, [256] last, [257] snapshot, [258] epoch (marker beat, msg = 0),
+//              [259] CLEAR output (NENG > 1 only).
 typedef ap_uint<264> md_word;
 // Log output:  64-byte log record (protocol.md), log_seq and dgram_id left 0.
 typedef ap_uint<512> log_word;
@@ -25,6 +27,21 @@ const int NSLOT = 16384;
 const unsigned MAXQTY = (1u << 20) - 1;
 const unsigned GENMAX = (1u << 18) - 1;
 const unsigned DEFAULT_BASE = 10000;
+
+// Per-symbol engines (doc/symeng.md): NENG engines, this one is ENG; symbol s belongs to engine s % NENG.
+// Each engine keeps only its own books (NLBOOK) and NSLOT / NENG order slots; global slot = local slot * NENG + ENG
+// (in the order ref), match id = NENG * (k - 1) + 1 + ENG for its k-th fill. NENG = 1: the single engine, unchanged.
+#ifndef NENG
+#define NENG 1
+#endif
+#ifndef ENG
+#define ENG 0
+#endif
+static_assert(NENG == 1 || NENG == 2 || NENG == 4, "NENG must be 1, 2 or 4");
+static_assert(ENG < NENG, "ENG must be < NENG");
+const int NLSYM = NSYM / NENG;
+const int NLBOOK = 2 * NLSYM;  // local book index = (sym / NENG) * 2 + side
+const int NLSLOT = NSLOT / NENG;
 
 enum { SRC_OE = 0, SRC_CTRL = 1 };
 
@@ -61,3 +78,11 @@ inline void setf(msg_t& m, ap_uint<8 * N> v) { m.range(8 * OFF + 8 * N - 1, 8 * 
 void match_engine(hls::stream<in_word>& in, hls::stream<oe_word>& oe_out,
                   hls::stream<md_word>& md_out, hls::stream<log_word>& log_out,
                   ap_uint<64> now_ns);
+
+// ---- (at the end of the file, so no line number above moves: HLS names signals by source line) ----
+// The three outputs are AXI-Stream with register_mode=both (the HLS default, stated explicitly on the pragmas in
+// match_engine.cpp; doc/symeng.md "CLEAR"). With per-symbol engines ex_earb holds an engine's CLEAR-done log record
+// until both epoch beats have gone, and its OE epoch beat until every engine presents its own. That is deadlock-free
+// only because these output register slices absorb the engine's next writes (the epoch beats after the log record,
+// the MD epoch beat after the OE one): without them (register_mode off, or an RTL engine with no output skid) the
+// barrier would wait on the engine and the engine on the barrier (tb_earb's 0-deep stub case shows it).

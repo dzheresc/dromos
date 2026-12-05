@@ -22,7 +22,7 @@ module tb_txorder;
     wire [3:0]  s_idx;  wire [7:0] t_idx;
     wire [97:0] s_addr = {s_idx[1:0], 32'h0A000000 | s_idx, 16'd5000 + s_idx, 48'h020000000000 | s_idx};
     reg  [3:0]  tx_ready = 4'hF;
-    wire [3:0]  tx_valid;  wire [63:0] tx_data;  wire [7:0] tx_keep;  wire tx_last;
+    wire [3:0]  tx_valid;  wire [127:0] tx_data;  wire [15:0] tx_keep;  wire tx_last;   // 2 beats per word (ku5p-symtx)
     wire        lg_push;  wire [511:0] lg_rec;
     localparam [96:0] D1 = {1'b1, 48'h024B3700006E, 32'h0A140001, 16'd9100};
     localparam [96:0] D2 = {1'b1, 48'h248A076E19B0, 32'h0A1E0002, 16'd9100};
@@ -38,6 +38,9 @@ module tb_txorder;
     function integer rnd(input integer n); begin rnd = $unsigned($random(rs)) % n; end endfunction
     reg        directed = 1;                     // directed phase first (see `dir`)
     reg        ll = 0;                           // random phase: low-`last` stretches (40-message datagrams)
+    // ku5p-symtx (per-symbol engines, review-am): stretches where two engines' OE words interleave per word at the tap,
+    // engine B always for session 1, engine A for session 1 or 2 (so session 1 gets words from both engines in turn)
+    reg        ilv = 0, ilv_t = 0;  reg [3:0] ilv_a = 4'd1;  integer n_ilv = 0;
     integer    rdy;
     always @(posedge clk) begin
         rdy = ll ? 40 : 70;                      // longer lane stalls in the low-`last` stretches
@@ -109,6 +112,11 @@ module tb_txorder;
             if (rnd(1000) < 3) begin                 // OE epoch beat (CLEAR): no datagram word
                 bo_valid <= 1;  bo_data <= {16'd0, 1'b1, 1'b0, 4'd0, 256'd0};  bo_dg <= {1'b0, id};
             end else begin
+                if (ilv) begin
+                    ilv_t = ~ilv_t;
+                    if (rnd(100) < 10) ilv_a = (ilv_a == 4'd1) ? 4'd2 : 4'd1;
+                    s = ilv_t ? 4'd1 : ilv_a;  n_ilv = n_ilv + 1;
+                end else
                 s = (rnd(100) < (ll ? 98 : 70) && oe_open) ? oe_sess : rnd(4);
                 nw = !oe_open || s != oe_sess;
                 bo_valid <= 1;  bo_data <= {16'd1, 1'b0, rnd(100) < (ll ? 1 : 40), s, 224'd0, 32'h0000_0041};
@@ -129,6 +137,7 @@ module tb_txorder;
             end
         end
         if (!directed && cycles % 30000 == 0) ll = ~ll;
+        if (!directed && cycles % 30000 == 15000) ilv = ~ilv;
     end
 
     // ---------------- checks on the header records (TX order) ----------------
@@ -201,6 +210,8 @@ module tb_txorder;
         $display("coverage: %0d OE / %0d MD epoch changes, %0d OE / %0d MD 40-message datagrams", nep_oe, nep_md, n40_oe, n40_md);
         if (nmd < 1000 || noe < 1000) begin $display("FAIL too little traffic"); err = err + 1; end
         if (nep_oe == 0 || nep_md == 0 || n40_oe == 0 || n40_md == 0) begin $display("FAIL coverage: no epoch beat or 40-message datagram"); err = err + 1; end
+        $display("coverage: %0d OE words in per-word two-engine interleave stretches", n_ilv);
+        if (n_ilv < 1000) begin $display("FAIL coverage: too few interleaved OE words"); err = err + 1; end
         if (!err) $display("PASS txorder");
         $finish;
     end

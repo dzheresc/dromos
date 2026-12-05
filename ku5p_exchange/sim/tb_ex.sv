@@ -19,6 +19,11 @@
 //   8. core clock stopped: counter reads return 0xDEADBEEF, LOG_COUNT still answers
 `timescale 1ns/1ps
 module tb_ex;
+`ifndef EX_NENG
+`define EX_NENG 2
+`endif
+    // doc/symeng.md: the order ref carries the global slot local x NENG + engine (symbol 0 -> engine 0)
+    localparam [31:0] REF2 = 32'h4000 | `EX_NENG;
     // ---------------- clocks ----------------
     reg uclk = 0;     always #2.0  uclk = ~uclk;         // PCIe user clock 250 MHz
     reg freerun = 0;  reg fr_en = 1;
@@ -272,7 +277,7 @@ module tb_ex;
         if (f < 0) begin $display("FAIL 2: no bot A"); err = err + 1; end
         else begin
             chk_dgram(1, f, BMAC, BIP, 16'd9200, 16'd9000, 16'h454F, 1, 1, 1);
-            chk("2 bot A", mb(1, f, 0, 0), "A");  chk("2 bot A ref", m32(1, f, 0, 20), 32'h4001);
+            chk("2 bot A", mb(1, f, 0, 0), "A");  chk("2 bot A ref", m32(1, f, 0, 20), REF2);  // 2nd slot of symbol 0's engine: local 1 -> global 1 x NENG
             f = next_frame(1, f + 1, 16'd9000);
             if (f < 0) begin $display("FAIL 2: no bot E"); err = err + 1; end
             else begin

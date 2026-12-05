@@ -10,6 +10,10 @@
 // Sessions (as tb_model sends them): lane 2 port 9001 user 1, lane 2 port 9002 user 2, lane 1 port
 // 9200 user 100. The model's session tag is the destination UDP port (unique here). Timestamps are
 // arbitrary (the TB masks the ts fields).
+// NENG (env, default 1): the exchange as N per-symbol engines (doc/symeng.md): N MatchEngine models with engines(N, e),
+// each input routed as ex_disp does (symbol s < NSYM -> engine s mod N, anything else -> engine 0); band / halt writes
+// to the symbol's engine. exp_oe stays in processing order (the TB compares per port and symbol); compare MD per
+// symbol (tb_model -d MD_PER_SYM) when N > 1. No CLEAR / snapshot in this scenario.
 // Build: g++ -std=c++17 -O2 -o model_gen model_gen.cpp ../model/match_engine.cpp
 #include <cstdio>
 #include <cstdlib>
@@ -37,8 +41,10 @@ int main(int argc, char** argv) {
   auto rnd = [&](int lo, int hi) { return int(rng() % unsigned(hi - lo + 1)) + lo; };
   struct Sess { int lane; uint16_t port; uint16_t user; };
   const Sess ss[3] = {{2, 9001, 1}, {2, 9002, 2}, {1, 9200, 100}};
-  tx::MatchEngine me;
-  me.log_opts = {false, false};
+  const uint32_t neng = std::getenv("NENG") ? uint32_t(std::atoi(std::getenv("NENG"))) : 1u;
+  std::vector<tx::MatchEngine> mes(neng);
+  for (uint32_t e = 0; e < neng; ++e) { mes[e].engines(neng, e); mes[e].log_opts = {false, false}; }
+  auto eng = [&](uint16_t sym) -> tx::MatchEngine& { return mes[sym < tp::kNumSymbols ? sym % neng : 0]; };
   tx::Output out;
   std::vector<std::pair<uint32_t, int>> live;   // (ref, session) of orders that may rest
   uint32_t tok = 1;
@@ -58,14 +64,14 @@ int main(int argc, char** argv) {
     if (r < 2) {                                 // band change on symbol 1 (refused if orders rest)
       int base = rnd(0, 1) ? 10000 : 9990;
       std::fprintf(fin, "B 1 %d\n", base);
-      me.set_band(1, uint32_t(base), now, out, 0);
+      eng(1).set_band(1, uint32_t(base), now, out, 0);
       emit();
       continue;
     }
     if (r < 4) {                                 // halt / resume symbol 0
       int v = rnd(0, 1);
       std::fprintf(fin, "H 0 %d\n", v);
-      me.set_halt(0, v != 0, now, out, 0);
+      eng(0).set_halt(0, v != 0, now, out, 0);
       emit();
       continue;
     }
@@ -80,8 +86,8 @@ int main(int argc, char** argv) {
         m.raw[0] = 'X';
         uint16_t sym = 0, user = ss[s].user;
         if (rnd(0, 3) != 0) user = ss[lv.second].user;
-        for (auto& o : me.book(0)) if (o.ref == lv.first) sym = 0;
-        for (auto& o : me.book(1)) if (o.ref == lv.first) sym = 1;
+        for (auto& o : eng(0).book(0)) if (o.ref == lv.first) sym = 0;
+        for (auto& o : eng(1).book(1)) if (o.ref == lv.first) sym = 1;
         std::memcpy(m.raw + 4, &sym, 2); std::memcpy(m.raw + 6, &user, 2);
         std::memcpy(m.raw + 8, &tok, 4); std::memcpy(m.raw + 16, &lv.first, 4);
       } else {
@@ -98,9 +104,14 @@ int main(int argc, char** argv) {
     std::fprintf(fin, "I %d %u %d", ss[s].lane, unsigned(ss[s].port), cnt);
     for (auto& m : msgs) { std::fprintf(fin, " "); hexmsg(fin, m.raw); }
     std::fprintf(fin, "\n");
-    for (auto& m : msgs) { me.process(m, tx::Tag(ss[s].port), now, out); emit(); now += 10; }
+    for (auto& m : msgs) {
+      uint16_t sym; std::memcpy(&sym, m.raw + 4, 2);
+      eng(sym).process(m, tx::Tag(ss[s].port), now, out); emit(); now += 10;
+    }
   }
   std::fclose(fin); std::fclose(foe); std::fclose(fmd);
-  std::printf("model_gen: %d inputs, live %u, fills %u, rejects %u\n", n, me.live(), me.stats().fills, me.stats().rejects);
+  uint32_t lv = 0, fl = 0, rj = 0;
+  for (auto& e : mes) { lv += e.live(); fl += e.stats().fills; rj += e.stats().rejects; }
+  std::printf("model_gen: %d inputs, NENG %u, live %u, fills %u, rejects %u\n", n, neng, lv, fl, rj);
   return 0;
 }

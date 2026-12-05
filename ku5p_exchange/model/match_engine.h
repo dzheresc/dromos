@@ -92,6 +92,12 @@ struct Stats {
 class MatchEngine {
  public:
   explicit MatchEngine(uint32_t capacity = tp::kOrderSlots, uint32_t band_base = tp::kDefaultBandBase);
+  // Per-symbol engines (doc/symeng.md): this model is engine `e` of `n` (n = 1, 2 or 4; call before any input).
+  // It owns the symbols s with s % n == e (others: 'S', and CLEAR / snapshot cover only its own), has
+  // kOrderSlots / n slots (capped by `capacity`), puts the global slot local * n + e into the order ref, and
+  // numbers its k-th fill of the epoch n * (k - 1) + 1 + e. n = 1: the single engine of protocol.md.
+  void engines(uint32_t n, uint32_t e);
+  bool owns(uint16_t sym) const { return sym < tp::kNumSymbols && sym % n_eng_ == eng_; }
 
   void process(const tp::Msg& in, Tag tag, uint64_t now, Output& out);
   void process_ctrl(const tp::Msg& ctrl, uint8_t lane, uint64_t now, Output& out);
@@ -172,7 +178,10 @@ class MatchEngine {
   uint32_t live_ = 0;
   bool full_logged_ = false;  // a book-full event was logged and no slot has been released since
   uint8_t lane_ = 0;          // lane of the current input (log records)
-  uint32_t next_match_ = 1;
+  uint32_t next_match_ = 1;    // this engine's k (fills in the epoch + 1); the id is mid_of(k)
+  uint32_t n_eng_ = 1, eng_ = 0;
+  uint32_t mid_of(uint32_t k) const { return (k - 1) * n_eng_ + 1 + eng_; }
+  uint32_t gslot(int32_t s) const { return uint32_t(s) * n_eng_ + eng_; }
   uint8_t epoch_ = 1;
   Sym sym_[tp::kNumSymbols];
   Stats st_;

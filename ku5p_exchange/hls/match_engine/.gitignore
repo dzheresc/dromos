@@ -1,3 +1,10 @@
 work/
 *.log
 work_cosim/
+work_n*/
+work_cosim_n*/
+hls_config_n*.cfg
+hls_config_cosim_n*.cfg
+# also as files: local symlinks to another worktree's HLS output (a "work/" pattern matches only directories)
+work
+work_n*
