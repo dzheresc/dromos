@@ -144,11 +144,21 @@ module tb_p90;
     integer ta [0:15];  integer nta = 0;    // every trader (port 9200) output header's aux, in order
     // and the identity of each: the type and token of its datagram's first message (from the tap's 0x02 copies),
     // so the checks index by message, not by position (the per-symbol engines reorder A2 / E1)
-    reg [7:0] tt [0:15];  reg [31:0] tk [0:15];
+    reg [7:0] tt [0:15];  reg [31:0] tk [0:15];  reg [15:0] tdg [0:15];   // per trader output datagram: first copy, id
     reg [7:0] cp_type [0:65535];  reg [31:0] cp_tok [0:65535];
+    // every message copy of an output datagram (type, token): a datagram can carry several trader outputs (the tap packs
+    // back-to-back words of one session; with the 2-beat ex_tx, ku5p-symtx, fewer stalls separate them), so an output is
+    // found in any message of a datagram, not only in its first one
+    bit [39:0] cp_all [int][$];
     function integer find(input [7:0] t, input [31:0] k);
         integer i;
-        begin find = -1; for (i = nta - 1; i >= 0; i = i - 1) if (tt[i] == t && tk[i] == k) find = i; end
+        begin
+            find = -1;
+            for (i = nta - 1; i >= 0; i = i - 1)
+                if (cp_all.exists(tdg[i])) begin
+                    foreach (cp_all[tdg[i]][j]) if (cp_all[tdg[i]][j] == {t, k}) find = i;
+                end else if (tt[i] == t && tk[i] == k) find = i;
+        end
     endfunction
     reg  ord_sent = 0;
     // lane 1, our TX: first /S/ after armed = the MD copy; after the order, the first /S/ = the response
@@ -165,7 +175,7 @@ module tb_p90;
         if (aux_a < 0) aux_a = dut.u_tx.lg_rec[255:224]; else if (aux_e < 0) aux_e = dut.u_tx.lg_rec[255:224];
         if (nta < 16) begin
             ta[nta] = dut.u_tx.lg_rec[255:224];
-            tt[nta] = cp_type[dut.u_tx.lg_rec[127:112]];  tk[nta] = cp_tok[dut.u_tx.lg_rec[127:112]];
+            tt[nta] = cp_type[dut.u_tx.lg_rec[127:112]];  tk[nta] = cp_tok[dut.u_tx.lg_rec[127:112]];  tdg[nta] = dut.u_tx.lg_rec[127:112];
             nta = nta + 1;
         end
     end
@@ -186,6 +196,19 @@ module tb_p90;
 `define EX_NENG 2
 `endif
     reg dbl = 0;  integer tsess = -1, ntw = 0;  reg [7:0] tw [0:7];
+    // A2 overtake, measured: first cycle A2 (type 'A', token tok1 + 1) is offered by an engine at the arbiter input,
+    // and the cycle order 1's 'E' to the trader (token tok1) passes the tap. E1 may go out before A2 only if it passed
+    // the tap before A2 existed (ku5p-symtx: with the 2-beat ex_tx, order 1's E1 can leave before A2 is computed)
+    longint cyc = 0, t_a2v = -1, t_e1t = -1;  reg [31:0] tok1_w = 0;
+    always @(posedge core_clk) begin
+        cyc = cyc + 1;
+`ifdef EX_MULTI
+        for (int e = 0; e < 2; e++)
+            if (t_a2v < 0 && dut.sym.u_earb.o_v[e] && dut.sym.u_earb.o_d[280*e +: 8] == "A" && dut.sym.u_earb.o_d[280*e + 64 +: 32] == tok1_w + 1)
+                t_a2v = cyc;
+`endif
+        if (t_e1t < 0 && dut.eo_v && dut.eo_r && dut.eo_d[7:0] == "E" && dut.eo_d[95:64] == tok1_w && dut.eo_d[259:256] == tsess) t_e1t = cyc;
+    end
     always @(posedge core_clk) if (armed && dbl && dut.eo_v && dut.eo_r && !dut.eo_d[261]) begin
         if (tsess < 0 && ord_sent && dut.eo_d[7:0] == "A") tsess = dut.eo_d[259:256];   // the trader's first 'A'
         if (dut.eo_d[259:256] == tsess && ntw < 8) begin tw[ntw] = dut.eo_d[7:0]; ntw = ntw + 1; end
@@ -217,6 +240,7 @@ module tb_p90;
                 cp_tok[dut.u_tap.rec_data[127:112]] = dut.u_tap.rec_data[351:320];
             end
             copy_seen[dut.u_tap.rec_data[127:112]] = 1'b1;
+            cp_all[dut.u_tap.rec_data[127:112]].push_back({dut.u_tap.rec_data[263:256], dut.u_tap.rec_data[351:320]});
         end
         if (dut.u_tx.lg_push && dut.u_tx.lg_rec[79:72] == 8'h05 && dut.u_tx.lg_rec[111:96] == 16'd2 &&
             dut.u_tx.lg_rec[207:192] != 16'd9100) begin
@@ -275,7 +299,7 @@ module tb_p90;
             wait (t_md1 != 0);
             #(r);
             if (two == 4) #1000;                // (all four client datagrams rest first)
-            ord_sent = 1;  tok1 = tok;
+            ord_sent = 1;  tok1 = tok;  tok1_w = tok;  t_a2v = -1;  t_e1t = -1;
             build(ADDR1[79:32], BMAC, ADDR1[31:0], BIP, 16'd9200, 2, 1,
                   msg_o("S", 1, 0, 16'd100, tok, (two == 2) ? 32'd10099 : (two == 4) ? 32'd10095 : 32'd10100,
                         (two == 2) ? 32'd8 : (two == 4) ? 32'd24 : 32'd4), 0);
@@ -299,9 +323,12 @@ module tb_p90;
                 end else begin
                     if (two == 1 && nta != 4) begin $display("FAIL double R %0d: %0d trader outputs, want 4", r, nta); err = err + 1; end
                     // per-symbol engines: A2 goes out before order 1's 'E' (the overtake), and passes the tap first (B1)
-                    if (`EX_NENG > 1 && a2 > e1) begin
-                        $display("FAIL %s R %0d: A2 sent after E1 (per-symbol engines: A2 overtakes)", two == 4 ? "sweep6" : "double", r); err = err + 1;
+                    if (`EX_NENG > 1 && a2 > e1 && !(t_e1t >= 0 && t_a2v >= 0 && t_e1t < t_a2v)) begin
+                        $display("FAIL %s R %0d: A2 sent after E1 although A2 was offered at cycle %0d and E1 passed the tap at %0d (A2 must overtake)",
+                                 two == 4 ? "sweep6" : "double", r, t_a2v, t_e1t); err = err + 1;
                     end
+                    if (a2 > e1) $display("  %s R %0d: E1 passed the tap at cycle %0d, before A2 was offered (%0d): no overtake needed",
+                                          two == 4 ? "sweep6" : "double", r, t_e1t, t_a2v);
                     if (`EX_NENG > 1 && two == 1 && (ntw < 2 || tw[1] != "A")) begin
                         $display("FAIL double R %0d: the trader's 2nd OE word at the tap is '%s', want A2 ahead of E1 (B1)", r, ntw > 1 ? tw[1] : 8'h3F);
                         err = err + 1;
