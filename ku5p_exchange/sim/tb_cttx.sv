@@ -47,18 +47,11 @@ module tb_cttx;
 
     reg crst = 1, lrst = 1;
     // ---------------- writer (core clock) ----------------
-    reg  [63:0] wd = 0;  reg [7:0] wk = 0;  reg wv = 0, wl = 0;  wire wr_rdy;
+    reg  [127:0] wd = 0;  reg [15:0] wk = 0;  reg wv = 0, wl = 0;  wire wr_rdy;   // 2 beats per word (ku5p-symtx)
+    // the lane TX crossing as in ex_core since ku5p-symtx: ex_txw (128-bit words, half-select into the gate)
     wire [63:0] fd;  wire [7:0] fk;  wire fv, fr, fl, fu;
-    axis_async_fifo #(.DEPTH(4096), .DATA_WIDTH(64), .KEEP_ENABLE(1), .KEEP_WIDTH(8), .LAST_ENABLE(1),
-                      .ID_ENABLE(0), .DEST_ENABLE(0), .USER_ENABLE(1), .USER_WIDTH(1), .FRAME_FIFO(0), .DROP_WHEN_FULL(0))
-    f (.s_clk(cclk), .s_rst(crst),
-       .s_axis_tdata(wd), .s_axis_tkeep(wk), .s_axis_tvalid(wv), .s_axis_tready(wr_rdy),
-       .s_axis_tlast(wl), .s_axis_tid(8'd0), .s_axis_tdest(8'd0), .s_axis_tuser(1'b0),
-       .m_clk(lclk), .m_rst(lrst),
-       .m_axis_tdata(fd), .m_axis_tkeep(fk), .m_axis_tvalid(fv), .m_axis_tready(fr), .m_axis_tlast(fl),
-       .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(fu),
-       .s_status_overflow(), .s_status_bad_frame(), .s_status_good_frame(),
-       .m_status_overflow(), .m_status_bad_frame(), .m_status_good_frame());
+    ex_txw #(.DEPTH(2048)) f (.s_clk(cclk), .s_rst(crst), .s_tdata(wd), .s_tkeep(wk), .s_tvalid(wv), .s_tready(wr_rdy), .s_tlast(wl),
+        .m_clk(lclk), .m_rst(lrst), .m_tdata(fd), .m_tkeep(fk), .m_tvalid(fv), .m_tready(fr), .m_tlast(fl), .m_tuser(fu));
     wire [63:0] ad;  wire [7:0] ak;  wire av, ar, al, au, abort;
     ex_txgate gate (.clk(lclk), .rst(lrst), .s_tdata(fd), .s_tkeep(fk), .s_tvalid(fv), .s_tready(fr), .s_tlast(fl), .s_tuser(fu),
         .m_tdata(ad), .m_tkeep(ak), .m_tvalid(av), .m_tready(ar), .m_tlast(al), .m_tuser(au), .abort(abort));
@@ -180,25 +173,39 @@ module tb_cttx;
             l6busy = 0;
         end
     endtask
+    // ku5p-symtx: the writer (2 beats per core cycle) outruns a lane (1 beat per lane cycle), so frames queue in the lane
+    // FIFO. A phase ends only when the lane side has drained, and a frame that must hit a stall / reset / lane reset is
+    // written into an empty path (else the backlog absorbs the stall and the frame cannot run dry).
+    task drain;
+        integer q;
+        begin
+            q = 0;
+            while (q < 20) begin @(posedge lclk); if (!fv && gate.cnt == 0 && !gate.act && !wv) q = q + 1; else q = 0; end
+        end
+    endtask
+    // written as ex_tx writes it since ku5p-symtx: 2 beats per word, word 0, one cycle without a word, then a word
+    // per cycle; stalls and resets land on word boundaries
     task write_frame(input integer k);
-        integer i, j, len, b;  reg [63:0] w;  reg [7:0] kk;
+        integer i, j, len, b;  reg [127:0] w;  reg [15:0] kk;
         begin
             len = 58 + 32 * nmsg(k);
             st_len = (rstall && $urandom_range(0, 3) == 0) ? ($urandom_range(0, 1) ? $urandom_range(1, 4) : $urandom_range(5, 60)) : 0;  st_at = $urandom_range(1, len / 8);
             if (p6 && hit.exists(k)) st_at = $urandom_range(0, (len - 1) / 8);   // any beat but after the last
             if (st_len > 0) nstalled = nstalled + 1;
-            for (i = 0; i < len; i = i + 8) begin
+            if (st_len > 0 || k == stall_k || k == rst_k || (p6 && hit.exists(k))) drain;
+            for (i = 0; i < len; i = i + 16) begin
                 w = 0;  kk = 0;
-                for (j = 0; j < 8; j = j + 1) if (i + j < len) begin w[8*j +: 8] = fbyte(k, i + j); kk[j] = 1'b1; end
+                for (j = 0; j < 16; j = j + 1) if (i + j < len) begin w[8*j +: 8] = fbyte(k, i + j); kk[j] = 1'b1; end
                 if (k == stall_k && i == 64) begin wv <= 1'b0; repeat (40) @(posedge cclk); end
-                if (rstall && st_len > 0 && i == 8 * st_at) begin wv <= 1'b0; repeat (st_len) @(posedge cclk); end
-                if (p6 && hit.exists(k) && i == 8 * st_at) fork lane_reset(((k - k0) / 10) >= n6 / 2); join_none
+                if (rstall && st_len > 0 && i == 16 * (st_at / 2)) begin wv <= 1'b0; repeat (st_len) @(posedge cclk); end
+                if (p6 && hit.exists(k) && i == 16 * (st_at / 2)) fork lane_reset(((k - k0) / 10) >= n6 / 2); join_none
                 if (k == rst_k && i == 64) begin
                     wv <= 1'b0;  crst <= 1'b1;  repeat (8) @(posedge cclk);  crst <= 1'b0;  repeat (8) @(posedge cclk);
                     i = len;                                     // the rest of this frame is gone
                 end else begin
-                    wv <= 1'b1;  wd <= w;  wk <= kk;  wl <= (i + 8 >= len);
+                    wv <= 1'b1;  wd <= w;  wk <= kk;  wl <= (i + 16 >= len);
                     @(posedge cclk);  while (!wr_rdy) @(posedge cclk);
+                    if (i == 0) begin wv <= 1'b0;  @(posedge cclk); end    // ex_tx's word-0 hole (checksum)
                 end
             end
             wv <= 1'b0;  wl <= 1'b0;
@@ -237,7 +244,7 @@ module tb_cttx;
             write_frame(k);
             g = $urandom_range(0, 24);  if (g > 0) repeat (g) @(posedge cclk);
         end
-        repeat (3000) @(posedge cclk);
+        drain;  repeat (3000) @(posedge cclk);
         ph1 = 1'b0;
         $display("mode %0d phase 1: %0d frames sent, %0d good, %0d bad, %0d aborts, gate level while running >= %0d beats", mode, nfr, ngood, nbad, naborts, mincnt);
         $display("mode %0d phase 1 gate start wait (lane cycles, head frame present, not started): < 256 B %0d frames mean %0.2f max %0d; >= 256 B %0d frames mean %0.2f max %0d",
@@ -248,25 +255,25 @@ module tb_cttx;
         // phase 2: a writer stall inside frame nfr + 3
         n1 = ngood;  a1 = naborts;  stall_k = nfr + 3;
         for (k = nfr; k < nfr + 8; k = k + 1) begin write_frame(k); repeat (10) @(posedge cclk); end
-        repeat (3000) @(posedge cclk);
+        drain;  repeat (3000) @(posedge cclk);
         $display("mode %0d phase 2 (stall in frame %0d): %0d good of 8, %0d bad, %0d aborts", mode, stall_k, ngood - n1, nbad, naborts - a1);
         if (ngood - n1 != 7 || nbad != 1 || naborts - a1 != 1) begin err = err + 1; $display("FAIL phase 2"); end
         // phase 3: a write-side (core) reset inside frame nfr + 11
         n1 = ngood;  rst_k = nfr + 11;
         for (k = nfr + 8; k < nfr + 16; k = k + 1) begin write_frame(k); repeat (10) @(posedge cclk); end
-        repeat (3000) @(posedge cclk);
+        drain;  repeat (3000) @(posedge cclk);
         $display("mode %0d phase 3 (core reset in frame %0d): %0d good of 7 expected, %0d bad in total", mode, rst_k, ngood - n1, nbad);
         if (ngood - n1 != 7 || nbad != 2) begin err = err + 1; $display("FAIL phase 3"); end
         // phase 4 (review): responder traffic (ARP, UDP echo up to 1400 B) mixed with aux frames
         n1 = ngood;  a1 = naborts;  g = nbad;  resp_on = 1;
         for (k = nfr + 16; k < nfr + 16 + 1500; k = k + 1) begin write_frame(k); if ($urandom_range(0, 9)) repeat ($urandom_range(20, 400)) @(posedge cclk); end
-        resp_on = 0;  repeat (4000) @(posedge cclk);
+        resp_on = 0;  drain;  repeat (4000) @(posedge cclk);
         $display("mode %0d phase 4 (responder mix): aux %0d good of 1500, %0d bad, %0d aborts; requests %0d, replies good %0d bad %0d, RX FIFO overflows %0d", mode, ngood - n1, nbad - g, naborts - a1, nreq, nrep, nrepbad, novf);
         if (ngood - n1 != 1500 || nbad != g || naborts != a1 || nrep != nreq || nrepbad != 0) begin err = err + 1; $display("FAIL phase 4"); end
         // phase 5 (review): random writer stalls (1..60 cycles, any beat): good + bad = all, bad = aborts, good ones exact
         n1 = ngood;  a1 = naborts;  g = nbad;  rstall = 1;
         for (k = nfr + 1516; k < nfr + 1516 + 3000; k = k + 1) begin write_frame(k); if ($urandom_range(0, 2)) repeat ($urandom_range(1, 30)) @(posedge cclk); end
-        rstall = 0;  repeat (4000) @(posedge cclk);
+        rstall = 0;  drain;  repeat (4000) @(posedge cclk);
         $display("mode %0d phase 5 (random stalls): %0d frames, %0d stalled; %0d good, %0d bad, %0d aborts", mode, 3000, nstalled, ngood - n1, nbad - g, naborts - a1);
         if ((ngood - n1) + (nbad - g) != 3000 || (nbad - g) != (naborts - a1) || (nbad - g) > nstalled) begin err = err + 1; $display("FAIL phase 5"); end
         // phase 6: lane TX resets inside frames, the lane clock stopping while the reset is high
@@ -279,7 +286,7 @@ module tb_cttx;
             if (hit.exists(k)) wait (l6busy == 0);
             if ($urandom_range(0, 2)) repeat ($urandom_range(1, 30)) @(posedge cclk);
         end
-        p6 = 0;  repeat (4000) @(posedge cclk);
+        p6 = 0;  drain;  repeat (4000) @(posedge cclk);
         // every frame but the hit ones and the one before each must have arrived good
         g6 = 0;
         for (k = k0; k < k0 + 10 * n6; k = k + 1)

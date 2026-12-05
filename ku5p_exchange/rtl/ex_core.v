@@ -160,7 +160,7 @@ module ex_core (
         .now_ns(now_ns));
 
     // ---------------- back end ----------------
-    wire [3:0]   txv;  wire [63:0] txd;  wire [7:0] txk;  wire txl;  wire [3:0] txr;
+    wire [3:0]   txv;  wire [127:0] txd;  wire [15:0] txk;  wire txl;  wire [3:0] txr;   // 2 beats per word (ku5p-symtx)
     wire         tx_lgp;  wire [511:0] tx_lgr;
     wire [7:0]   oe_epoch, md_epoch;  wire [31:0] md_seq;  wire [3:0] lane_tx;  wire dg_out;
     wire [4*97-1:0] md_dst;
@@ -173,7 +173,7 @@ module ex_core (
         .lg_push(tx_lgp), .lg_rec(tx_lgr),
         .oe_epoch(oe_epoch), .md_epoch(md_epoch), .md_seq(md_seq), .ev_lane_tx(lane_tx), .ev_dgram_out(dg_out));
 
-    // TX: core -> lane TX clock FIFOs, then a cut-through start gate per lane (ex_txgate.v) into
+    // TX: core -> lane TX clock FIFOs (ex_txw: 128-bit words, since ku5p-symtx), then a cut-through start gate per lane (ex_txgate.v) into
     // link_port's aux port. Nothing on the way stores a whole frame any more (the MAC's TX FIFO is not a
     // frame FIFO since tx-ex-cttx): the gate starts a frame after a short prefill and ends one that runs
     // dry with an error beat (/E/ on the wire, CNT_TX_ABORT). A frame cut short by a core reset leaves the
@@ -181,16 +181,11 @@ module ex_core (
     wire [3:0] tx_abort_t;               // per lane: toggles on each gate abort (lane clock)
     generate for (g = 0; g < 4; g = g + 1) begin : tx
         wire [63:0] fd;  wire [7:0] fk;  wire fv, fr, fl, fu;
-        axis_async_fifo #(.DEPTH(4096), .DATA_WIDTH(64), .KEEP_ENABLE(1), .KEEP_WIDTH(8), .LAST_ENABLE(1),
-                          .ID_ENABLE(0), .DEST_ENABLE(0), .USER_ENABLE(1), .USER_WIDTH(1), .FRAME_FIFO(0), .DROP_WHEN_FULL(0))
-        f (.s_clk(clk), .s_rst(rst),
-           .s_axis_tdata(txd), .s_axis_tkeep(txk), .s_axis_tvalid(txv[g]), .s_axis_tready(txr[g]),
-           .s_axis_tlast(txl), .s_axis_tid(8'd0), .s_axis_tdest(8'd0), .s_axis_tuser(1'b0),
+        // 128-bit words in (2 beats per cycle from ex_tx), 64-bit beats out to the gate (ex_txw: no output register)
+        ex_txw #(.DEPTH(2048)) w (.s_clk(clk), .s_rst(rst),
+           .s_tdata(txd), .s_tkeep(txk), .s_tvalid(txv[g]), .s_tready(txr[g]), .s_tlast(txl),
            .m_clk(lane_txclk[g]), .m_rst(lane_txrst[g]),
-           .m_axis_tdata(fd), .m_axis_tkeep(fk), .m_axis_tvalid(fv),
-           .m_axis_tready(fr), .m_axis_tlast(fl), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(fu),
-           .s_status_overflow(), .s_status_bad_frame(), .s_status_good_frame(),
-           .m_status_overflow(), .m_status_bad_frame(), .m_status_good_frame());
+           .m_tdata(fd), .m_tkeep(fk), .m_tvalid(fv), .m_tready(fr), .m_tlast(fl), .m_tuser(fu));
         wire ab;
         ex_txgate u_gate (.clk(lane_txclk[g]), .rst(lane_txrst[g]),
             .s_tdata(fd), .s_tkeep(fk), .s_tvalid(fv), .s_tready(fr), .s_tlast(fl), .s_tuser(fu),

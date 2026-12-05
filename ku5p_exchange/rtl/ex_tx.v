@@ -19,6 +19,10 @@
 // (md_dst enable and a nonzero MAC), lane l's ip:9100 -> md_dst; seq = the MD number of the first
 // message, or for a SNAPSHOT datagram (flags bit 0) the next number, not consumed.
 // TX time = the cycle the frame's first beat is handed on (to the lane's TX FIFO).
+// Two beats per cycle (ku5p-symtx, doc/symeng.md): word 0 (beats 0-1), one cycle without a word (the IPv4 header
+// checksum, in beat 3, keeps its 2-cycle pipeline), then beats 2-3, 4-5, ... one word per cycle; the lane's TX FIFO
+// is 128 bits wide and ex_txw hands the beats on one by one. Beat 2 reaches the FIFO in the same cycle as with one
+// beat per cycle, so ex_txgate starts a single frame as before; a 1-message OE frame takes 9 cycles (was 15).
 // One output header record (kind 0x05 code 2) per frame, after it: dgram id from the tap (MD
 // copies share it), peer = destination, aux = OE: cycles from the RX first beat of the input
 // that caused the first message to this frame's first beat; MD: 0.
@@ -44,8 +48,8 @@ module ex_tx (
     input  wire [4*80-1:0] lane_addr,    // per lane {MAC[47:0], IP[31:0]} (our own), quasi-static
     input  wire [4*97-1:0] md_dst,       // per lane {enable, MAC[47:0], IP[31:0], port[15:0]}
     output reg  [3:0]   tx_valid = 4'd0,
-    output reg  [63:0]  tx_data = 64'd0,
-    output reg  [7:0]   tx_keep = 8'd0,
+    output reg  [127:0] tx_data = 128'd0,      // two beats per word (ku5p-symtx): [63:0] first, [127:64] second
+    output reg  [15:0]  tx_keep = 16'd0,       // upper 8 bits 0 only on a frame's last word with an odd beat count
     output reg          tx_last = 1'b0,
     input  wire [3:0]   tx_ready,
     output reg          lg_push = 1'b0,
@@ -271,13 +275,21 @@ module ex_tx (
             else           mword = ob[k[1:0]][a];
         end
     endfunction
-    reg [63:0] wk1, wk0;
+    // beats f_b (even) and f_b + 1: message words f_b - 8, f_b - 7, f_b - 6 (three different banks)
+    reg [63:0] wk2, wk1, wk0;
     always @* begin
+        wk2 = mword(f_b - 8'd6);
         wk1 = mword(f_b - 8'd7);
         wk0 = (f_b >= 8'd8) ? mword(f_b - 8'd8) : 64'd0;
     end
-    wire [63:0] cur_beat = (f_b < 8'd7) ? hb[64*f_b +: 64] :
-                           (f_b == 8'd7) ? {wk1[47:0], hb[463:448]} : {wk1[47:0], wk0[63:48]};
+    // (hb is an argument: a function called from a continuous assignment is re-evaluated only when its arguments
+    // change, so a module-level hb read inside it went stale in simulation when only f_csum changed)
+    function [63:0] beat(input [7:0] i, input [463:0] h, input [63:0] w_lo, input [63:0] w_hi);   // w_lo = word i-8, w_hi = word i-7
+        beat = (i < 8'd7) ? h[64*i +: 64] : (i == 8'd7) ? {w_hi[47:0], h[463:448]} : {w_hi[47:0], w_lo[63:48]};
+    endfunction
+    wire [63:0] cur_beat0 = beat(f_b, hb, wk0, wk1);
+    wire [63:0] cur_beat1 = beat(f_b + 8'd1, hb, wk1, wk2);
+    reg         f_hole = 1'b0;            // the cycle after word 0: no word (checksum)
 
     wire busy_out = tx_valid != 4'd0 && !(tx_valid & tx_ready);   // a beat still waiting
     integer l;
@@ -328,29 +340,41 @@ module ex_tx (
                     end
                 end
             end
-            S_BODY: if (!busy_out) begin
+            S_BODY: if (f_hole) begin
+                // IPv4 header checksum from the registered frame fields, over two cycles (it goes out in beat 3, in
+                // the next word): was one combinational step from the MD destination mux (23 levels)
+                f_csum <= ipfold(cs_a + 20'h4500 + tl + ip_id + 20'h4000 + 20'h4011);
+                f_hole <= 1'b0;
+            end else if (!busy_out) begin : body
+                reg lw;                       // this word carries the frame's last beat
+                lw = (f_b + 8'd2 >= f_nb);
                 tx_valid <= 4'd1 << f_lane;
-                tx_data <= cur_beat;
-                tx_last <= (f_b == f_nb - 1'b1);
-                tx_keep <= (f_b == f_nb - 1'b1) ? f_lk : 8'hFF;
-                // IPv4 header checksum from the registered frame fields, over two beats (it goes out in beat 3):
-                // was one combinational step from the MD destination mux (the build's worst path, 23 levels)
-                if (f_b == 8'd0) cs_a <= f_sip[31:16] + f_sip[15:0] + f_dip[31:16] + f_dip[15:0];
-                if (f_b == 8'd1) f_csum <= ipfold(cs_a + 20'h4500 + tl + ip_id + 20'h4000 + 20'h4011);
+                tx_data <= {cur_beat1, cur_beat0};
+                tx_last <= lw;
+                // a frame is 58 + 32n bytes (>= 60): 8 + 4n beats, always even, so the upper keep is never 0 here; the
+                // 0 case is kept for safety (ex_txw handles it; tb_txw / MUT_TXW_NOKEEP test it with odd beat counts)
+                tx_keep <= {(f_b + 8'd1 == f_nb - 1'b1) ? f_lk : (f_b + 8'd1 > f_nb - 1'b1) ? 8'h00 : 8'hFF,
+                            (f_b == f_nb - 1'b1) ? f_lk : 8'hFF};
                 if (f_b == 8'd0) begin
+                    cs_a <= f_sip[31:16] + f_sip[15:0] + f_dip[31:16] + f_dip[15:0];
+                    f_hole <= 1'b1;
                     ev_lane_tx[f_lane] <= 1'b1;
                     f_aux <= (f_md || f_ctrl) ? 32'd0 : now_cyc[31:0] - f_t0[31:0];
                 end
-                f_b <= f_b + 1'b1;
-                if (f_b == f_nb - 1'b1) st <= S_REC;
+                f_b <= f_b + 8'd2;
+                if (lw) begin
+                    st <= S_REC;
+                    // release the OE buffer now (its last word is read in this cycle): the full flag clears at the
+                    // end of S_REC, so S_REC can go straight to S_IDLE (was S_REC, S_GAP)
+                    if (!f_md) r_done_o <= 1'b1;
+                end
             end
             S_REC: begin
                 lg_push <= 1'b1;
                 lg_rec <= lrec(K_HDR, f_lane, 16'd2, f_did, f_dip, f_dport, f_aux, {128'd0, f_hdr});
                 ip_id <= ip_id + 1'b1;
                 ev_dgram_out <= 1'b1;
-                if (!f_md) r_done_o <= 1'b1;
-                st <= S_GAP;
+                st <= S_IDLE;
             end
             S_GAP: st <= S_IDLE;          // the release takes effect before the next job is chosen
             default: st <= S_IDLE;
