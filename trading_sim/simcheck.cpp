@@ -191,7 +191,7 @@ int main(int argc, char** argv) {
   // same session's own later 'A' on that symbol; tb_model covers it against the golden model.
   {
     struct TokSt { int st = 0; uint32_t leaves = 0; bool no_a = false; };  // st 0 none, 1 open, 2 final; no_a: opened by an 'E'/'C'
-    struct Stream { std::map<uint64_t, TokSt> tok; std::map<uint16_t, uint32_t> last_first, last_match, last_match_tok; uint32_t last_any = 0; };
+    struct Stream { std::map<uint64_t, TokSt> tok; std::map<uint16_t, uint32_t> last_first, last_match, last_match_tok; std::map<uint16_t, uint8_t> last_match_liq; uint32_t last_any = 0; };
     auto feed = [&](Stream& S, const tp::Msg& m, const char* where, bool exch) {
       uint16_t sym; uint32_t token; std::memcpy(&sym, m.raw + 4, 2); std::memcpy(&token, m.raw + 8, 4);
       const char t = char(m.type);
@@ -230,10 +230,12 @@ int main(int argc, char** argv) {
           if (e.leaves == 0) k.st = 2;
           if (exch) {
             auto it = S.last_match.find(sym);
-            // equal: a self-cross, both 'E's of one match to this session (resting and aggressor: two different tokens)
-            if (it != S.last_match.end() && (e.match_id < it->second || (e.match_id == it->second && token == S.last_match_tok[sym])))
+            // equal: a self-cross, both 'E's of one match to this session: two different tokens, resting ('A') first,
+            // then the aggressor ('R'), in protocol.md's order
+            if (it != S.last_match.end() && (e.match_id < it->second ||
+                (e.match_id == it->second && (token == S.last_match_tok[sym] || S.last_match_liq[sym] != tp::kLiqAdded || e.liquidity == tp::kLiqAdded))))
               V.add("OE symbol order", "%s: sym %u: 'E' match %u after match %u", where, sym, e.match_id, it->second);
-            S.last_match[sym] = e.match_id;  S.last_match_tok[sym] = token;
+            S.last_match[sym] = e.match_id;  S.last_match_tok[sym] = token;  S.last_match_liq[sym] = e.liquidity;
           }
         } else k.st = 2;
       }
