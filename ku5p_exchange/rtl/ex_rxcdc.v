@@ -15,7 +15,7 @@
 // frame whose first beat is written (with s_first), and ex_rx rolls the cut one back then.
 `default_nettype none
 module ex_rxcdc #(
-    parameter integer RD_REG = 0              // timing fallback: 1 registers the LUTRAM read (+1 core cycle, 6.4 ns)
+    parameter integer RD_REG = 1              // 1 (0x00100011): the LUTRAM read is registered (+1 core cycle, 6.4 ns); 0: async read into ex_rx
 ) (
     input  wire         wr_clk, wr_rst,       // lane RX clock and reset
     input  wire         r_beat, r_tlast, r_tuser, r_tfirst,

@@ -32,15 +32,30 @@ foreach c [lsort [get_cells -quiet -hier -regexp {.*u_cdc/rxq_wpg_s1_reg\[0\]}]]
   set cclk [get_clocks -of_objects [get_pins u_ex/u_mmcm/CLKOUT0]]
   set cper [get_property -min PERIOD $cclk]
   set ends [get_cells -quiet -of_objects [all_fanout -quiet -endpoints_only -flat [get_pins -of_objects $mem -filter {DIRECTION == OUT}]]]
-  set ends [filter -quiet $ends "IS_SEQUENTIAL"]
+  # every timing endpoint the read data reaches, clocked through ANY clock pin (FFs, RAMB DIN, LUTRAM write
+  # data; review-am #22: a C-pin-only clock lookup dropped the BRAM / LUTRAM endpoints). An endpoint without a
+  # clock, or of another clock, stops the build instead of being dropped.
   set dends {}
+  set memset [dict create]
+  foreach c $mem { dict set memset $c 1 }
+  set nself 0
   foreach e $ends {
-    set ck [ethcdc_clk $e]
-    if {[llength $ck] && [lsearch -exact [get_property NAME $ck] [get_property NAME $cclk]] >= 0} { lappend dends $e }
+    # the RAM64M8 macro's own cells (RAMH's output is the other RAMDs' write address / data path inside the
+    # macro, lane clock): part of the RAM, not a crossing endpoint
+    if {[dict exists $memset $e]} { incr nself; continue }
+    set ck [get_clocks -quiet -of_objects [get_pins -quiet -of_objects $e -filter {IS_CLOCK}]]
+    if {![llength $ck]} { error "rxcdc_cdc: ${pf}: LUTRAM fanout endpoint $e ([get_property REF_NAME $e]) has no clock" }
+    if {[lsearch -exact [get_property NAME $ck] [get_property NAME $cclk]] < 0} { error "rxcdc_cdc: ${pf}: LUTRAM fanout endpoint $e on [get_property NAME $ck], not the core clock" }
+    lappend dends $e
   }
   if {![llength $dends]} { error "rxcdc_cdc: ${pf}: no core-clock endpoint after the LUTRAM" }
+  # RD_REG = 1 (default since 0x00100011): the read data must reach only the output registers q_r (up to 139;
+  # synthesis trims unused bits), never ex_rx logic directly
+  foreach e $dends {
+    if {![regexp {/q_r_reg\[\d+\]$} [get_property NAME $e]]} { error "rxcdc_cdc: ${pf}: LUTRAM read reaches $e, not a q_r register (RD_REG = 1 expected)" }
+  }
   set_bus_skew -from [concat $mem [get_cells "${pf}wpg_reg[*]"]] -to [concat $dends [get_cells "${pf}rxq_wpg_s1_reg[*]"]] $cper
-  puts "rxcdc_cdc: ${pf}: [llength $mem] LUTRAM cells, [llength $dends] core endpoints: data bus skew vs the write pointer $cper"
+  puts "rxcdc_cdc: ${pf}: [llength $mem] LUTRAM cells, [llength $dends] core endpoints ($nself inside the RAM macros skipped): data bus skew vs the write pointer $cper"
   incr rxcdc_n
 }
 puts "rxcdc_cdc: $rxcdc_n ex_rxcdc constraints (pointer bus skews + LUTRAM data vs pointer bus skew)"
