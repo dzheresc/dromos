@@ -246,6 +246,8 @@ flagged. The clean logs must exit 0. The corruptions:
 - t2t `aux` in K7 cycles.
 
 It checks the decoded position, edge and t2t exactly, and that a wrong position is caught. It also checks:
+- a self-cross (both 'E's of one match to one session, resting then aggressor, tokens 5 / 6) passes, and the same pair
+  the other way round is flagged as OE symbol order (positive and negative control: the run logs have no self-cross);
 - trader rate on K7 records: the killB orders above pass; one more order inside the window, or right after its
   start, fails; one whose `'Q'` came before the boundary passes; R3's sw500 snapshot case passes, and fails
   once its trigger record puts a third order into a full window (the frame-rx bound alone would pass it); a
