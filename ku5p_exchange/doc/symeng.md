@@ -183,8 +183,13 @@ Datagrams are sent in the order their buffers closed (`o_first`). Per session, t
 increasing in send order. Cross-symbol reordering, which the user has approved, happens upstream in the arbiter, not
 here.
 
-ex_tap closes a datagram on a session change, `last`, 40 messages, or a cycle with no OE word. The arbiter (ex_earb)
-switches engines only at a `last` word, so an engine switch always falls on a boundary the tap already closes at.
+ex_tap closes a datagram on a session change, `last`, 40 messages, or a cycle with no OE word. The OE arbiter (ex_earb,
+after review-am's B1) switches engines per word, whenever the current engine has no word ready, so the two engines'
+words can interleave. Nothing changes in the tap or in ex_tx for that: an interleave only changes the packing (more,
+shorter datagrams wherever the session changes between consecutive words), and the per-session seq stays gap-free
+in send order. With more datagram closes, ex_tx's two OE assembly buffers can fill sooner; tb_p90 +TWO reports
+whether A2 then waits for a free buffer (`bo_ready` low), and tb_txorder gets a case with two engines' words of one
+session interleaved per word.
 
 ### Overtake: decided upstream, sent in arrival order
 - **ex_tap** passes OE words to ex_tx in the order the engine stream presents them (`eo_*` -> `bo_*`, one word per
@@ -213,10 +218,10 @@ needed for the pair case: A2 and E1 come 10+ cycles apart.
 - tb_ex and tb_model (bit-exact frames).
 - tb_cttx0..5 with the 128-bit FIFO and the half-select in front of the gate.
 - Lane-clock timing of the half-select path (FIFO read data -> half mux -> ex_txgate's skid memory / m_tdata):
-  - the OOC check reports its lane-clock WNS;
-  - if synthesis makes the FIFO RAM LUTRAM (its read is then asynchronous into the mux), a post-route gate like
-    RXCDC DATA covers the FIFO data into the lane clock.
-  - At depth 2048 x 147 b it should be BRAM, with a registered output.
+  - axis_async_fifo always registers its RAM read in m_clk (`m_axis_pipe_reg`, axis_async_fifo.v:669), BRAM or LUTRAM,
+    so the half-select is lane-clock register-to-register logic, not a crossing: no RXCDC-style gate is needed;
+  - the OOC check reports its lane-clock WNS (ex_txw d9e5270 + ex_txgate, routed: FIFO in 9 RAMB36 per lane, lane
+    WNS +3.070 ns, +3.184 ns from the BRAM through the half-select).
 - tb_p90 +TWO for the A2 cycle.
 - Mutants:
   - upper-half keep ignored on a frame with an odd beat count (tb_ex frame compare);
