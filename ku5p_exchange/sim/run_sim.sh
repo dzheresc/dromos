@@ -47,7 +47,7 @@ R=../rtl; E=../rtl/verilog-ethernet; H=../hls/match_engine/work/hls/impl/ip/hdl/
 NENG=${NENG:-2}
 if [ "$NENG" = 1 ]; then HV="$H/*.v"; HD="$H"; ND="-d EX_NENG=1"
 else H=../hls/match_engine/work_n2e0/hls/impl/ip/hdl/verilog; H1=../hls/match_engine/work_n2e1/hls/impl/ip/hdl/verilog
-     HV="$H/*.v $H1/*.v $R/ex_disp.v $R/ex_earb.v"; HD="$H $H1"; ND="-d EX_NENG=2"; fi
+     HV="$H/*.v $H1/*.v $R/ex_disp.v $R/ex_earb.v"; HD="$H $H1"; ND="-d EX_NENG=2 -d EX_MULTI"; fi
 f=0
 for tb in ${1:-tb_lfifo tb_txorder tb_rxwd tb_logdrop tb_logrst tb_logdma tb_front tb_rxfull tb_exsbs0 tb_exsbs1 tb_cut tb_rxrst tb_rr tb_rrfull tb_rrraw tb_mergeq tb_pcie tb_reboot tb_cttx0 tb_cttx1 tb_cttx2 tb_cttx3 tb_cttx4 tb_cttx5 tb_ex tb_model}; do
   echo "== $tb"

@@ -35,12 +35,14 @@ match_engine e: oe_out / md_out / log_out -> ex_earb -> ex_tap (eo / em / el por
   - **Back-pressure:** the tap accepts an input only when its target FIFO(s) have room. A full E0 FIFO can block E1
     (head of line); with 32 entries this happens only under overload, as today's single input FIFO does.
 - **ex_earb (output arbiter), one per stream:**
-  - **OE (review-am B1):** switch at any word boundary where the current engine has no word ready. Stay on an engine
-    only while its head is valid; when both are valid, alternate at each engine's `last`. Each engine's own word
-    order is kept.
-    - Why not switch at `last`: order 1's E0 output runs A1 (29, last = 0), the client 'E' (36), then the trader 'E'
-      (51, last). Switching only at `last` would hold A2 (E1, ready at 43..45) until ~52, after the trader's E1, and
-      the overtake would never happen.
+  - **OE (review-am B1):** per word. When only one engine has a word, it goes. When both have one, they alternate
+    word by word (round-robin). Each engine's own order is kept.
+    - Why not hold until `last`: order 1's E0 output runs A1 (29, last = 0), the client 'E' (36), then the trader 'E'
+      (51, last). Holding would keep A2 (E1, ready at 43..45) until ~52, after the trader's E1.
+    - Why not "sticky while the head is valid" (the first RTL, 49a4fe9): under ex_tx back-pressure an engine's head
+      stays valid for a whole run. In tb_p90 sweep6, order 1 sweeps 6 resting orders (a 13-word OE run), and A2 waited
+      11 transfers (168 cycles), aux 213, the same as one engine. With round-robin A2 aux is 48; the measured hold is
+      1 transfer (review-am's bound ≤ 4; asserted in tb_p90 and tb_earb). Mutant MUT_EARB_STICKY restores the hold.
     - What changes downstream: only the packing. The tap closes a datagram on a session change or an idle cycle, and
       the per-session seq stays gap-free in send order.
   - **MD:** switch only at `last`. An event stays contiguous with its `'Q'` last, and an event's datagram packing is
@@ -175,6 +177,8 @@ Basis:
    - Single 'A' 243.2 ns / aux 32 or better (S3).
 5. **Mutants:**
    - MUT_EARB_LAST: the OE arbiter switches only at `last`. It must FAIL the B1 check.
+   - MUT_EARB_STICKY: the OE arbiter stays on an engine while its head is valid. It must FAIL the sweep6 A2 bound
+     and the hold bound.
    - Dispatch by the wrong symbol bit.
    - No CLEAR / snapshot merge.
    - No epoch barrier, or two epoch beats.
