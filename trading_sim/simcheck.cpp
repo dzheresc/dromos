@@ -178,7 +178,7 @@ int main(int argc, char** argv) {
   // Responses to different symbols may interleave on one session; per token and per symbol the order must hold.
   // Streams: the exchange's OE-out copies per destination peer (send order = session seq order), and each trader /
   // client log's OE-in records (receive order). Per stream:
-  //  "OE token order": per token, the first response is 'A' / 'J' (to an 'O') or 'C' 'U' / 'J' (to an 'X'); 'E' and
+  //  "OE token order": per (session, symbol, token) (tokens are unique per session, protocol.md), the first response is 'A' / 'J' (to an 'O') or 'C' 'U' / 'J' (to an 'X'); 'E' and
   //    'C' 'I'/'K' only after the token's 'A' (an 'A' arriving while the token is open = it came after its 'E'; a
   //    token whose first record is an 'E' / 'C' is taken as opened before the log started); nothing after its final
   //    ('J', 'C', 'E' with leaves 0) until a new first response (a token reused, e.g. the K7 after a shell reset);
@@ -191,19 +191,22 @@ int main(int argc, char** argv) {
   // same session's own later 'A' on that symbol; tb_model covers it against the golden model.
   {
     struct TokSt { int st = 0; uint32_t leaves = 0; bool no_a = false; };  // st 0 none, 1 open, 2 final; no_a: opened by an 'E'/'C'
-    struct Stream { std::map<uint32_t, TokSt> tok; std::map<uint16_t, uint32_t> last_first, last_match; uint32_t last_any = 0; };
+    struct Stream { std::map<uint64_t, TokSt> tok; std::map<uint16_t, uint32_t> last_first, last_match; uint32_t last_any = 0; };
     auto feed = [&](Stream& S, const tp::Msg& m, const char* where, bool exch) {
       uint16_t sym; uint32_t token; std::memcpy(&sym, m.raw + 4, 2); std::memcpy(&token, m.raw + 8, 4);
       const char t = char(m.type);
       const bool cu = t == tp::kCanceled && m.canceled.reason == 'U';
       const bool firstr = t == tp::kAccepted || t == tp::kRejected || cu;
       if (t == tp::kCanceled && m.canceled.reason == 'V') return;  // the K7 shell's synthetic cancel, not the exchange's
-      TokSt& k = S.tok[token];
+      TokSt& k = S.tok[uint64_t(sym) << 32 | token];  // per (session, symbol, token)
       if (firstr) {
         if (k.st == 1 || k.no_a) V.add("OE token order", "%s: token %u: '%c' after its %s", where, token, t, k.no_a ? "'E' / 'C' (its first response came later)" : "first response, while open");
         k.no_a = false;
         k.st = t == tp::kAccepted ? 1 : 2;
         if (t == tp::kAccepted) k.leaves = m.accepted.qty;
+        // a 'J' to malformed traffic (bad symbol 'S', bad type 'T', unknown / other-engine ref 'R') comes from another
+        // engine and may cross this symbol's responses (protocol.md): no symbol-order check for it
+        if (t == tp::kRejected && (m.rejected.reason == 'S' || m.rejected.reason == 'T' || m.rejected.reason == 'R')) return;
         if (uint64_t(token) + 1024 < S.last_any) S.last_first.clear();  // tokens restarted (K7 shell reset): new life
         S.last_any = token;
         auto it = S.last_first.find(sym);

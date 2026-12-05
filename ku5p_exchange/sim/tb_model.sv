@@ -215,11 +215,27 @@ module tb_model;
                 gi[key] = k + 1;
             end
         end
-        // MD in order
+        // MD in order (MD_PER_SYM: per symbol in order, for N > 1 match engines whose events interleave across
+        // symbols; MD seq contiguity is still checked on every datagram above)
         if (ngm != nem) begin $display("FAIL MD count: got %0d want %0d", ngm, nem); err = err + 1; end
+`ifdef MD_PER_SYM
+        begin : mdcmp
+            integer gm [int];  integer e, k, sm;
+            for (e = 0; e < nem && err < 20; e = e + 1) begin
+                sm = exp_md[e][47:32];
+                k = gm.exists(sm) ? gm[sm] : 0;
+                while (k < ngm && got_md[k][47:32] != sm) k = k + 1;
+                if (k >= ngm) begin $display("FAIL MD #%0d sym %0d missing", e, sm); err = err + 1; end
+                else if (got_md[k][191:0] !== exp_md[e][191:0]) begin
+                    $display("FAIL MD #%0d (sym %0d):\n  got  %h\n  want %h", e, sm, got_md[k], exp_md[e]); err = err + 1; end
+                gm[sm] = k + 1;
+            end
+        end
+`else
         for (i = 0; i < nem && i < ngm && err < 20; i = i + 1)
             if (got_md[i][191:0] !== exp_md[i][191:0]) begin        // bytes 24..31 = ts
                 $display("FAIL MD #%0d:\n  got  %h\n  want %h", i, got_md[i], exp_md[i]); err = err + 1; end
+`endif
         if (err == 0) $display("PASS model: %0d inputs, %0d OE responses and %0d MD messages equal to the model, %0d IP checksums OK", ni, neo, nem, nck);
         else $display("FAIL model: %0d errors", err);
         $finish;
