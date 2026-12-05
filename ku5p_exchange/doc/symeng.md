@@ -86,7 +86,7 @@ The engine today is 12,470 LUT, 11,053 FF, 18 RAMB36 + 3 RAMB18 and 16 URAM. Cha
 
 ## Expected A2 path (cycles from order 1's lane-1 MAC RX first beat; base from §8's tb_p90 +TWO +TRACE)
 
-| step | base | E0/E1, shared ex_tx | E0/E1 + per-lane ex_tx (rtl-trp) |
+| step | base | E0/E1 + today's 1-beat/cycle ex_tx | E0/E1 + per-lane ex_tx (2-beat ex_tx: ~49-50, see below) |
 |---|---|---|---|
 | order 2 into the engine | 40 (E0, busy on order 1 until 52) | 40..41 (E1 idle) | 40..41 |
 | A2 leaves its engine (ME_FAST +3) | 61 | 43..45 | 43..45 |
