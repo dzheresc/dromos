@@ -2,7 +2,9 @@
 # env: TRADER_PORT=A|B (default A); STRAT=rtl|hls|stub, the strategy core (default rtl: tr_strat_rtl; hls needs
 #      hls/strategy/run.sh csynth first); ALLOW_TIMING_FAIL=1 writes a bitstream even if timing fails (bring-up only);
 #      PLACE_DIRECTIVE / ROUTE_DIRECTIVE: Vivado directives for place_design / route_design
-#      (default ExtraTimingOpt / AggressiveExplore; "Default" = Vivado's default)
+#      (default ExtraTimingOpt / AggressiveExplore; "Default" = Vivado's default);
+#      RXCDC_RDREG=1 registers tr_rxcdc's output (top RXCDC_RDREG; +1 core cycle on the RX crossing, the timing /
+#      route-runtime fallback: the LUTRAM data bus skew then ends on ~80 registers instead of ~4200 tr_shell endpoints)
 # ip/*.xci started as copies from k7_cap (2017.4) and were upgraded by upgrade_ip.tcl.
 set d [file normalize [file dirname [info script]]]
 cd $d
@@ -33,7 +35,10 @@ read_xdc $d/top.xdc
 set tp [expr {[info exists env(TRADER_PORT)] ? $env(TRADER_PORT) : "A"}]
 if {$tp ni {A B}} { error "TRADER_PORT must be A or B" }
 puts "TRADER_PORT $tp"
-synth_design -top top -include_dirs $d/rtl -generic TRADER_PORT=\"$tp\" -generic STRAT_CORE=$sc
+set rr [expr {[info exists env(RXCDC_RDREG)] ? $env(RXCDC_RDREG) : 0}]
+if {$rr ni {0 1}} { error "RXCDC_RDREG must be 0 or 1" }
+puts "RXCDC_RDREG $rr"
+synth_design -top top -include_dirs $d/rtl -generic TRADER_PORT=\"$tp\" -generic STRAT_CORE=$sc -generic RXCDC_RDREG=$rr
 # verilog-ethernet CDCs: bus-skew bounds on the async FIFO pointers, ASYNC_REG (shared file, see header)
 source $d/eth_cdc.tcl
 # tr_rxcdc (trader_port's RX crossing): pointer bus skews, LUTRAM data max delay (see header)
