@@ -119,6 +119,12 @@ match_engine e: oe_out / md_out / log_out -> ex_earb -> ex_tap (eo / em / el por
 
   Mutants FAIL: MUT_EARB_NOMERGE (2 / 2 / 2), MUT_EARB_NOLASTCLR (snapshot split 3 + 1), MUT_EARB_OEMERGE
   (deadlock).
+- **Deadlock freedom relies on the engine's output register slices (review-am S1).** ex_earb holds an engine's
+  CLEAR-done log record (written before its epoch beats) until both epoch beats have gone, and its OE epoch beat
+  until every engine presents its own (the engine writes its MD epoch beat after it). Both only work because the
+  AXI-Stream outputs have register_mode=both, now explicit on the pragmas (match_engine.cpp, comment in me_types.h;
+  the repackaged IP HDL is byte-identical: it was the default). An engine without an output skid would deadlock
+  here; tb_earb's 0-deep stub writer shows it.
 - **Engine state.** Each engine resets its own match id, free list and high-water mark. The session table stays in
   ex_merge, as today.
 - **Book full (nit).** EV_BOOK_FULL and its `full_logged` latch are per engine. Each engine logs its own first `'F'`
