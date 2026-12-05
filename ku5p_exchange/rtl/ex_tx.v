@@ -63,6 +63,12 @@ module ex_tx (
     `include "ex_defs.vh"
 
     // ================= assembly =================
+    // Bits of a message's first 64-bit word that are constant 0 in every OE / MD message (protocol.md: type letters
+    // 0x41-0x5A have bits 4-5 / 1, 5 clear where noted, padding bytes): stored as 0 so synthesis can prune them from
+    // the FF banks (review-am: at NENG = 2 they were no longer pruned, ~3.5k FF + 3.7k LUT). OE word 0: type bits 4-5,
+    // byte 3. MD word 0: bits 1 and 5, bytes 2-3 and 6-7.
+    localparam [63:0] OB0_MASK = ~64'h00000000_FF000030;
+    localparam [63:0] MB0_MASK = ~64'hFFFF0000_FFFF0022;
     // message m of buffer b, 64-bit word j: bank j, address 40b + m
     reg [63:0] ob [0:3][0:79];
     reg [63:0] mb [0:3][0:79];
@@ -113,7 +119,7 @@ module ex_tx (
                     n = 6'd0;  ss = bo_data[259:256];  id = bo_dg[15:0];
                     eid = {bo_data[277:262] == 16'd0, bo_data[269:262]};   // engine dgram_id 0 = a CTRL input
                 end
-                ob[0][(o_tb ? 40 : 0) + n] <= bo_data[63:0];
+                ob[0][(o_tb ? 40 : 0) + n] <= bo_data[63:0] & OB0_MASK;
                 ob[1][(o_tb ? 40 : 0) + n] <= bo_data[127:64];
                 ob[2][(o_tb ? 40 : 0) + n] <= bo_data[191:128];
                 ob[3][(o_tb ? 40 : 0) + n] <= bo_data[255:192];
@@ -153,7 +159,7 @@ module ex_tx (
                     end
                     n = 6'd0;  sn = bm_data[257];  id = bm_dg[15:0];
                 end
-                mb[0][(m_tb ? 40 : 0) + n] <= bm_data[63:0];
+                mb[0][(m_tb ? 40 : 0) + n] <= bm_data[63:0] & MB0_MASK;
                 mb[1][(m_tb ? 40 : 0) + n] <= bm_data[127:64];
                 mb[2][(m_tb ? 40 : 0) + n] <= bm_data[191:128];
                 mb[3][(m_tb ? 40 : 0) + n] <= bm_data[255:192];
@@ -266,22 +272,27 @@ module ex_tx (
                        8'h00, 8'h08,
                        f_smac[7:0], f_smac[15:8], f_smac[23:16], f_smac[31:24], f_smac[39:32], f_smac[47:40],
                        f_dmac[7:0], f_dmac[15:8], f_dmac[23:16], f_dmac[31:24], f_dmac[39:32], f_dmac[47:40]};
-    // message area word k (bytes 8k..8k+7), 0 past the last message
-    function [63:0] mword(input [7:0] k);
-        reg [6:0] a; begin
-            a = (f_b_r ? 7'd40 : 7'd0) + k[7:2];
-            if (k >= {f_n, 2'b00}) mword = 64'd0;
-            else if (f_md) mword = mb[k[1:0]][a];
-            else           mword = ob[k[1:0]][a];
-        end
-    endfunction
-    // beats f_b (even) and f_b + 1: message words f_b - 8, f_b - 7, f_b - 6 (three different banks)
-    reg [63:0] wk2, wk1, wk0;
-    always @* begin
-        wk2 = mword(f_b - 8'd6);
-        wk1 = mword(f_b - 8'd7);
-        wk0 = (f_b >= 8'd8) ? mword(f_b - 8'd8) : 64'd0;
-    end
+    // message area words f_b - 8, f_b - 7, f_b - 6 for beats f_b (even) and f_b + 1, 0 outside 0 .. 4n-1. f_b is
+    // even, so the first of them is word 4a or 4a + 2 (kh): banks 1, 2, 3 are read at buffer row a only, bank 0 at a
+    // or a + 1, one read port per bank (ku5p-symtx review: a function of k read every bank at any row, 3 ports each,
+    // +15k LUT). Plain continuous logic, no function: a function reading module signals that are not its arguments is
+    // not re-evaluated when only those change (the beat() checksum bug; review-am's mword() nit).
+    wire [7:0] kb  = f_b - 8'd8;                            // word index of wk0 (8-bit wrap: f_b < 8 is out of range)
+    wire       kh  = kb[1];
+    wire [7:0] kn  = {f_n, 2'b00};
+    wire       kv0 = kb < kn, kv1 = (kb + 8'd1) < kn, kv2 = (kb + 8'd2) < kn;
+    wire [5:0] q1  = kb[7:2];                               // row of words kb, kb + 1 (banks 1-3)
+    wire [5:0] q0  = kb[7:2] + {5'd0, kh};                  // row of bank 0's word (6-bit wrap: f_b = 6 reads row 0)
+    wire [6:0] rb  = f_b_r ? 7'd40 : 7'd0;
+    wire [6:0] a1  = rb + ((q1 > 6'd39) ? 7'd0 : {1'b0, q1});   // (an out-of-range row is only read when not valid)
+    wire [6:0] a0  = rb + ((q0 > 6'd39) ? 7'd0 : {1'b0, q0});
+    wire [63:0] r0 = f_md ? mb[0][a0] : ob[0][a0];
+    wire [63:0] r1 = f_md ? mb[1][a1] : ob[1][a1];
+    wire [63:0] r2 = f_md ? mb[2][a1] : ob[2][a1];
+    wire [63:0] r3 = f_md ? mb[3][a1] : ob[3][a1];
+    wire [63:0] wk0 = !kv0 ? 64'd0 : kh ? r2 : r0;
+    wire [63:0] wk1 = !kv1 ? 64'd0 : kh ? r3 : r1;
+    wire [63:0] wk2 = !kv2 ? 64'd0 : kh ? r0 : r2;
     // (hb is an argument: a function called from a continuous assignment is re-evaluated only when its arguments
     // change, so a module-level hb read inside it went stale in simulation when only f_csum changed)
     function [63:0] beat(input [7:0] i, input [463:0] h, input [63:0] w_lo, input [63:0] w_hi);   // w_lo = word i-8, w_hi = word i-7
@@ -357,11 +368,16 @@ module ex_tx (
                             (f_b == f_nb - 1'b1) ? f_lk : 8'hFF};
                 if (f_b == 8'd0) begin
                     cs_a <= f_sip[31:16] + f_sip[15:0] + f_dip[31:16] + f_dip[15:0];
-                    f_hole <= 1'b1;
+`ifndef MUT_TX_NOHOLE
+                    f_hole <= 1'b1;               // (mutant MUT_TX_NOHOLE: beat 3 leaves before the checksum is ready)
+`endif
                     ev_lane_tx[f_lane] <= 1'b1;
                     f_aux <= (f_md || f_ctrl) ? 32'd0 : now_cyc[31:0] - f_t0[31:0];
                 end
                 f_b <= f_b + 8'd2;
+`ifdef MUT_TX_EARLYREL
+                if (f_b == 8'd2 && !f_md) r_done_o <= 1'b1;   // mutant: the OE buffer released after word 1
+`endif
                 if (lw) begin
                     st <= S_REC;
                     // release the OE buffer now (its last word is read in this cycle): the full flag clears at the

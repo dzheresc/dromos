@@ -46,7 +46,11 @@ module ex_txw #(
     assign m_tkeep  = hi ? qk[15:8] : qk[7:0];
     assign m_tvalid = qv;
     assign m_tlast  = ql & lastseg;
+`ifdef MUT_TXW_NOUSER
+    assign m_tuser  = 1'b0;                    // mutant: a frame cut by a core reset goes out as a short good frame
+`else
     assign m_tuser  = qu & lastseg;
+`endif
     assign qr       = m_tready & lastseg;
     always @(posedge m_clk)
         if (m_rst) hi <= 1'b0;

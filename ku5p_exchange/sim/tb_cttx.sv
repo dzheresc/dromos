@@ -59,6 +59,10 @@ module tb_cttx;
     reg ph1 = 1'b1;
     always @(posedge lclk) if (ph1 && gate.act && gate.nlast == 0 && gate.cnt < mincnt) mincnt = gate.cnt;   // before its last beat is in
     always @(posedge lclk) if (abort) naborts = naborts + 1;
+    // phase 7: complete frames written into the lane path (core side) and frames whose last beat left the gate
+    integer fw7 = 0, fo7 = 0;
+    always @(posedge cclk) if (wv && wr_rdy && wl) fw7 = fw7 + 1;
+    always @(posedge lclk) if (av && ar && al) fo7 = fo7 + 1;
     // phase 1: the gate's start wait per frame (lane cycles with a new frame at the head, not started yet), by
     // size: frames under 256 B and frames of 256 B or more (multi-message OE, MD bursts)
     integer gw = 0, gw_n[0:1], gw_sum[0:1], gw_max[0:1];
@@ -249,7 +253,9 @@ module tb_cttx;
         $display("mode %0d phase 1: %0d frames sent, %0d good, %0d bad, %0d aborts, gate level while running >= %0d beats", mode, nfr, ngood, nbad, naborts, mincnt);
         $display("mode %0d phase 1 gate start wait (lane cycles, head frame present, not started): < 256 B %0d frames mean %0.2f max %0d; >= 256 B %0d frames mean %0.2f max %0d",
                  mode, gw_n[0], gw_n[0] ? 1.0 * gw_sum[0] / gw_n[0] : 0.0, gw_max[0], gw_n[1], gw_n[1] ? 1.0 * gw_sum[1] / gw_n[1] : 0.0, gw_max[1]);
-        $display("mode %0d phase 1 gate start from the frame's first beat in (lane cycles): < 256 B %0d frames mean %0.2f max %0d; >= 256 B %0d frames mean %0.2f max %0d",
+        // (since ku5p-symtx the writer outruns the lane: this includes the frame's queueing behind earlier frames, ~15
+        // lane cycles in phase 1; it is not the gate's own latency, which the head-of-buffer wait above measures)
+        $display("mode %0d phase 1 gate start from the frame's first beat in, incl. backlog queueing (lane cycles): < 256 B %0d frames mean %0.2f max %0d; >= 256 B %0d frames mean %0.2f max %0d",
                  mode, ge_n[0], ge_n[0] ? 1.0 * ge_sum[0] / ge_n[0] : 0.0, ge_max[0], ge_n[1], ge_n[1] ? 1.0 * ge_sum[1] / ge_n[1] : 0.0, ge_max[1]);
         if (ngood != nfr || nbad != 0 || naborts != 0) begin err = err + 1; $display("FAIL phase 1"); end
         // phase 2: a writer stall inside frame nfr + 3
@@ -299,6 +305,38 @@ module tb_cttx;
         $display("mode %0d phase 6 (lane TX resets, lane clock stopped while in reset): %0d resets (%0d in the pre-fix double pattern), %0d frames: %0d good, %0d bad, %0d aborts, %0d lost/late errors, %0d good non-pattern frames",
                  mode, n6, n6dbl, 10 * n6, ngood - n1, nbad - g, naborts - a1, g6, nrep - i6);
         if (g6 != 0 || nrep != i6) begin err = err + 1; $display("FAIL phase 6"); end
+        // phase 7 (review-am, ku5p-symtx): core and lane TX resets that hit a backlog. The 2-beat writer outruns the
+        // lane, so completed frames now queue in ex_txw; a reset drops them (the FIFO's reset empties both sides).
+        // No drain before the reset: six large frames (>= 30 messages) are written back to back and the reset comes
+        // with at least 2 complete frames still queued. Integrity only: every frame on the wire is good and exact (the
+        // checker above), or bad; never good-but-wrong, never headless (no good non-pattern frame), never out of
+        // order; the first frame written after each reset arrives good.
+        begin : p7
+            integer it, j, k7, q, qmin, e7, r7, first7 [0:79];
+            n1 = ngood;  g = nbad;  i6 = nrep;  e7 = err;  qmin = 99;  k7 = k0 + 10 * n6 + 16;
+            for (it = 0; it < 80; it = it + 1) begin
+                for (j = 0; j < 6; j = j + 1) begin
+                    while (nmsg(k7) < 30) k7 = k7 + 1;
+                    write_frame(k7);  k7 = k7 + 1;
+                end
+                q = fw7 - fo7;  if (q < qmin) qmin = q;
+                if (it % 2 == 0) begin
+                    @(posedge cclk);  crst <= 1'b1;  repeat (8) @(posedge cclk);  crst <= 1'b0;  repeat (8) @(posedge cclk);
+                end else begin
+                    fork lane_reset(0); join_none
+                    #1;  wait (l6busy == 0);
+                end
+                drain;  fw7 = 0;  fo7 = 0;
+                while (nmsg(k7) < 30) k7 = k7 + 1;
+                first7[it] = k7;
+            end
+            write_frame(k7);  drain;  repeat (3000) @(posedge cclk);
+            r7 = 0;
+            for (it = 0; it < 80; it = it + 1) if (!rxgood.exists(first7[it])) r7 = r7 + 1;
+            $display("mode %0d phase 7 (resets with a backlog, %0d core + %0d lane): >= %0d complete frames queued at each reset; %0d good, %0d bad, %0d good non-pattern, %0d checker errors, %0d first-after-reset frames not good",
+                     mode, 40, 40, qmin, ngood - n1, nbad - g, nrep - i6, err - e7, r7);
+            if (qmin < 2 || nrep != i6 || err != e7 || r7 != 0) begin err = err + 1; $display("FAIL phase 7"); end
+        end
         if (err == 0) $display("PASS cttx mode %0d: %0d frames exact, stall and reset frames sent as bad frames", mode, ngood);
         else $display("FAIL cttx mode %0d: %0d errors", mode, err);
         $finish;

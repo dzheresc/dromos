@@ -219,7 +219,11 @@ module ex_core #(
     wire [3:0] tx_abort_t;               // per lane: toggles on each gate abort (lane clock)
     generate for (g = 0; g < 4; g = g + 1) begin : tx
         wire [63:0] fd;  wire [7:0] fk;  wire fv, fr, fl, fu;
-        // 128-bit words in (2 beats per cycle from ex_tx), 64-bit beats out to the gate (ex_txw: no output register)
+        // 128-bit words in (2 beats per cycle from ex_tx), 64-bit beats out to the gate (ex_txw: no output register).
+        // ex_tx writes 2 beats per core cycle and the lane sends 1, so complete frames can queue here; a core reset
+        // or a lane TX reset empties the FIFO (both sides) and drops that backlog with the frame in progress (which
+        // goes out bad, /E/). tb_cttx phase 7 resets with >= 2 frames queued: every frame on the wire good and exact
+        // or bad, none headless.
         ex_txw #(.DEPTH(2048)) w (.s_clk(clk), .s_rst(rst),
            .s_tdata(txd), .s_tkeep(txk), .s_tvalid(txv[g]), .s_tready(txr[g]), .s_tlast(txl),
            .m_clk(lane_txclk[g]), .m_rst(lane_txrst[g]),
